@@ -31,6 +31,7 @@ PHASE_LABELS = {
     "package": "Spooling events for the package",
     "prefilter": "Building the literal index",
     "rules": "Executing rules",
+    "slicing": "Planning EVTX slices",
 }
 # The same steps in a worker's row, where the file name says the rest.
 _ROW_LABELS = {

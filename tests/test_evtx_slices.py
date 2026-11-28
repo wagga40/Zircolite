@@ -101,6 +101,20 @@ class TestPlan:
         path.write_bytes(data + data[HEADER_SIZE:HEADER_SIZE + 4000])
         assert [s.chunks for s in plan_slices(path, records=2)] == [(0,), (1,), (2,)]
 
+    def test_planning_reports_the_bytes_it_has_scanned(self, tmp_path, monkeypatch):
+        """Reading every chunk header of a big file takes a while; the caller shows how far it is."""
+        from zircolite import evtx_slices
+
+        path = _evtx(tmp_path / "five.evtx", [(1, 2), (3, 4), (5, 6), (7, 8), (9, 10)])
+        monkeypatch.setattr(evtx_slices, "PROGRESS_CHUNKS", 2)
+        scanned: list[int] = []
+
+        slices = plan_slices(path, records=4, progress=scanned.append)
+
+        assert [s.chunks for s in slices] == [s.chunks for s in plan_slices(path, records=4)]
+        assert scanned == sorted(scanned) and len(scanned) > 2
+        assert scanned[0] > 0 and scanned[-1] == path.stat().st_size
+
     def test_a_slice_pickles_and_names_its_place(self, tmp_path):
         evtx_slice = EvtxSlice(str(tmp_path / "a.evtx"), 1, 3, (4, 5), 10, 20)
         # Process workers receive their work pickled; this round-trips our own object.
@@ -267,7 +281,7 @@ def test_a_sliced_file_reports_as_one(tmp_path, monkeypatch, field_mappings_file
     small.write_bytes(FIXTURE.read_bytes())
     files = [big, small]
 
-    monkeypatch.setattr(processing, "plan_slices", lambda path: [])
+    monkeypatch.setattr(processing, "plan_slices", lambda path, **_: [])
     whole = _run(tmp_path, field_mappings_file, test_logger, default_args_config, files, executor, "whole", all_events=True)
     monkeypatch.setattr(processing, "plan_slices", partial(plan_slices, records=2))
     sliced = _run(tmp_path, field_mappings_file, test_logger, default_args_config, files, executor, "sliced", all_events=True)
@@ -302,7 +316,7 @@ def test_the_run_says_how_many_workers_and_slices_it_starts(tmp_path, monkeypatc
     handler.emit = lambda record: lines.append(record.getMessage())
     test_logger.addHandler(handler)
     try:
-        monkeypatch.setattr(processing, "plan_slices", lambda path: [])
+        monkeypatch.setattr(processing, "plan_slices", lambda path, **_: [])
         _run(tmp_path, field_mappings_file, test_logger, default_args_config, [big, small], "thread", "whole")
         assert not [line for line in lines if "Workers:" in line], "nothing to add to the banner's count"
 
@@ -315,6 +329,95 @@ def test_the_run_says_how_many_workers_and_slices_it_starts(tmp_path, monkeypatc
     assert [line for line in lines if "Workers:" in line] == [
         f"[+] [cyan]Workers:[/] [yellow]2[/] (1 EVTX file(s) cut into {slices} slices)"
     ]
+
+
+class _Recorder:
+    def __init__(self):
+        self.reports = []
+        self.source = None
+
+    def __call__(self, phase, done=0, total=0, *, events=None, item=None):
+        self.reports.append((phase, done, total, item))
+
+    def clear(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+
+def _planning_context(field_mappings_file, test_logger, **changes):
+    return replace(ProcessingContext(
+        config=field_mappings_file, logger=test_logger, no_output=True,
+        events_after=time.strptime("1970-01-01T00:00:00", "%Y-%m-%dT%H:%M:%S"),
+        events_before=time.strptime("9999-12-12T23:59:59", "%Y-%m-%dT%H:%M:%S"),
+        limit=-1, csv_mode=False, time_field="SystemTime", db_location=":memory:", delimiter=";",
+        rulesets=[], outfile="unused.json", ready_for_templating=False, package=False, dbfile=None,
+        keepflat=False, memory_tracker=MemoryTracker(logger=test_logger), retain_results=False,
+    ), **changes)
+
+
+def test_planning_slices_reports_each_file_and_the_bytes_scanned(tmp_path, monkeypatch, field_mappings_file,
+                                                                 test_logger):
+    from zircolite import evtx_slices
+
+    big = _evtx(tmp_path / "big.evtx", [None] * 7)
+    small = tmp_path / "small.evtx"
+    small.write_bytes(FIXTURE.read_bytes())
+    monkeypatch.setattr(evtx_slices, "PROGRESS_CHUNKS", 2)
+    monkeypatch.setattr(processing, "plan_slices", partial(plan_slices, records=2))
+    report = _Recorder()
+
+    items = processing._work_items(_planning_context(field_mappings_file, test_logger), "evtx", [big, small], report)
+
+    assert len(items) > 2
+    total = big.stat().st_size + small.stat().st_size
+    assert report.reports[0] == ("slicing", 0, 0, None), "the rule scan runs before any size is known"
+    measured = report.reports[1:]
+    assert {phase for phase, *_ in measured} == {"slicing"}
+    assert all(size == total for _, _, size, _ in measured)
+    assert [done for _, done, _, _ in measured] == sorted(done for _, done, _, _ in measured)
+    assert measured[-1][1] == total
+    assert {item for *_, item in measured} == {"1/2 big.evtx", "2/2 small.evtx"}
+
+
+def test_a_ruleset_that_forbids_slices_reads_no_chunk_header(tmp_path, monkeypatch, field_mappings_file,
+                                                            test_logger):
+    def no_scan(*_args, **_kwargs):
+        raise AssertionError("chunk headers were read for a run that cannot slice")
+
+    monkeypatch.setattr(processing, "plan_slices", no_scan)
+    report = _Recorder()
+    big = _evtx(tmp_path / "big.evtx", [None] * 7)
+    ctx = _planning_context(field_mappings_file, test_logger, csv_mode=True)
+
+    assert processing._work_items(ctx, "evtx", [big], report) == [big]
+    assert report.reports == [("slicing", 0, 0, None)]
+
+
+def test_the_parallel_run_shows_slice_planning(tmp_path, monkeypatch, field_mappings_file, test_logger,
+                                               default_args_config):
+    lines = []
+    monkeypatch.setattr(processing, "Steps", lambda **_: _StepsSpy(lines))
+    big = _evtx(tmp_path / "big.evtx", [None] * 7)
+    small = tmp_path / "small.evtx"
+    small.write_bytes(FIXTURE.read_bytes())
+
+    _run(tmp_path, field_mappings_file, test_logger, default_args_config, [big, small], "thread", "shown")
+
+    assert "slicing" in lines
+
+
+class _StepsSpy(_Recorder):
+    def __init__(self, phases):
+        super().__init__()
+        self.phases = phases
+
+    def __call__(self, phase, done=0, total=0, *, events=None, item=None):
+        self.phases.append(phase)
 
 
 def test_slicing_stays_off_where_a_database_boundary_shows(field_mappings_file, test_logger):

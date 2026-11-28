@@ -15,7 +15,7 @@ import io
 import os
 import struct
 import zlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
@@ -30,6 +30,9 @@ MAX_CHUNK_RECORDS = CHUNK_SIZE // 24
 
 # Records per slice. A file holding fewer than two slices' worth is read whole.
 SLICE_RECORDS = 65536
+
+# Chunk headers read between two progress reports: 64 MiB of file.
+PROGRESS_CHUNKS = 1024
 
 
 @dataclass(frozen=True)
@@ -65,7 +68,8 @@ class EvtxSlice:
         return HEADER_SIZE + CHUNK_SIZE * len(self.chunks)
 
 
-def _chunk_headers(path: str | PathLike[str]) -> tuple[bytes, list[tuple[int, int, int, bool]]] | None:
+def _chunk_headers(path: str | PathLike[str], progress: Callable[[int], None] | None = None,
+                   ) -> tuple[bytes, list[tuple[int, int, int, bool]]] | None:
     """The file header and ``(position, first, last, sane)`` per chunk, or None.
 
     None also means "read it whole": a slot without a chunk before the last
@@ -74,15 +78,22 @@ def _chunk_headers(path: str | PathLike[str]) -> tuple[bytes, list[tuple[int, in
     so it does not try. Empty slots after the last chunk are preallocated
     space. A chunk cut short by the end of the file is never read, here or by
     the parser on the whole file.
+
+    ``progress`` receives the bytes of the file scanned so far, every
+    ``PROGRESS_CHUNKS`` chunks and once the whole file is.
     """
     chunks = []
     with open(path, "rb", buffering=0) as source:
         header = source.read(HEADER_SIZE)
         if len(header) < HEADER_SIZE or not header.startswith(EVTX_MAGIC):
             return None
-        slots = (os.fstat(source.fileno()).st_size - HEADER_SIZE) // CHUNK_SIZE
+        size = os.fstat(source.fileno()).st_size
+        slots = (size - HEADER_SIZE) // CHUNK_SIZE
+        every = PROGRESS_CHUNKS
         gap = False
         for position in range(slots):
+            if progress is not None and position and position % every == 0:
+                progress(HEADER_SIZE + position * CHUNK_SIZE)
             source.seek(HEADER_SIZE + position * CHUNK_SIZE)
             head = source.read(24)
             if len(head) < 24 or not head.startswith(CHUNK_MAGIC):
@@ -92,18 +103,22 @@ def _chunk_headers(path: str | PathLike[str]) -> tuple[bytes, list[tuple[int, in
                 return None
             first, last = struct.unpack_from("<QQ", head, 8)
             chunks.append((position, first, last, first <= last < first + MAX_CHUNK_RECORDS))
+    if progress is not None:
+        progress(size)
     return header, chunks
 
 
-def plan_slices(path: str | PathLike[str], records: int = SLICE_RECORDS) -> list[EvtxSlice]:
+def plan_slices(path: str | PathLike[str], records: int = SLICE_RECORDS,
+                progress: Callable[[int], None] | None = None) -> list[EvtxSlice]:
     """The slices of ``path``, or ``[]`` when it should be read whole.
 
     The parser starts at the chunk holding the lowest record number and wraps
     around the end of the file, which is where a circular log keeps its
-    oldest events, so the slices follow that order.
+    oldest events, so the slices follow that order. ``progress`` follows the
+    scan of the chunk headers (see ``_chunk_headers``).
     """
     try:
-        read = _chunk_headers(path)
+        read = _chunk_headers(path, progress)
     except OSError:
         return []
     if read is None:

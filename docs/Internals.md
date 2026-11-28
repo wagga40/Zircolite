@@ -277,6 +277,9 @@ into slices of about 65,536 records, each a working database of its own:
   record number, wrapping around the end of the file where a circular log keeps its oldest
   events. The size is a record count, never a worker count, because a column takes its type
   from the first value it receives and the cut must not depend on the machine.
+- **The plan** reads the header of every 64 KiB chunk of every EVTX file before any worker
+  starts: about 11 s for T001's 13 GB read cold. The step line ("Planning EVTX slices")
+  reports the bytes scanned so far and the file being read.
 - **Row IDs** stay unique and increasing within a file, but not consecutive. Each slice
   starts after the record count of the slices before it, read from the chunk headers.
 - **Detections** list each rule once per file. When a file's last slice is done, the main

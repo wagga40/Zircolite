@@ -1591,13 +1591,42 @@ def _slicing_allowed(ctx: ProcessingContext, input_type: str) -> bool:
     return True
 
 
-def _work_items(ctx: ProcessingContext, input_type: str, file_list: list[Path]) -> list[Any]:
-    """``file_list``, each EVTX file of at least two slices' worth replaced by its slices."""
+def _scan_progress(report: Reporter, base: int, size: int, total: int, item: str) -> Callable[[int], None]:
+    """Report one file's chunk-header scan as part of the whole planning step."""
+    return lambda scanned: report("slicing", base + min(scanned, size), total, item=item)
+
+
+def _work_items(ctx: ProcessingContext, input_type: str, file_list: list[Path],
+                report: Reporter | None = None) -> list[Any]:
+    """``file_list``, each EVTX file of at least two slices' worth replaced by its slices.
+
+    Planning reads the header of every chunk of every EVTX file, which takes
+    seconds on a large corpus, so ``report`` shows the bytes scanned so far.
+    """
+    if report is not None:
+        report("slicing")
     if not _slicing_allowed(ctx, input_type):
         return list(file_list)
-    items: list[Any] = []
+    sizes = []
     for path in file_list:
-        items.extend(plan_slices(path) or [path])
+        try:
+            sizes.append(os.path.getsize(path))
+        except OSError:
+            sizes.append(0)
+    total = sum(sizes)
+    done = 0
+    item = ""
+    items: list[Any] = []
+    for position, (path, size) in enumerate(zip(file_list, sizes, strict=True), 1):
+        progress = None
+        if report is not None:
+            item = f"{position}/{len(file_list)} {Path(path).name}"
+            report("slicing", done, total, item=item)
+            progress = _scan_progress(report, done, size, total, item)
+        items.extend(plan_slices(path, progress=progress) or [path])
+        done += size
+    if report is not None:
+        report("slicing", total, total, item=item)
     return items
 
 
@@ -1651,7 +1680,8 @@ def process_parallel_streaming(
         return process_perfile_streaming(ctx, file_list, input_type, extractor, args)
 
     # What the workers process: files, and slices of the biggest EVTX files.
-    work_list = _work_items(ctx, input_type, file_list)
+    with Steps() as steps:
+        work_list = _work_items(ctx, input_type, file_list, steps)
 
     if ctx.package_spool is not None:
         # Set before the payload is captured below: process workers get a copy.
