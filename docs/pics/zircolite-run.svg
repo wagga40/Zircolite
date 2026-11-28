@@ -137,11 +137,11 @@
     <g class="o summary">
       <text y="345" x="90" class="c">╭──────────────────────────────────────────── Summary ─────────────────────────────────────────────╮</text>
       <text y="361"><tspan x="90" class="c">│</tspan><tspan x="106" class="d">  Status</tspan><tspan x="254" class="g s">Scan complete</tspan><tspan x="862" class="c">│</tspan></text>
-      <text y="377"><tspan x="90" class="c">│</tspan><tspan x="106" class="d">◷ Duration</tspan><tspan x="254">0.2s</tspan><tspan x="862" class="c">│</tspan></text>
+      <text y="377"><tspan x="90" class="c">│</tspan><tspan x="106" class="d">◷ Duration</tspan><tspan x="254" class="y">0.2s</tspan><tspan x="862" class="c">│</tspan></text>
       <rect class="by" x="254" y="381" width="55" height="15"/>
       <text y="393"><tspan x="90" class="c">│</tspan><tspan x="106" class="d">◎ Detections</tspan><tspan x="262" class="k s">1 MED</tspan><tspan x="862" class="c">│</tspan></text>
-      <text y="409"><tspan x="90" class="c">│</tspan><tspan x="106" class="d">◫ Coverage</tspan><tspan x="254">1/4,529 rules matched (&lt;0.1%)  </tspan><tspan class="d">░░░░░░░░░░░░░░░░</tspan><tspan x="862" class="c">│</tspan></text>
-      <text y="425"><tspan x="90" class="c">│</tspan><tspan x="106" class="d">∑ Matched</tspan><tspan x="254">1 event match across 1 rule</tspan><tspan x="862" class="c">│</tspan></text>
+      <text y="409"><tspan x="90" class="c">│</tspan><tspan x="106" class="d">◫ Coverage</tspan><tspan x="254" class="c s">1/4,529</tspan><tspan> rules matched (</tspan><tspan class="c">&lt;0.1%</tspan><tspan>)  </tspan><tspan class="d">░░░░░░░░░░░░░░░░</tspan><tspan x="862" class="c">│</tspan></text>
+      <text y="425"><tspan x="90" class="c">│</tspan><tspan x="106" class="d">∑ Matched</tspan><tspan x="254" class="m s">1</tspan><tspan> event match across </tspan><tspan class="c s">1</tspan><tspan> rule</tspan><tspan x="862" class="c">│</tspan></text>
     </g>
     <g class="o output">
       <text y="441"><tspan x="90" class="c">│</tspan><tspan x="106" class="d">↳ Detections file</tspan><tspan x="254" class="c">detected_events.json</tspan><tspan x="862" class="c">│</tspan></text>

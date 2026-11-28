@@ -1040,7 +1040,7 @@ def _add_run_metrics(summary_table: Table, memory_tracker: MemoryTracker, proces
     memory_tracker.sample()
     peak_memory, _ = memory_tracker.get_stats()
     if performance:
-        stage_lines = [f"{STAGE_LABELS[name]}  {seconds:.3f}s"
+        stage_lines = [f"{STAGE_LABELS[name]}  [time]{seconds:.3f}s[/]"
                        for name, seconds in performance["stage_seconds"].items()]
         if workers_used > 1:
             stage_lines.insert(0, "Summed across workers (stages can overlap)")
@@ -1067,18 +1067,18 @@ def _add_run_metrics(summary_table: Table, memory_tracker: MemoryTracker, proces
 
     if processing_time > 0 and total_events > 0:
         throughput = total_events / processing_time
-        summary_table.add_row("↗ Throughput", f"{throughput:,.0f} events/s")
+        summary_table.add_row("↗ Throughput", f"[green]{throughput:,.0f}[/] events/s")
 
     # Workers (if parallel)
     if workers_used > 1:
-        summary_table.add_row("⋈ Workers", f"{workers_used}")
+        summary_table.add_row("⋈ Workers", f"[stat.value]{workers_used:,}[/]")
 
     # Memory
     if peak_memory > 0:
         mem_str = memory_tracker.format_memory(peak_memory)
         memory_label = "▥ Sampled peak RSS" if performance else "▥ Peak memory"
         scope = " (process tree)" if memory_tracker.complete_scope else " (incomplete process tree)"
-        summary_table.add_row(memory_label, mem_str + (scope if performance else ""))
+        summary_table.add_row(memory_label, f"[stat.value]{mem_str}[/]" + (scope if performance else ""))
 
     if event_filter_active or filtered_events:
         scanned = total_events + filtered_events + time_filtered_events
@@ -1130,9 +1130,9 @@ def print_stats(
         more = " …" if len(failed_rules) > 3 else ""
         summary_table.add_row("", f"[yellow]Could not evaluate {len(failed_rules):,} rule(s): {rule_names}{more}[/]")
 
-    summary_table.add_row("◷ Duration", duration)
-    summary_table.add_row("▤ Files", f"{files_processed:,}" + (" selected" if status != "complete" else ""))
-    summary_table.add_row("≡ Events", f"{total_events:,}")
+    summary_table.add_row("◷ Duration", f"[time]{duration}[/]")
+    summary_table.add_row("▤ Files", f"[stat.value]{files_processed:,}[/]" + (" selected" if status != "complete" else ""))
+    summary_table.add_row("≡ Events", f"[count]{total_events:,}[/]")
     _add_run_metrics(summary_table, memory_tracker, processing_time, total_events, workers_used,
                      performance, filtered_events, time_filtered_events, event_filter_active)
 
@@ -1161,15 +1161,16 @@ def print_stats(
         percentage = "<0.1%" if 0 < ratio < 0.001 else f"{ratio:.1%}"
         filled = min(16, round(16 * ratio))
         bar = "█" * filled + "░" * (16 - filled)
-        summary_table.add_row("◫ Coverage", f"{len(results):,}/{total_rules:,} rules matched ({percentage})  [dim]{bar}[/]")
+        summary_table.add_row("◫ Coverage", f"[stat.value]{len(results):,}/{total_rules:,}[/] rules matched "
+                              f"([cyan]{percentage}[/])  [dim]{bar}[/]")
     if event_matches or correlation_alerts:
         matched = []
         if event_matches:
-            matched.append(f"{event_matches:,} event {'match' if event_matches == 1 else 'matches'}")
+            matched.append(f"[count]{event_matches:,}[/] event {'match' if event_matches == 1 else 'matches'}")
         if correlation_alerts:
-            matched.append(f"{correlation_alerts:,} correlation {'alert' if correlation_alerts == 1 else 'alerts'}")
+            matched.append(f"[count]{correlation_alerts:,}[/] correlation {'alert' if correlation_alerts == 1 else 'alerts'}")
         rules = "rule" if len(results) == 1 else "rules"
-        summary_table.add_row("∑ Matched", f"{' and '.join(matched)} across {len(results):,} {rules}")
+        summary_table.add_row("∑ Matched", f"{' and '.join(matched)} across [stat.value]{len(results):,}[/] {rules}")
 
     if outfile:
         summary_table.add_row("↳ Detections file", make_file_link(outfile))

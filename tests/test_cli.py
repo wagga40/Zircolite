@@ -4667,6 +4667,28 @@ class TestSummaryCountsDistinctRules:
         assert "6 HIGH" in out and "4 LOW" in out
         assert "Noisy rule" not in out
 
+    def test_summary_accents_values_and_keeps_metric_icons_monochrome(self, monkeypatch):
+        from rich.color import Color
+        from rich.console import Console
+        from rich.text import Text
+
+        from zircolite.console import ZIRCOLITE_THEME
+        from zircolite.utils import MemoryTracker
+
+        terminal = Console(theme=ZIRCOLITE_THEME, force_terminal=True, color_system="standard",
+                           no_color=False, highlight=False, width=100)
+        monkeypatch.setattr(zircolite_script, "console", terminal)
+        with terminal.capture() as output:
+            zircolite_script.print_stats(MemoryTracker(), time.time(), files_processed=321, total_events=4321)
+        summary = Text.from_ansi(output.get())
+
+        for text, color in (("321", "cyan"), ("4,321", "magenta"), ("◷ Duration", None), ("▤ Files", None)):
+            style = summary.get_style_at_offset(terminal, summary.plain.index(text))
+            if color:
+                assert style.color and style.color.number == Color.parse(color).number
+            else:
+                assert style.color is None
+
 
 class TestPerFileDbfilePreflight:
     """--dbfile in per-file mode writes derived names, so those are what to check.
