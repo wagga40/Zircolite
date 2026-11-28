@@ -22,6 +22,7 @@ from zircolite.evtx_slices import (
     MAX_CHUNK_RECORDS,
     EvtxSlice,
     SliceReader,
+    plan_files,
     plan_slices,
     slice_header,
 )
@@ -57,6 +58,24 @@ def _evtx(path, ranges):
     return path
 
 
+@pytest.fixture(params=["one segment", "two-slot segments", "threads", "threads, seek and read"])
+def scan_layout(request, monkeypatch):
+    """Plans must not depend on how the scan is cut up or run, nor on os.pread, which Windows lacks.
+
+    Cached test files read fast, so the thread layouts count every read as slow.
+    """
+    from zircolite import evtx_slices
+
+    if request.param != "one segment":
+        monkeypatch.setattr(evtx_slices, "SCAN_SEGMENT", 2)
+    if request.param.startswith("threads"):
+        monkeypatch.setattr(evtx_slices, "SLOW_READ_SECONDS", 0)
+    if request.param.endswith("seek and read"):
+        monkeypatch.setattr(evtx_slices, "_pread", None)
+    return request.param
+
+
+@pytest.mark.usefixtures("scan_layout")
 class TestPlan:
     def test_small_foreign_and_missing_files_are_read_whole(self, tmp_path):
         text = tmp_path / "events.evtx"
@@ -101,19 +120,86 @@ class TestPlan:
         path.write_bytes(data + data[HEADER_SIZE:HEADER_SIZE + 4000])
         assert [s.chunks for s in plan_slices(path, records=2)] == [(0,), (1,), (2,)]
 
-    def test_planning_reports_the_bytes_it_has_scanned(self, tmp_path, monkeypatch):
-        """Reading every chunk header of a big file takes a while; the caller shows how far it is."""
+    def test_one_pool_plans_every_file_as_it_would_alone(self, tmp_path):
+        """Segments of many files finish in any order; each file still gets its own plan."""
+        text = tmp_path / "events.evtx"
+        text.write_text("not an event log")
+        gap = _evtx(tmp_path / "gap.evtx", [(1, 2), (3, 4), (5, 6), (7, 8), (9, 10)])
+        data = gap.read_bytes()
+        start = HEADER_SIZE + 3 * CHUNK_SIZE
+        gap.write_bytes(data[:start] + bytes(CHUNK_SIZE) + data[start + CHUNK_SIZE:])
+        paths = [
+            _evtx(tmp_path / "wrapped.evtx", [(7, 8), (9, 10), (1, 2), (3, 4), (5, 6)]),
+            text,
+            _evtx(tmp_path / "odd.evtx", [(1, 2), (3, 4), "insane", (5, 6), (7, 8)]),
+            tmp_path / "missing.evtx",
+            gap,
+            FIXTURE,
+            _evtx(tmp_path / "plain.evtx", [(1, 2), (3, 4), (5, 6), (7, 8)]),
+        ]
+        assert plan_files(paths, records=4) == [plan_slices(path, records=4) for path in paths]
+        assert [bool(plan) for plan in plan_files(paths, records=4)] == [True, False, True, False, False, False, True]
+
+    def test_planning_reports_the_bytes_it_has_scanned(self, tmp_path):
+        """Reading every chunk header of a big corpus takes a while; the caller shows how far it is."""
+        five = _evtx(tmp_path / "five.evtx", [(1, 2), (3, 4), (5, 6), (7, 8), (9, 10)])
+        three = _evtx(tmp_path / "three.evtx", [(1, 2), (3, 4), (5, 6)])
+        text = tmp_path / "events.evtx"
+        text.write_text("not an event log")
+        reports: list[tuple[int, int, int]] = []
+
+        plan_files([five, text, three], records=2, progress=lambda *values: reports.append(values))
+
+        total = 8 * CHUNK_SIZE
+        assert all(size == total for _, size, _ in reports)
+        assert [done for done, _, _ in reports] == sorted(done for done, _, _ in reports)
+        assert reports[-1] == (total, total, 3), "the file that is not an event log counts as done"
+
+    def test_a_file_that_fails_mid_scan_is_read_whole(self, tmp_path, monkeypatch):
         from zircolite import evtx_slices
 
+        broken = _evtx(tmp_path / "broken.evtx", [(1, 2), (3, 4), (5, 6), (7, 8)])
+        fine = _evtx(tmp_path / "fine.evtx", [(1, 2), (3, 4), (5, 6), (7, 8)])
+        read = evtx_slices._read_heads
+
+        def failing(path, first, stop):
+            if Path(path) == broken and first > 0:
+                raise OSError("device went away")
+            return read(path, first, stop)
+
+        monkeypatch.setattr(evtx_slices, "_read_heads", failing)
+        monkeypatch.setattr(evtx_slices, "SCAN_SEGMENT", 2)
+        broken_plan, fine_plan = plan_files([broken, fine], records=2)
+        assert broken_plan == []
+        assert [s.chunks for s in fine_plan] == [(0,), (1,), (2,), (3,)]
+
+    def test_threads_start_only_once_reads_turn_slow(self, tmp_path, monkeypatch):
+        """On cached files threads only add GIL handoffs; on slow reads they overlap the waits."""
+        from zircolite import evtx_slices
+
+        pools = []
+        real_pool = evtx_slices.ThreadPoolExecutor
+
+        def counting_pool(*args, **kwargs):
+            pools.append(args)
+            return real_pool(*args, **kwargs)
+
+        monkeypatch.setattr(evtx_slices, "ThreadPoolExecutor", counting_pool)
+        monkeypatch.setattr(evtx_slices, "SCAN_SEGMENT", 2)
         path = _evtx(tmp_path / "five.evtx", [(1, 2), (3, 4), (5, 6), (7, 8), (9, 10)])
-        monkeypatch.setattr(evtx_slices, "PROGRESS_CHUNKS", 2)
-        scanned: list[int] = []
+        monkeypatch.setattr(evtx_slices, "SLOW_READ_SECONDS", 3600)
+        fast = plan_files([path], records=2)
+        assert pools == []
+        monkeypatch.setattr(evtx_slices, "SLOW_READ_SECONDS", 0)
+        assert plan_files([path], records=2) == fast
+        assert len(pools) == 1
 
-        slices = plan_slices(path, records=4, progress=scanned.append)
+    def test_a_stop_leaves_every_file_whole(self, tmp_path, monkeypatch):
+        from zircolite import evtx_slices
 
-        assert [s.chunks for s in slices] == [s.chunks for s in plan_slices(path, records=4)]
-        assert scanned == sorted(scanned) and len(scanned) > 2
-        assert scanned[0] > 0 and scanned[-1] == path.stat().st_size
+        monkeypatch.setattr(evtx_slices, "is_shutdown_requested", lambda: True)
+        path = _evtx(tmp_path / "five.evtx", [(1, 2), (3, 4), (5, 6), (7, 8), (9, 10)])
+        assert plan_files([path], records=2) == [[]]
 
     def test_a_slice_pickles_and_names_its_place(self, tmp_path):
         evtx_slice = EvtxSlice(str(tmp_path / "a.evtx"), 1, 3, (4, 5), 10, 20)
@@ -281,9 +367,9 @@ def test_a_sliced_file_reports_as_one(tmp_path, monkeypatch, field_mappings_file
     small.write_bytes(FIXTURE.read_bytes())
     files = [big, small]
 
-    monkeypatch.setattr(processing, "plan_slices", lambda path, **_: [])
+    monkeypatch.setattr(processing, "plan_files", lambda paths, **_: [[] for _ in paths])
     whole = _run(tmp_path, field_mappings_file, test_logger, default_args_config, files, executor, "whole", all_events=True)
-    monkeypatch.setattr(processing, "plan_slices", partial(plan_slices, records=2))
+    monkeypatch.setattr(processing, "plan_files", partial(plan_files, records=2))
     sliced = _run(tmp_path, field_mappings_file, test_logger, default_args_config, files, executor, "sliced", all_events=True)
     assert (tmp_path / "sliced.jsonl").read_bytes() == (tmp_path / "whole.jsonl").read_bytes()
     timeline = [json.loads(line) for line in (tmp_path / "sliced.jsonl").read_text().splitlines()]
@@ -316,11 +402,11 @@ def test_the_run_says_how_many_workers_and_slices_it_starts(tmp_path, monkeypatc
     handler.emit = lambda record: lines.append(record.getMessage())
     test_logger.addHandler(handler)
     try:
-        monkeypatch.setattr(processing, "plan_slices", lambda path, **_: [])
+        monkeypatch.setattr(processing, "plan_files", lambda paths, **_: [[] for _ in paths])
         _run(tmp_path, field_mappings_file, test_logger, default_args_config, [big, small], "thread", "whole")
         assert not [line for line in lines if "Workers:" in line], "nothing to add to the banner's count"
 
-        monkeypatch.setattr(processing, "plan_slices", partial(plan_slices, records=2))
+        monkeypatch.setattr(processing, "plan_files", partial(plan_files, records=2))
         _run(tmp_path, field_mappings_file, test_logger, default_args_config, [big, small], "thread", "sliced")
     finally:
         test_logger.removeHandler(handler)
@@ -360,28 +446,28 @@ def _planning_context(field_mappings_file, test_logger, **changes):
     ), **changes)
 
 
-def test_planning_slices_reports_each_file_and_the_bytes_scanned(tmp_path, monkeypatch, field_mappings_file,
-                                                                 test_logger):
+def test_planning_slices_reports_the_files_and_bytes_scanned(tmp_path, monkeypatch, field_mappings_file,
+                                                             test_logger):
     from zircolite import evtx_slices
 
     big = _evtx(tmp_path / "big.evtx", [None] * 7)
     small = tmp_path / "small.evtx"
     small.write_bytes(FIXTURE.read_bytes())
-    monkeypatch.setattr(evtx_slices, "PROGRESS_CHUNKS", 2)
-    monkeypatch.setattr(processing, "plan_slices", partial(plan_slices, records=2))
+    monkeypatch.setattr(evtx_slices, "SCAN_SEGMENT", 2)
+    monkeypatch.setattr(processing, "plan_files", partial(plan_files, records=2))
     report = _Recorder()
 
     items = processing._work_items(_planning_context(field_mappings_file, test_logger), "evtx", [big, small], report)
 
     assert len(items) > 2
-    total = big.stat().st_size + small.stat().st_size
+    total = (7 + (FIXTURE.stat().st_size - HEADER_SIZE) // CHUNK_SIZE) * CHUNK_SIZE
     assert report.reports[0] == ("slicing", 0, 0, None), "the rule scan runs before any size is known"
     measured = report.reports[1:]
     assert {phase for phase, *_ in measured} == {"slicing"}
     assert all(size == total for _, _, size, _ in measured)
     assert [done for _, done, _, _ in measured] == sorted(done for _, done, _, _ in measured)
-    assert measured[-1][1] == total
-    assert {item for *_, item in measured} == {"1/2 big.evtx", "2/2 small.evtx"}
+    assert measured[-1] == ("slicing", total, total, "2/2 files")
+    assert {item for *_, item in measured} <= {"0/2 files", "1/2 files", "2/2 files"}
 
 
 def test_a_ruleset_that_forbids_slices_reads_no_chunk_header(tmp_path, monkeypatch, field_mappings_file,
@@ -389,7 +475,7 @@ def test_a_ruleset_that_forbids_slices_reads_no_chunk_header(tmp_path, monkeypat
     def no_scan(*_args, **_kwargs):
         raise AssertionError("chunk headers were read for a run that cannot slice")
 
-    monkeypatch.setattr(processing, "plan_slices", no_scan)
+    monkeypatch.setattr(processing, "plan_files", no_scan)
     report = _Recorder()
     big = _evtx(tmp_path / "big.evtx", [None] * 7)
     ctx = _planning_context(field_mappings_file, test_logger, csv_mode=True)

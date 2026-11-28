@@ -278,8 +278,12 @@ into slices of about 65,536 records, each a working database of its own:
   events. The size is a record count, never a worker count, because a column takes its type
   from the first value it receives and the cut must not depend on the machine.
 - **The plan** reads the header of every 64 KiB chunk of every EVTX file before any worker
-  starts: about 11 s for T001's 13 GB read cold. The step line ("Planning EVTX slices")
-  reports the bytes scanned so far and the file being read.
+  starts, one small read per chunk: about 1 µs from the page cache, about 60 µs from an SSD.
+  `evtx_slices.plan_files` reads on the calling thread while reads are fast, since threads
+  would only add GIL handoffs, and moves the rest to 16 threads (8 without `os.pread`) at
+  the first segment slower than 10 µs per chunk. T001 plus 100 soc_events files (15 GB)
+  plan in 2.8 s read cold instead of 15.6 s, and 0.31 s cached instead of 0.40 s. The step
+  line ("Planning EVTX slices") reports the bytes scanned and the files done.
 - **Row IDs** stay unique and increasing within a file, but not consecutive. Each slice
   starts after the record count of the slices before it, read from the chunk headers.
 - **Detections** list each rule once per file. When a file's last slice is done, the main

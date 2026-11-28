@@ -14,11 +14,15 @@ from the first value it receives, so the cut must not depend on the machine.
 import io
 import os
 import struct
+import time
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
+
+from .shutdown import is_shutdown_requested
 
 EVTX_MAGIC = b"ElfFile\x00"
 HEADER_SIZE = 4096
@@ -31,8 +35,18 @@ MAX_CHUNK_RECORDS = CHUNK_SIZE // 24
 # Records per slice. A file holding fewer than two slices' worth is read whole.
 SLICE_RECORDS = 65536
 
-# Chunk headers read between two progress reports: 64 MiB of file.
-PROGRESS_CHUNKS = 1024
+# Chunk headers one scan task reads: 64 MiB of file.
+SCAN_SEGMENT = 1024
+# A chunk header costs one read: about 1 us when the page cache holds it, about
+# 60 us when it waits on an SSD. Threads overlap those waits, but each read
+# also passes through the GIL, so on cached files threads only slow the scan
+# down. The scan therefore stays on the calling thread until a segment reads
+# slower than this per chunk, then hands the rest to the threads. Past these
+# thread counts the GIL costs more than the overlap saves. os.pread reads in
+# one system call where seek() then read() take two.
+SLOW_READ_SECONDS = 10e-6
+_pread = getattr(os, "pread", None)
+SCAN_THREADS = 16 if _pread is not None else 8
 
 
 @dataclass(frozen=True)
@@ -68,62 +82,74 @@ class EvtxSlice:
         return HEADER_SIZE + CHUNK_SIZE * len(self.chunks)
 
 
-def _chunk_headers(path: str | PathLike[str], progress: Callable[[int], None] | None = None,
-                   ) -> tuple[bytes, list[tuple[int, int, int, bool]]] | None:
-    """The file header and ``(position, first, last, sane)`` per chunk, or None.
+def _slot_count(path: str | PathLike[str]) -> int | None:
+    """Chunk slots of an EVTX file, or None for anything else.
 
-    None also means "read it whole": a slot without a chunk before the last
-    chunk of the file. The parser skips an empty slot and stops at a garbled
-    one, flagging the file; a plan would have to copy both behaviours exactly,
-    so it does not try. Empty slots after the last chunk are preallocated
-    space. A chunk cut short by the end of the file is never read, here or by
-    the parser on the whole file.
+    A chunk cut short by the end of the file is never read, here or by the
+    parser on the whole file.
+    """
+    try:
+        with open(path, "rb", buffering=0) as source:
+            header = source.read(HEADER_SIZE)
+            if len(header) < HEADER_SIZE or not header.startswith(EVTX_MAGIC):
+                return None
+            return (os.fstat(source.fileno()).st_size - HEADER_SIZE) // CHUNK_SIZE
+    except OSError:
+        return None
 
-    ``progress`` receives the bytes of the file scanned so far, every
-    ``PROGRESS_CHUNKS`` chunks and once the whole file is.
+
+def _read_heads(path: str | PathLike[str], first: int, stop: int) -> list[tuple[int, int] | None] | None:
+    """``(first, last)`` record numbers per slot from ``first`` to ``stop``; None in a slot without a chunk.
+
+    None for the whole range when a stop was requested before the read.
+    """
+    if is_shutdown_requested():
+        return None
+    heads: list[tuple[int, int] | None] = []
+    with open(path, "rb", buffering=0) as source:
+        fd = source.fileno()
+        for position in range(first, stop):
+            offset = HEADER_SIZE + position * CHUNK_SIZE
+            if _pread is not None:
+                head = _pread(fd, 24, offset)
+            else:
+                source.seek(offset)
+                head = source.read(24)
+            if len(head) < 24 or not head.startswith(CHUNK_MAGIC):
+                heads.append(None)
+            else:
+                heads.append(struct.unpack_from("<QQ", head, 8))
+    return heads
+
+
+def _chunk_list(heads: list[tuple[int, int] | None]) -> list[tuple[int, int, int, bool]] | None:
+    """``(position, first, last, sane)`` per chunk, or None to read the file whole.
+
+    None stands for a slot without a chunk before the last chunk of the file.
+    The parser skips an empty slot and stops at a garbled one, flagging the
+    file; a plan would have to copy both behaviours exactly, so it does not
+    try. Empty slots after the last chunk are preallocated space.
     """
     chunks = []
-    with open(path, "rb", buffering=0) as source:
-        header = source.read(HEADER_SIZE)
-        if len(header) < HEADER_SIZE or not header.startswith(EVTX_MAGIC):
+    gap = False
+    for position, head in enumerate(heads):
+        if head is None:
+            gap = True
+            continue
+        if gap:
             return None
-        size = os.fstat(source.fileno()).st_size
-        slots = (size - HEADER_SIZE) // CHUNK_SIZE
-        every = PROGRESS_CHUNKS
-        gap = False
-        for position in range(slots):
-            if progress is not None and position and position % every == 0:
-                progress(HEADER_SIZE + position * CHUNK_SIZE)
-            source.seek(HEADER_SIZE + position * CHUNK_SIZE)
-            head = source.read(24)
-            if len(head) < 24 or not head.startswith(CHUNK_MAGIC):
-                gap = True
-                continue
-            if gap:
-                return None
-            first, last = struct.unpack_from("<QQ", head, 8)
-            chunks.append((position, first, last, first <= last < first + MAX_CHUNK_RECORDS))
-    if progress is not None:
-        progress(size)
-    return header, chunks
+        first, last = head
+        chunks.append((position, first, last, first <= last < first + MAX_CHUNK_RECORDS))
+    return chunks
 
 
-def plan_slices(path: str | PathLike[str], records: int = SLICE_RECORDS,
-                progress: Callable[[int], None] | None = None) -> list[EvtxSlice]:
-    """The slices of ``path``, or ``[]`` when it should be read whole.
+def _plan(path: str | PathLike[str], chunks: list[tuple[int, int, int, bool]], records: int) -> list[EvtxSlice]:
+    """The slices of a file from its chunks, or ``[]`` when it should be read whole.
 
     The parser starts at the chunk holding the lowest record number and wraps
     around the end of the file, which is where a circular log keeps its
-    oldest events, so the slices follow that order. ``progress`` follows the
-    scan of the chunk headers (see ``_chunk_headers``).
+    oldest events, so the slices follow that order.
     """
-    try:
-        read = _chunk_headers(path, progress)
-    except OSError:
-        return []
-    if read is None:
-        return []
-    _, chunks = read
     sane = [chunk for chunk in chunks if chunk[3]]
     if sum(last - first + 1 for _, first, last, _ in sane) < 2 * records:
         return []
@@ -152,6 +178,78 @@ def plan_slices(path: str | PathLike[str], records: int = SLICE_RECORDS,
         slices.append(EvtxSlice(str(path), index, len(groups), tuple(chunk[0] for chunk in group), bound, base))
         base += bound
     return slices
+
+
+def _scan_segment(path: str | PathLike[str], first: int, stop: int) -> list[tuple[int, int] | None] | None:
+    """``_read_heads``, with a file that cannot be read as a stop for that file."""
+    try:
+        return _read_heads(path, first, stop)
+    except OSError:
+        return None
+
+
+def plan_files(paths: Sequence[str | PathLike[str]], records: int = SLICE_RECORDS,
+               progress: Callable[[int, int, int], None] | None = None) -> list[list[EvtxSlice]]:
+    """The slices of each of ``paths`` (see ``plan_slices``), reading chunk headers on threads once reads are slow.
+
+    ``progress`` receives ``(bytes scanned, bytes to scan, files done)`` on
+    the calling thread as reads finish. A file that cannot be read, or whose
+    scan a stop interrupts, is read whole.
+    """
+    plans: list[list[EvtxSlice]] = [[] for _ in paths]
+    slots = [_slot_count(path) for path in paths]
+    total = sum(count or 0 for count in slots) * CHUNK_SIZE
+    segments = [(index, first, min(first + SCAN_SEGMENT, count))
+                for index, count in enumerate(slots) if count for first in range(0, count, SCAN_SEGMENT)]
+    pending = {index: -(-count // SCAN_SEGMENT) for index, count in enumerate(slots) if count}
+    parts: dict[int, dict[int, list[tuple[int, int] | None]]] = {index: {} for index in pending}
+    failed: set[int] = set()
+    scanned = 0
+    files = len(paths) - len(pending)
+
+    def finish(index: int, first: int, heads: list[tuple[int, int] | None] | None) -> None:
+        nonlocal scanned, files
+        if heads is None:
+            failed.add(index)
+        else:
+            parts[index][first] = heads
+            scanned += len(heads) * CHUNK_SIZE
+        pending[index] -= 1
+        if not pending[index]:
+            files += 1
+            if index not in failed:
+                ordered = [head for _, piece in sorted(parts[index].items()) for head in piece]
+                chunks = _chunk_list(ordered)
+                plans[index] = _plan(paths[index], chunks, records) if chunks is not None else []
+            del parts[index]
+        if progress is not None:
+            progress(scanned, total, files)
+
+    position = 0
+    while position < len(segments):
+        index, first, stop = segments[position]
+        position += 1
+        started = time.perf_counter()
+        heads = _scan_segment(paths[index], first, stop)
+        slow = time.perf_counter() - started > SLOW_READ_SECONDS * (stop - first)
+        finish(index, first, heads)
+        if slow:
+            break
+    if position < len(segments):
+        pool = ThreadPoolExecutor(SCAN_THREADS, thread_name_prefix="zircolite-plan")
+        try:
+            tasks = {pool.submit(_scan_segment, paths[index], first, stop): (index, first)
+                     for index, first, stop in segments[position:]}
+            for task in as_completed(tasks):
+                finish(*tasks[task], task.result())
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
+    return plans
+
+
+def plan_slices(path: str | PathLike[str], records: int = SLICE_RECORDS) -> list[EvtxSlice]:
+    """The slices of ``path``, or ``[]`` when it should be read whole."""
+    return plan_files([path], records)[0]
 
 
 def slice_header(header: bytes, chunk_count: int) -> bytes:

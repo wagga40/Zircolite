@@ -38,6 +38,7 @@ from collections.abc import Callable, Collection
 from contextlib import closing, contextmanager, nullcontext, suppress
 from copy import deepcopy
 from dataclasses import dataclass, field, fields
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -55,7 +56,7 @@ from .console import (
     sort_key_severity,
 )
 from .core import ZircoliteCore
-from .evtx_slices import EvtxSlice, plan_slices
+from .evtx_slices import EvtxSlice, plan_files
 from .exports import ExportError, ExportPart, ExportPartRecord, ExportSpool
 from .extractor import EvtxExtractor
 from .formats import format_by_name
@@ -1591,9 +1592,8 @@ def _slicing_allowed(ctx: ProcessingContext, input_type: str) -> bool:
     return True
 
 
-def _scan_progress(report: Reporter, base: int, size: int, total: int, item: str) -> Callable[[int], None]:
-    """Report one file's chunk-header scan as part of the whole planning step."""
-    return lambda scanned: report("slicing", base + min(scanned, size), total, item=item)
+def _planning_progress(report: Reporter, files: int, done: int, total: int, finished: int) -> None:
+    report("slicing", done, total, item=f"{finished:,}/{files:,} files")
 
 
 def _work_items(ctx: ProcessingContext, input_type: str, file_list: list[Path],
@@ -1601,32 +1601,17 @@ def _work_items(ctx: ProcessingContext, input_type: str, file_list: list[Path],
     """``file_list``, each EVTX file of at least two slices' worth replaced by its slices.
 
     Planning reads the header of every chunk of every EVTX file, which takes
-    seconds on a large corpus, so ``report`` shows the bytes scanned so far.
+    seconds on a large corpus that is not cached, so ``report`` shows the
+    bytes scanned so far.
     """
     if report is not None:
         report("slicing")
     if not _slicing_allowed(ctx, input_type):
         return list(file_list)
-    sizes = []
-    for path in file_list:
-        try:
-            sizes.append(os.path.getsize(path))
-        except OSError:
-            sizes.append(0)
-    total = sum(sizes)
-    done = 0
-    item = ""
+    progress = None if report is None else partial(_planning_progress, report, len(file_list))
     items: list[Any] = []
-    for position, (path, size) in enumerate(zip(file_list, sizes, strict=True), 1):
-        progress = None
-        if report is not None:
-            item = f"{position}/{len(file_list)} {Path(path).name}"
-            report("slicing", done, total, item=item)
-            progress = _scan_progress(report, done, size, total, item)
-        items.extend(plan_slices(path, progress=progress) or [path])
-        done += size
-    if report is not None:
-        report("slicing", total, total, item=item)
+    for path, slices in zip(file_list, plan_files(file_list, progress=progress), strict=True):
+        items.extend(slices or [path])
     return items
 
 
