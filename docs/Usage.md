@@ -998,7 +998,7 @@ settings for the runs that write one.
 | `-t`, `--template` | Jinja2 template; repeatable |
 | `-T`, `--templateOutput` | Output file for the matching template |
 | `--template-append` | Append to template output instead of overwriting; see [Append mode](Advanced.md#append-mode) |
-| `--timesketch` | Timesketch template → `timesketch-<RAND>.json` |
+| `--timesketch` | Export detections as `timesketch-<RAND>.jsonl` |
 | `--navigator-output` | ATT&CK Navigator layer → `navigator-<RAND>.json`, or a name you give |
 | `-G`, `--package` | Write a [Zircolite Viewer](Viewer.md) package |
 | `--package-dir` | Existing directory for the package (default: the working directory) |

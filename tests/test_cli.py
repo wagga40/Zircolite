@@ -3904,7 +3904,7 @@ class TestCLIRegressionFixes:
         with patch('sys.argv', ['zircolite.py', '-e', str(events), '-j', '-r', str(ruleset), '-c', str(config), '-o', str(tmp_path / "out.json"), '--timesketch', '--navigator-output', *get_log_arg(tmp_path)]):
             zircolite_script.main()
 
-        assert list(workdir.glob("timesketch-*.json"))
+        assert list(workdir.glob("timesketch-*.jsonl"))
         assert list(workdir.glob("navigator-*.json"))
 
     def test_a_local_timesketch_template_overrides_the_bundled_one(self, tmp_path, monkeypatch):
@@ -3920,7 +3920,7 @@ class TestCLIRegressionFixes:
         with patch('sys.argv', ['zircolite.py', '-e', str(events), '-j', '-r', str(ruleset), '-c', str(config), '-o', str(tmp_path / "out.json"), '--timesketch', *get_log_arg(tmp_path)]):
             zircolite_script.main()
 
-        produced = list(workdir.glob("timesketch-*.json"))
+        produced = list(workdir.glob("timesketch-*.jsonl"))
         assert produced, "the --timesketch shortcut produced no output"
         assert "LOCAL-OVERRIDE" in produced[0].read_text(encoding="utf-8")
 

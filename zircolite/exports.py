@@ -20,6 +20,9 @@ import orjson
 
 ROW_EXPORTS = frozenset({"ndjson", "splunk", "splunk-id", "elk", "zinc", "timesketch"})
 _FLAT_EXPORTS = frozenset({"elk", "zinc", "timesketch"})
+# Timesketch derives its integer timestamp from datetime when timestamp is absent.
+_TIMESKETCH_RESERVED = frozenset({"message", "datetime", "timestamp_desc", "timestamp",
+                                  "title", "id", "description", "rule_level"})
 _NESTED = (dict, list)
 _HTML_ESCAPES = ((b"<", b"\\u003c"), (b">", b"\\u003e"), (b"&", b"\\u0026"), (b"'", b"\\u0027"))
 _ZINC_ACTION = b'{ "index" : { "_index" : "zircolite" } } \n'
@@ -55,6 +58,20 @@ def flat_json(value: Any) -> Any:
     return value
 
 
+def timesketch_event_fields(match: dict[str, Any]) -> dict[str, Any]:
+    """Keep source fields alongside same-named Timesketch and rule metadata."""
+    collisions = _TIMESKETCH_RESERVED.intersection(match)
+    if not collisions:
+        return match
+    fields = match.copy()
+    for key in sorted(collisions):
+        name = f"source_{key}"
+        while name in fields:
+            name = f"source_{name}"
+        fields[name] = fields.pop(key)
+    return fields
+
+
 def _metadata(kind: str, result: dict[str, Any]) -> bytes:
     """The rule's fields that open every row, without the closing brace."""
     metadata = {"title": result["title"], "description": result["description"]}
@@ -75,13 +92,12 @@ def export_rows(kind: str, results: Iterable[dict[str, Any]], time_field: str) -
         for match in result.get("matches", ()):
             if prefix is None:
                 prefix = _metadata(kind, result)
-            row = match
-            if flatten and any(isinstance(value, _NESTED) for value in match.values()):
-                row = {key: flat_json(value) for key, value in match.items()}
+            row = timesketch_event_fields(match) if kind == "timesketch" else match
+            if flatten and any(isinstance(value, _NESTED) for value in row.values()):
+                row = {key: flat_json(value) for key, value in row.items()}
             if kind == "zinc":
                 yield _ZINC_ACTION
-            # Keep metadata and event fields separate: the original templates
-            # emit both when a log field collides with a metadata key.
+            # Keep the original ordering of repeated keys in the other shipped templates.
             fields = b"," + export_json(row)[1:] if row else b"}"
             if kind == "timesketch":
                 yield prefix + b',"datetime":' + export_json(match.get(time_field, "")) + fields + b"\n"

@@ -521,7 +521,7 @@ python3 zircolite.py --events sample.evtx --navigator-output
 ```
 
 Pair one `--templateOutput` with each `--template` to write several at once. The shortcuts
-write `timesketch-<RAND>.json` and `navigator-<RAND>.json` (or the name given to
+write `timesketch-<RAND>.jsonl` and `navigator-<RAND>.json` (or the name given to
 `--navigator-output`), so repeated exports never overwrite each other. Like `-c` and `-r`, they prefer a template of that name
 in the working directory's `templates/`.
 
@@ -541,8 +541,8 @@ python3 zircolite.py -e logs/ --timeline case.csv \
 
 Timesketch requires an ISO 8601 event time. The native timeline retains unparseable
 timestamps at the end and reports their count. Review those rows before import.
-The `--timesketch` shortcut writes JSON lines with a `.json` suffix. Using `-T` as above
-gives the file the `.jsonl` extension the importer accepts.
+The `--timesketch` shortcut writes `timesketch-<RAND>.jsonl`. Use `-t` and `-T` as above
+to choose a filename. For the template, select an ISO 8601 field with `--timefield`.
 [Timesketch's import guide](https://timesketch.org/guides/user/import-from-json-csv/)
 
 `--timeline-scope` and `--timezone` apply to the native timeline file. Templates receive
@@ -550,10 +550,12 @@ rule results and their matches. To compare Windows records across runs, use the 
 host, channel, event record ID and time. A template's `row_id`, when present, is local to
 the working database and can change when an all-events timeline disables early filtering.
 
-If the input already has a field named `message` or `datetime`, the shipped Timesketch
-template can emit that key twice. JSON readers that take the last value will use the raw
-source field, which can replace the rule title or the ISO event time. The CSV header mapping
-above lets you select these fields explicitly.
+The shipped template preserves a source field that shares a name with Timesketch or rule
+metadata under a `source_` prefix. For example, `message` holds the rule title and
+`source_message` holds the original log message. If the input already contains
+`source_message`, it keeps that name and the original `message` becomes
+`source_source_message`. A source `timestamp` is preserved the same way so Timesketch
+can derive its microsecond timestamp from the exported `datetime`.
 
 ### Available templates
 

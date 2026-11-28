@@ -25,7 +25,7 @@ def test_default_timeline_includes_unmatched_events_alongside_the_timesketch_tem
     alert, = [r for r in rows if r["RowType"] == "correlation"]
     assert len(alert["EvidenceRefs"]) == 2
 
-    output, = tmp_path.glob("timesketch-*")
+    output, = tmp_path.glob("timesketch-*.jsonl")
     exported = [json.loads(line) for line in output.read_text().splitlines()]
     assert sorted(r["message"] for r in exported) == ["PowerShell start", "Process start", "Repeated failed logons"]
     assert all(r["datetime"] and r["timestamp_desc"] == "Event time" for r in exported)

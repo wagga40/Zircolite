@@ -282,7 +282,7 @@ def parse_arguments() -> argparse.Namespace:
     templating_formats_args.add_argument("-t", "--template", help="Jinja2 template to use for output generation", type=str, action='append', nargs='+')
     templating_formats_args.add_argument("-T", "--templateOutput", "--template-output", help="Output file for Jinja2 template results", type=str, action='append', nargs='+')
     templating_formats_args.add_argument("--template-append", help="Append to template output files instead of overwriting them. Useful for accumulating results across multiple runs (e.g. cumulative NDJSON exports). Note: not all templates produce append-safe output (single-document JSON layers will become invalid).", action='store_true', dest='template_append')
-    templating_formats_args.add_argument("--timesketch", help="Shortcut: use Timesketch template and write to timesketch-<RAND>.json", action='store_true')
+    templating_formats_args.add_argument("--timesketch", help="Write detections using the Timesketch template to timesketch-<RAND>.jsonl", action='store_true')
     templating_formats_args.add_argument("--navigator-output", help="Shortcut: generate ATT&CK Navigator layer JSON and write to navigator-<RAND>.json (or specify a custom filename)", type=str, metavar="OUTPUT_FILE", nargs='?', const="")
     templating_formats_args.add_argument("-G", "--package", help="Create a package for the Zircolite Viewer: every event of the run plus the detections, in one zip opened offline with a web browser", action='store_true')
     templating_formats_args.add_argument("--package-dir", help="Existing directory to write the package to (default: the working directory)", type=str, default=None)
@@ -1703,7 +1703,7 @@ def _main(memory_tracker, start_time) -> None:
     # Apply --timesketch shortcut
     if getattr(args, 'timesketch', False):
         rand_4 = ''.join(random.SystemRandom().choice(string.ascii_uppercase + string.digits) for _ in range(4))
-        out_name = f"timesketch-{rand_4}.json"
+        out_name = f"timesketch-{rand_4}.jsonl"
         if args.template is None:
             args.template = []
         if args.templateOutput is None:

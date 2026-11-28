@@ -21,6 +21,35 @@ ROW_EXPORTS = ["exportNDJSON.tmpl", "exportForSplunk.tmpl", "exportForSplunkWith
                "exportForELK.tmpl", "exportForZinc.tmpl", "exportForTimesketch.tmpl"]
 
 
+@pytest.mark.parametrize("renderer", ["shipped", "jinja"])
+def test_timesketch_preserves_rule_metadata_and_colliding_source_fields(tmp_path, renderer):
+    template = Path(__file__).resolve().parents[1] / "templates/exportForTimesketch.tmpl"
+    if renderer == "jinja":
+        custom = tmp_path / "custom.tmpl"
+        custom.write_text("{# Locally customized template #}" + template.read_text())
+        template = custom
+    time = "2026-01-15T10:30:00.123456Z"
+    rule = {"title": "Process start", "id": "r1", "description": "New process", "rule_level": "high"}
+    event = {"SystemTime": time, "message": "original message", "datetime": "raw date",
+             "timestamp_desc": "original description", "timestamp": "another clock",
+             "id": 12, "source_id": 13, "source_source_id": 14, "title": "original title",
+             "description": None, "rule_level": "local", "evidence": [10, 11]}
+    output = tmp_path / "hits.jsonl"
+    engine = TemplateEngine(TemplateConfig(time_field="SystemTime"))
+    assert engine.generate_from_template(str(template), str(output), [{**rule, "matches": [event]}])
+
+    pairs = json.loads(output.read_text(), object_pairs_hook=list)
+    row = dict(pairs)
+    assert len(row) == len(pairs), "duplicate top-level JSON keys"
+    assert row == {**rule, "message": "Process start", "datetime": time, "timestamp_desc": "Event time",
+                   "SystemTime": time, "source_message": "original message", "source_datetime": "raw date",
+                   "source_timestamp_desc": "original description", "source_timestamp": "another clock",
+                   "source_source_source_id": 12, "source_id": 13, "source_source_id": 14,
+                   "source_title": "original title", "source_description": None,
+                   "source_rule_level": "local", "evidence": "[10,11]"}
+    assert event["id"] == 12 and "source_source_source_id" not in event
+
+
 @pytest.mark.parametrize("name", ROW_EXPORTS)
 def test_shipped_export_batches_json_without_changing_records(tmp_path, name):
     from zircolite.templates import _make_jinja2_env

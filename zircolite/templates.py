@@ -16,7 +16,7 @@ from jinja2 import Environment
 from .attack import extract_attack_tactics, extract_attack_techniques
 from .config import TemplateConfig
 from .console import literal
-from .exports import ROW_EXPORTS, export_rows, flat_json, write_export
+from .exports import ROW_EXPORTS, export_rows, flat_json, timesketch_event_fields, write_export
 from .progress import Steps
 
 _LEVEL_ORDER = {'unknown': -1, 'informational': 0, 'low': 1, 'medium': 2, 'high': 3, 'critical': 4}
@@ -37,7 +37,7 @@ _BUILTIN_TEMPLATES = {
     "cc54c06961c0ab4843a07c8ea954374c9fd1f0d8984e9e5f9fc1878ef8a5ae3a": "splunk-id",
     "7c599de902ae202905f0b5a47d73ca02ed5cc4d0219f88984736ea236d65ede2": "elk",
     "1b8116b58b49905be68271bc3cc4bd7e24a14ce720c044ed3713b8376c1e6837": "zinc",
-    "ca58fbde92581cf6175f6fced597b7e53d5c10b49ed23ca05f1ecf93720dc7c4": "timesketch",
+    "bf6095d3fe35877354f0a6333ee87dea170e4a21147ad1bafa6d365b083bcadf": "timesketch",
     "d5711e794b09c9d7ffd7fcedb486fbb53a834ba5c2457f70e14c449521233679": "navigator",
     "e0d63184d3f4f14502382aa1a219534366e0f18bbe69dee9e9c39e8c27556811": "summary",
 }
@@ -153,6 +153,7 @@ def _make_jinja2_env() -> Environment:
     env = Environment(autoescape=False)  # noqa: S701 - see docstring
     env.filters['csv_field'] = csv_field
     env.filters['flat_json'] = flat_json
+    env.filters['timesketch_event_fields'] = timesketch_event_fields
     env.filters['extract_attack_techniques'] = extract_attack_techniques
     env.filters['extract_attack_tactics'] = extract_attack_tactics
     env.globals['collect_navigator_techniques'] = _collect_navigator_techniques
