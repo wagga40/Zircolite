@@ -4667,27 +4667,54 @@ class TestSummaryCountsDistinctRules:
         assert "6 HIGH" in out and "4 LOW" in out
         assert "Noisy rule" not in out
 
-    def test_summary_accents_values_and_keeps_metric_icons_monochrome(self, monkeypatch):
+    @pytest.mark.parametrize("scope", ["all", "detections"])
+    def test_summary_accents_values_and_keeps_metric_icons_monochrome(self, monkeypatch, scope):
         from rich.color import Color
         from rich.console import Console
         from rich.text import Text
 
         from zircolite.console import ZIRCOLITE_THEME
+        from zircolite.timeline import TimelineStats
         from zircolite.utils import MemoryTracker
 
+        monkeypatch.setenv("TERM", "xterm-256color")
         terminal = Console(theme=ZIRCOLITE_THEME, force_terminal=True, color_system="standard",
                            no_color=False, highlight=False, width=100)
         monkeypatch.setattr(zircolite_script, "console", terminal)
+        performance = {
+            "wall_seconds": 2, "status": "complete", "stage_seconds": {},
+            "settings": {"executor_selected": "sequential"},
+            "files": [{"flattening": {"requested": "auto", "selected": "python"},
+                       "prefilter": [{"applied_queries": 3, "eligible_queries": 4, "broad_bypasses": 0}]}],
+        }
+        timeline = TimelineStats(rows=20, events=17, matched_events=9, direct_matches=12,
+                                 correlations=3, unlinked=0, unresolved=6, unparsed=2, duplicates=5)
         with terminal.capture() as output:
-            zircolite_script.print_stats(MemoryTracker(), time.time(), files_processed=321, total_events=4321)
+            zircolite_script.print_stats(MemoryTracker(), time.time(), files_processed=321, total_events=4321,
+                                        filtered_events=4000, time_filtered_events=321, performance=performance,
+                                        timeline=("-", timeline, False), timeline_scope=scope)
         summary = Text.from_ansi(output.get())
 
-        for text, color in (("321", "cyan"), ("4,321", "magenta"), ("◷ Duration", None), ("▤ Files", None)):
+        accents = [
+            ("321", "cyan"), ("4,321", "magenta"), ("◷ Duration", None), ("▤ Files", None),
+            ("3 queries filtered", "cyan"), ("4 eligible", "cyan"), ("0 broad bypasses", "cyan"),
+            ("4,000 events filtered", "magenta"), ("50.0%", "cyan"), ("321 events outside", "magenta"),
+            ("python", "cyan"), ("sequential", "cyan"), ("20 rows", "magenta"),
+            ("2 without a parseable time", "magenta"),
+        ]
+        if scope == "all":
+            accents.extend((phrase, "magenta") for phrase in (
+                "17 source rows", "9 with direct matches", "12 direct matches", "3 correlation rows",
+                "0 unlinked results", "6 unresolved evidence references",
+            ))
+        else:
+            accents.append(("5 duplicate(s) dropped", "magenta"))
+        for text, color in accents:
             style = summary.get_style_at_offset(terminal, summary.plain.index(text))
             if color:
-                assert style.color and style.color.number == Color.parse(color).number
+                assert style.color and style.color.number == Color.parse(color).number, text
             else:
-                assert style.color is None
+                assert style.color is None, text
 
 
 class TestPerFileDbfilePreflight:

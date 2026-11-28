@@ -1034,6 +1034,11 @@ def collapse_results_by_rule(all_results: list[Any]) -> list[dict[str, Any]]:
     return list(collapsed.values())
 
 
+def _summary_count(value: int) -> str:
+    """Display an event, match or timeline count in the shared count color."""
+    return f"[count]{value:,}[/]"
+
+
 def _add_run_metrics(summary_table: Table, memory_tracker: MemoryTracker, processing_time: float,
                      total_events: int, workers_used: int, performance: dict | None, filtered_events: int,
                      time_filtered_events: int, event_filter_active: bool) -> None:
@@ -1049,9 +1054,9 @@ def _add_run_metrics(summary_table: Table, memory_tracker: MemoryTracker, proces
         filters = []
         for record in performance["files"]:
             info = record["flattening"]
-            label = f"{info['requested']} → {info['selected']}"
+            label = f"{literal(info['requested'])} → [stat.value]{literal(info['selected'])}[/]"
             if info.get("reason"):
-                label += f" ({info['reason']})"
+                label += f" ({literal(info['reason'])})"
             backends[label] = backends.get(label, 0) + 1
             filters.extend(record["prefilter"])
         summary_table.add_row("  Flattening", ", ".join(backends) or "unused")
@@ -1060,10 +1065,12 @@ def _add_run_metrics(summary_table: Table, memory_tracker: MemoryTracker, proces
         broad = sum(item.get("broad_bypasses", 0) for item in filters)
         reasons = sorted({item["reason"] for item in filters if item.get("reason")}
                          | {reason for item in filters for reason in item.get("skipped_columns", {}).values()})
-        summary_table.add_row("  Literal filter", f"{applied:,} queries filtered / {eligible:,} eligible, {broad:,} broad bypasses")
+        summary_table.add_row("  Literal filter", f"[stat.value]{applied:,}[/] queries filtered / "
+                              f"[stat.value]{eligible:,}[/] eligible, [stat.value]{broad:,}[/] broad bypasses")
         if reasons:
             summary_table.add_row("", "[dim]" + "; ".join(reasons) + "[/]")
-        summary_table.add_row("  Executor", performance["settings"]["executor_selected"])
+        executor = performance["settings"]["executor_selected"]
+        summary_table.add_row("  Executor", f"[stat.value]{literal(executor)}[/]")
 
     if processing_time > 0 and total_events > 0:
         throughput = total_events / processing_time
@@ -1082,10 +1089,10 @@ def _add_run_metrics(summary_table: Table, memory_tracker: MemoryTracker, proces
 
     if event_filter_active or filtered_events:
         scanned = total_events + filtered_events + time_filtered_events
-        fraction = f" ({total_events / scanned:.1%} of events passed the filters)" if scanned else ""
-        summary_table.add_row("  Log source", f"{filtered_events:,} events filtered out{fraction}")
+        fraction = f" ([cyan]{total_events / scanned:.1%}[/] of events passed the filters)" if scanned else ""
+        summary_table.add_row("  Log source", f"{_summary_count(filtered_events)} events filtered out{fraction}")
     if time_filtered_events:
-        summary_table.add_row("  Time range", f"{time_filtered_events:,} events outside --after/--before")
+        summary_table.add_row("  Time range", f"{_summary_count(time_filtered_events)} events outside --after/--before")
 
 
 def print_stats(
@@ -1132,7 +1139,7 @@ def print_stats(
 
     summary_table.add_row("◷ Duration", f"[time]{duration}[/]")
     summary_table.add_row("▤ Files", f"[stat.value]{files_processed:,}[/]" + (" selected" if status != "complete" else ""))
-    summary_table.add_row("≡ Events", f"[count]{total_events:,}[/]")
+    summary_table.add_row("≡ Events", _summary_count(total_events))
     _add_run_metrics(summary_table, memory_tracker, processing_time, total_events, workers_used,
                      performance, filtered_events, time_filtered_events, event_filter_active)
 
@@ -1166,9 +1173,9 @@ def print_stats(
     if event_matches or correlation_alerts:
         matched = []
         if event_matches:
-            matched.append(f"[count]{event_matches:,}[/] event {'match' if event_matches == 1 else 'matches'}")
+            matched.append(f"{_summary_count(event_matches)} event {'match' if event_matches == 1 else 'matches'}")
         if correlation_alerts:
-            matched.append(f"[count]{correlation_alerts:,}[/] correlation {'alert' if correlation_alerts == 1 else 'alerts'}")
+            matched.append(f"{_summary_count(correlation_alerts)} correlation {'alert' if correlation_alerts == 1 else 'alerts'}")
         rules = "rule" if len(results) == 1 else "rules"
         summary_table.add_row("∑ Matched", f"{' and '.join(matched)} across [stat.value]{len(results):,}[/] {rules}")
 
@@ -1178,16 +1185,20 @@ def print_stats(
         summary_table.add_row(f"↳ {label}", make_file_link(path))
     if timeline is not None:
         destination, written, kept = timeline
-        where = "stdout" if destination == "-" else make_file_link(destination)
+        where = "[file]stdout[/]" if destination == "-" else make_file_link(destination)
+        timeline_rows = f"{_summary_count(written.rows)} rows → {where}"
         if timeline_scope == "all":
-            summary_table.add_row("◷ Timeline", f"[magenta]{written.rows:,}[/] rows → {where}")
+            summary_table.add_row("◷ Timeline", timeline_rows)
             summary_table.add_row("  Timeline events",
-                                  f"{written.events:,} source rows, {written.matched_events:,} with direct matches")
+                                  f"{_summary_count(written.events)} source rows, "
+                                  f"{_summary_count(written.matched_events)} with direct matches")
             summary_table.add_row("  Timeline matches",
-                                  f"{written.direct_matches:,} direct matches, {written.correlations:,} correlation rows")
+                                  f"{_summary_count(written.direct_matches)} direct matches, "
+                                  f"{_summary_count(written.correlations)} correlation rows")
             summary_table.add_row("  Timeline links",
-                                  f"{written.unlinked:,} unlinked results, {written.unresolved:,} unresolved evidence references")
-            summary_table.add_row("  Timeline times", f"{written.unparsed:,} without a parseable time, listed last")
+                                  f"{_summary_count(written.unlinked)} unlinked results, "
+                                  f"{_summary_count(written.unresolved)} unresolved evidence references")
+            summary_table.add_row("  Timeline times", f"{_summary_count(written.unparsed)} without a parseable time, listed last")
             if performance and performance["status"] in ("interrupted", "partial"):
                 reason = "interrupted" if performance["status"] == "interrupted" else "incomplete inputs or rule evaluation"
                 summary_table.add_row("  Timeline status", f"[yellow]Partial ({reason})[/]")
@@ -1197,11 +1208,10 @@ def print_stats(
                     name = Path(source).name
                     summary_table.add_row("", make_file_link(source, name if names[name] == 1 else source))
         else:
-            notes = ["duplicates kept" if kept else f"{written.duplicates:,} duplicate(s) dropped"]
+            notes = ["duplicates kept" if kept else f"{_summary_count(written.duplicates)} duplicate(s) dropped"]
             if written.unparsed:
-                notes.append(f"{written.unparsed:,} without a parseable time, listed last")
-            summary_table.add_row("◷ Timeline",
-                                  f"[magenta]{written.rows:,}[/] rows → {where} [dim]({'; '.join(notes)})[/]")
+                notes.append(f"{_summary_count(written.unparsed)} without a parseable time, listed last")
+            summary_table.add_row("◷ Timeline", f"{timeline_rows} ({'; '.join(notes)})")
 
     print_section("Results")
     console.print(Panel(summary_table, title="[bold cyan]Summary[/]", border_style="dim cyan", padding=(0, 1)))
