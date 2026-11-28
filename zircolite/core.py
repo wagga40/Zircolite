@@ -57,7 +57,7 @@ from .fulltext import (
 )
 from .performance import FileMetrics, timed_stage
 from .prefilter import AUTO_MIN_QUERIES, AUTO_MIN_ROWS, prepare_rules, rule_queries
-from .progress import Reporter, Steps
+from .progress import BoardSlot, Reporter, Steps
 from .results import RowSpool, write_result_json
 from .rule_selection import title_filtered
 from .shutdown import is_shutdown_requested
@@ -243,6 +243,7 @@ class ZircoliteCore:
         "_fulltext_revision",
         "_fulltext_validated",
         "_has_correlation_plans",
+        "_ingested_shapes",
         "_loaded_ruleset",
         "_logs_columns_lower",
         "_prefilter",
@@ -324,6 +325,7 @@ class ZircoliteCore:
         self.fulltext_capture = proc.fulltext_capture
         self._fulltext_revision = 0
         self._fulltext_validated: set[tuple] = set()
+        self._ingested_shapes: tuple[tuple[int, ...], dict[frozenset[str], set[tuple]]] | None = None
         self.rule_prefilter = proc.rule_prefilter
         if self.flatten_backend == "cython":
             from .streaming import select_flatten_kernel
@@ -405,7 +407,7 @@ class ZircoliteCore:
         """Close the database connection. Safe to call multiple times."""
         self._cursor = None
         self._logs_columns_lower = None
-        self._forget_spellings()
+        self._forget_event_metadata()
         conn = self.db_connection
         if conn is not None:
             conn.close()
@@ -555,7 +557,7 @@ class ZircoliteCore:
         self.logger.debug(f" CREATE : {create_table_stmt}")
         if not self.execute_query(create_table_stmt):
             raise RuntimeError("Unable to create database table")
-        self._forget_spellings()
+        self._forget_event_metadata()
 
     def reset_logs_table(self) -> None:
         """Drop the logs table so the next file starts from an empty schema.
@@ -579,7 +581,7 @@ class ZircoliteCore:
         conn = self.db_connection
         if conn is None:
             return
-        self._forget_spellings()
+        self._forget_event_metadata()
         try:
             # One transaction: a record that outlived its rows would rename the
             # next file's, which numbers its rows from one again.
@@ -842,9 +844,18 @@ class ZircoliteCore:
             self._spellings_read = True
         return self._spellings
 
-    def _forget_spellings(self) -> None:
+    def _forget_event_metadata(self) -> None:
         self._spellings = None
         self._spellings_read = False
+        self._ingested_shapes = None
+
+    def _database_revision(self) -> tuple[int, ...]:
+        """Detect edits since ingestion, including DDL and writes by another connection."""
+        conn = self.db_connection
+        if conn is None:
+            return ()
+        return (conn.total_changes, *(conn.execute(f"PRAGMA {name}").fetchone()[0]
+                for name in ("schema_version", "temp.schema_version", "data_version")))
 
     def _widen_logs_table(self, query: str, required: Sequence[str] = ()) -> bool:
         """Materialise the query's referenced-but-absent columns. True if widened.
@@ -1105,7 +1116,7 @@ class ZircoliteCore:
         # the next execute_ruleset must re-read both
         self._auto_index_applied = False
         self._logs_columns_lower = None
-        self._forget_spellings()
+        self._forget_event_metadata()
         self._fulltext_revision += 1
         self._fulltext_validated.clear()
 
@@ -1601,6 +1612,14 @@ class ZircoliteCore:
         self._logs_columns_lower = None
         self._correlation_diagnostics = {}
 
+        # Check before our own indexes, ANALYZE and schema preflight change the database.
+        sources_by_shape = None
+        if self._ingested_shapes is not None:
+            revision, shapes = self._ingested_shapes
+            if type(report) in (type(None), Steps, BoardSlot) and revision == self._database_revision():
+                sources_by_shape = shapes
+            self._ingested_shapes = None
+
         # Apply auto-index now that the ruleset is loaded (create_index runs at
         # the end of ingestion, before the ruleset is available in every flow),
         # then analyse, so the indexes it just created are covered too. Rules
@@ -1694,8 +1713,18 @@ class ZircoliteCore:
                     self._prefilter = LiteralPrefilter(
                         self.db_connection, admitted_rules,
                         automatic=self.rule_prefilter == "auto", prepared=self._prepared, census=census,
+                        sources_by_shape=sources_by_shape,
                         progress=None if report is None else lambda done, total: report("prefilter", done, total),
                     )
+                    if sources_by_shape is not None:
+                        # Index creation and schema preflight can change the schema cookie,
+                        # but neither edits events. A write while fetching separate groups
+                        # invalidates the entire set of candidates.
+                        writes, _, _, data_version = revision
+                        if (self.db_connection.total_changes != writes or data_version !=
+                                self.db_connection.execute("PRAGMA data_version").fetchone()[0]):
+                            self._prefilter.close()
+                            self._prefilter.reason = "events changed during prefilter construction"
                 self.logger.debug(
                     f"Literal prefilter: {len(self._prefilter.plans)} eligible queries; "
                     f"{self._prefilter.reason or 'index ready'}"
@@ -2078,7 +2107,7 @@ class ZircoliteCore:
             time_filtered_count) if return_filtered_count=True
         """
         self.logger.info("[+] Processing events (streaming mode)")
-        self._forget_spellings()
+        self._forget_event_metadata()
 
         json_array = json_array_requested(args_config) if args_config else False
 
@@ -2116,6 +2145,17 @@ class ZircoliteCore:
         self._fulltext_validated.clear()
         # Create initial table structure
         self.logger.info("[+] Creating dynamic model")
+        # An application-supplied callback can edit the database during ingestion.
+        # Collect shapes only for our own progress reporting on a fresh table.
+        ingest_version = None
+        if (input_type == "evtx" and self.rule_prefilter != "off" and self.db_connection is not None
+                and source_end is None and keepflat_file is None and type(self.progress) in (type(None), Steps, BoardSlot)
+                and not self.db_connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='logs' COLLATE NOCASE UNION ALL "
+                    "SELECT 1 FROM sqlite_temp_master WHERE name='logs' COLLATE NOCASE"
+                ).fetchone()):
+            ingest_version = self.db_connection.execute("PRAGMA data_version").fetchone()[0]
+            processor.sources_by_shape = {}
         processor.create_initial_table(self.db_connection)
 
         # Process each file
@@ -2179,6 +2219,10 @@ class ZircoliteCore:
             self.logger.info("[+] Creating indexes")
             report("indexing")
             self.create_index()
+            if processor.sources_by_shape:
+                revision = self._database_revision()
+                if revision[-1] == ingest_version:
+                    self._ingested_shapes = revision, processor.sources_by_shape
         finally:
             if own_steps is not None:
                 own_steps.clear()

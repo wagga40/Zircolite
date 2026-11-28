@@ -49,6 +49,26 @@ PowerShell channels, Sysmon, WMI-Activity, TaskScheduler and five more.
 - **Start-up is included.** Python and the 9.4 MB default ruleset take most of the 0.40 s
   Zircolite needs for a 68 KiB EVTX file.
 
+## EVTX prefilter and worker count
+
+On the same two corpora, the [literal prefilter](Internals.md#rule-execution) was
+benchmarked against commit `7b6fac0` with its bundled Windows rules. Each cell gives
+median CLI wall time and peak process-tree RSS over three interleaved runs after a warm-up
+on a 10-core Apple silicon Mac.
+
+| Configuration | One channel | Eleven channels |
+|---|---:|---:|
+| Before, automatic workers | 5.26 s / 1,630 MiB | 25.39 s / 6,091 MiB |
+| Grouped prefilter, automatic workers | 5.04 s / 1,633 MiB | 20.63 s / 6,103 MiB |
+| Grouped prefilter, four workers | 5.02 s / 939 MiB | 33.41 s / 3,262 MiB |
+
+On the four Sysmon files, `--parallel-workers 4` used 43% less peak RAM than the eight
+automatic workers at essentially the same speed. On eleven channels, ten automatic workers
+finished 12.78 s sooner than four. The time spent building the prefilter, summed over
+the automatic workers, fell from 4.52 to 3.85 s on one channel and from 50.53 to 43.25 s
+on eleven. All configurations produced identical detection fingerprints within each corpus,
+covering 162,224 and 264,200 matches respectively.
+
 ## Packages and the viewer
 
 `--package` keeps every event for the [Zircolite Viewer](Viewer.md), so the event filter is

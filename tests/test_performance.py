@@ -465,3 +465,92 @@ def test_interrupt_writes_report_and_stops_sampler(corpus, tmp_path, monkeypatch
         cli.set_quiet_mode(False)
     assert json.loads(report.read_text())["status"] == "interrupted"
     assert not any(thread.name == "zircolite-rss" for thread in threading.enumerate())
+
+
+@pytest.mark.parametrize("layout", [
+    "sparse", "no_index", "edited", "callback_edit", "external_edit", "edit_during_scan", "imported", "ambiguous",
+])
+def test_evtx_sparse_prefilter_projection(tmp_path, field_mappings_file, monkeypatch, layout):
+    from zircolite.config import ProcessingConfig
+    from zircolite.core import ZircoliteCore
+    from zircolite.streaming import StreamingEventProcessor
+
+    source = tmp_path / "capture.evtx"
+    source.write_bytes(b"fixture")
+    rows = [
+        {"Channel": "Sysmon", "EventID": 1, "Image": "needle"},
+        {"Channel": "Security", "EventID": "2", "Account": "needle"},
+        {"Channel": None, "EventID": None, "Other": "needle"},
+        {"Channel": "SYSMON", "EventID": "1", "Late": "needle"},
+    ]
+    if layout == "ambiguous":
+        rows[1]["EventID"] = "02"
+    monkeypatch.setattr(StreamingEventProcessor, "stream_evtx_events", lambda self, path: iter(rows))
+    proc = ProcessingConfig(rule_prefilter="literal", batch_size=2, disable_progress=True,
+                            working_db="disk" if layout in {"external_edit", "edit_during_scan"} else "memory",
+                            remove_index=["idx_channel_eventid"] if layout == "no_index" else [])
+    with closing(ZircoliteCore(field_mappings_file, proc)) as core:
+        update = "UPDATE logs SET Account='needle' WHERE row_id=1"
+        db = core.db_connection.execute("PRAGMA database_list").fetchone()[2]
+
+        def edit_on_source_end(_source, _last_row):
+            core.db_connection.execute(update)
+
+        def external_edit():
+            with closing(sqlite3.connect(db, isolation_level=None)) as editor:
+                editor.execute(update)
+
+        on_end = edit_on_source_end if layout == "callback_edit" else None
+        assert core.run_streaming([source], source_end=on_end) == 4
+        if layout == "edited":
+            core.db_connection.execute(update)
+        if layout == "external_edit":
+            external_edit()
+        if layout == "imported":
+            saved = tmp_path / "events.db"
+            core.save_db_to_disk(str(saved))
+            core.load_db_in_memory(str(saved))
+        rules = [{"title": col, "rule": [f"SELECT * FROM logs WHERE {col} LIKE '%needle%'"]}
+                 for col in ("Image", "Account", "Other", "Late")]
+        core.load_ruleset_from_var(rules)
+        sql = []
+
+        def trace(query):
+            sql.append(query)
+            if layout == "edit_during_scan" and query.startswith("SELECT row_id, ") and " WHERE " in query:
+                external_edit()
+                core.db_connection.set_trace_callback(sql.append)
+
+        core.db_connection.set_trace_callback(trace)
+        out = tmp_path / "results.json"
+        core.execute_ruleset(str(out), last_ruleset=True, show_table=False)
+        matches = {r["title"]: [e["row_id"] for e in r["matches"]] for r in json.loads(out.read_bytes())}
+        edited = layout in {"edited", "callback_edit", "external_edit", "edit_during_scan"}
+        assert matches == {"Image": [1], "Account": [1, 2] if edited else [2], "Other": [3], "Late": [4]}
+        scans = [q for q in sql if q.startswith('SELECT row_id, ') and ' FROM logs' in q]
+        assert scans
+        if layout in {"sparse", "edit_during_scan"}:
+            assert len(scans) == 3
+            assert all(len(q.split(" FROM logs")[0].split(",")) <= 3 for q in scans)
+        else:
+            assert len(scans) == 1 and " WHERE " not in scans[0]
+
+
+def test_sparse_prefilter_counts_groups_with_no_indexed_fields():
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.execute("CREATE TABLE logs(row_id INTEGER PRIMARY KEY, Channel TEXT COLLATE NOCASE,"
+                     " EventID INTEGER, msg TEXT)")
+        conn.execute("CREATE INDEX idx_channel_eventid ON logs(Channel, EventID)")
+        conn.executemany("INSERT INTO logs VALUES(?,?,?,?)", [
+            (1, "A", 1, "needle"), (2, "B", 2, None), (3, "B", 2, None)])
+        query = "SELECT * FROM logs WHERE msg LIKE '%needle%'"
+        progress = []
+        sql = []
+        conn.set_trace_callback(sql.append)
+        with closing(LiteralPrefilter(conn, [{"rule": [query]}],
+                                      sources_by_shape={frozenset({"msg"}): {("A", 1)}, frozenset(): {("B", 2)}},
+                                      census={("a", 1): 1, ("b", 2): 2},
+                                      progress=lambda done, total: progress.append((done, total)))) as prefilter:
+            assert conn.execute(prefilter.rewrite(query)).fetchall() == [(1, "A", 1, "needle")]
+            assert progress == [(1, 3), (3, 3)]
+            assert len([q for q in sql if q.startswith('SELECT row_id, ')]) == 1

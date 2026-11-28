@@ -401,6 +401,8 @@ _CREATE_LOGS_TABLE = (
 # unusual enough to just start over.
 _MAX_SHAPE_INSERTS = 4096
 
+_SOURCE_PAIR = operator.itemgetter("Channel", "EventID")
+
 
 def _dedupe_case_variant_columns(
     columns: frozenset[str], canonical: dict[str, str]
@@ -781,6 +783,7 @@ class StreamingEventProcessor:
         "fulltext_capture",
         "logger",
         "rounded_integer_fields",
+        "sources_by_shape",
         # EVTX parsing strictness
         "strict_evtx",
         "time_field",
@@ -914,7 +917,9 @@ class StreamingEventProcessor:
         self._last_column_frozenset: frozenset = frozenset()
         self._last_sorted_columns: tuple[str, ...] = ()
         self._last_stray: frozenset[str] = frozenset()
-        self._shape_inserts: dict[frozenset, tuple[str, Callable[[dict], tuple]]] = {}
+        self._shape_inserts: dict[frozenset, tuple[str, Callable[[dict], tuple], frozenset[str]]] = {}
+        # Enabled by the core only for a freshly ingested EVTX database.
+        self.sources_by_shape: dict[frozenset[str], set[tuple]] | None = None
 
         # Use module-level RestrictedPython builtins. Must be set before
         # _load_config(), which eagerly compiles transforms via _get_transform_func.
@@ -2087,6 +2092,10 @@ class StreamingEventProcessor:
             self._insert_shapes(db_connection, cursor, batch, spelled)
             return
 
+        # This batch merges ambiguous spellings or ignores a rowid alias.
+        # Its original keys no longer describe exactly what SQLite stored.
+        self.sources_by_shape = None
+
         # Reuse INSERT statement if columns haven't changed
         if self._last_insert_columns == all_columns and not schema_changed:
             insert_stmt = self._last_insert_stmt
@@ -2126,7 +2135,7 @@ class StreamingEventProcessor:
         order, so row IDs and the spelling positions stay what they were.
         """
         shapes = self._shape_inserts
-        runs: list[tuple[str, Callable[[dict], tuple], list[dict]]] = []
+        runs = []
         run_keys = None
         run: list[dict] = []
         for event in batch:
@@ -2144,18 +2153,31 @@ class StreamingEventProcessor:
                     f"INSERT INTO logs ({', '.join(map(_quote_identifier, columns))}) "  # noqa: S608
                     f"VALUES ({', '.join('?' * len(columns))})",
                     getter if len(columns) > 1 else (lambda event, getter=getter: (getter(event),)),
+                    key_set,
                 )
                 if len(shapes) >= _MAX_SHAPE_INSERTS:
                     shapes.clear()
                 shapes[key_set] = shape
             run = [event]
             run_keys = keys
-            runs.append((shape[0], shape[1], run))
+            runs.append((shape, run))
         try:
             db_connection.execute("BEGIN TRANSACTION")
             executemany = cursor.executemany
-            for statement, getter, events in runs:
+            for (statement, getter, keys_used), events in runs:
                 executemany(statement, map(getter, events))
+                if self.sources_by_shape is not None:
+                    pairs = self.sources_by_shape.setdefault(keys_used, set())
+                    try:
+                        for pair in map(_SOURCE_PAIR, events):
+                            pairs.add(pair)
+                            if len(pairs) > 128:
+                                self.sources_by_shape = None
+                                break
+                    except (KeyError, TypeError):
+                        self.sources_by_shape = None
+                    if self.sources_by_shape is not None and len(self.sources_by_shape) > 256:
+                        self.sources_by_shape = None
             if spelled:
                 last_row_id = cursor.execute("SELECT max(row_id) FROM logs").fetchone()[0]
                 record_spellings(cursor, last_row_id - len(batch) + 1, spelled)

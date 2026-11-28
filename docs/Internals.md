@@ -178,6 +178,10 @@ detections are identical with the filter on or off.
   thresholds. CSV output, correlations, legacy rules without field metadata, and fields
   named `_rowid_`, `true` or `false` keep the per-rule [repair](#automatic-sql-repairs)
   instead.
+- For a fresh EVTX database, ingestion records which fields occur with each Channel and
+  EventID. If reading just those fields would fetch at most half as many values, the
+  prefilter reads each group through the Channel/EventID index. Saved databases, edits
+  since ingestion, ambiguous keys and an absent index use the full scan.
 - Candidates reach SQLite as `logs.row_id IN (SELECT value FROM json_each('[...]'))` ahead
   of the original predicate. A rule with no candidates runs `SELECT 1 WHERE 0`. A candidate
   set holding at least half the rows the rule's bounds select is bypassed.

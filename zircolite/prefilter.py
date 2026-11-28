@@ -609,7 +609,7 @@ class LiteralPrefilter:
 
     def __init__(self, connection, rules, *, automatic=False, automaton_factory=None, bitmap_factory=None,
                  max_postings=None, max_pattern_chars=1_000_000, prepared=None, census=None,
-                 max_cache_bytes=8 * 1024 * 1024, progress=None):
+                 max_cache_bytes=8 * 1024 * 1024, progress=None, sources_by_shape=None):
         self.connection = connection
         # Called with (rows scanned, rows) as the index is built.
         self.progress = progress
@@ -632,14 +632,46 @@ class LiteralPrefilter:
             if automatic and len(rule_queries(rules)) < AUTO_MIN_QUERIES:
                 self.reason = "too few queries for automatic filtering"
                 return
-            self._build(rules, max_postings, max_pattern_chars, automatic, max_cache_bytes)
+            self._build(rules, max_postings, max_pattern_chars, automatic, max_cache_bytes, sources_by_shape)
         except (sqlite3.Error, ValueError, TypeError, OverflowError, MemoryError, RecursionError) as exc:
             self.reason = str(exc)
             self.plans.clear()
             self.postings.clear()
             self.uncertain.clear()
 
-    def _build(self, rules, max_postings, max_pattern_chars, automatic, max_cache_bytes):
+    def _scan_groups(self, selected, sources_by_shape):
+        """Narrow projections only when the ingestion keys cover SQLite's indexed census."""
+        wide = [(selected, ())]
+        if not sources_by_shape or not self.census or len(self.census) > 128:
+            return wide
+        fields: dict[tuple, set[str]] = defaultdict(set)
+        for shape, pairs in sources_by_shape.items():
+            names = {key.translate(_ASCII_FOLD) for key in shape} | {"row_id"}
+            for channel, eventid in pairs:
+                # Only canonical decimal IDs group identically under INTEGER and TEXT affinity.
+                if (isinstance(eventid, str) and len(eventid) <= 5 and eventid.isascii()
+                        and eventid.isdecimal() and str(int(eventid)) == eventid):
+                    eventid = int(eventid)
+                if eventid is not None and (type(eventid) is not int or not 0 <= eventid <= 65535):
+                    return wide
+                if channel is not None:
+                    if not isinstance(channel, str) or not channel.isascii() or "\x00" in channel:
+                        return wide
+                    channel = channel.lower()
+                fields[channel, eventid].update(names)
+        if fields.keys() != self.census.keys():
+            return wide
+        groups = [(tuple(col for col in selected if col in fields[pair]), pair) for pair in self.census]
+        cells = sum(len(cols) * self.census[pair] for cols, pair in groups)
+        if cells * 2 > self.total_rows * len(selected):
+            return wide
+        if not self.connection.execute(
+            "SELECT 1 FROM pragma_index_list('logs') WHERE name='idx_channel_eventid'"
+        ).fetchone():
+            return wide
+        return groups
+
+    def _build(self, rules, max_postings, max_pattern_chars, automatic, max_cache_bytes, sources_by_shape):
         conn = self.connection
         with closing(conn.execute("PRAGMA table_info(logs)")) as cursor:
             columns = cursor.fetchall()
@@ -730,23 +762,34 @@ class LiteralPrefilter:
         selected = tuple(automata)
         caches = {column: _ValueMatches(automaton, max_cache_bytes // len(selected))
                   for column, automaton in automata.items()}
-        quoted = ', '.join('"' + known[column].replace('"', '""') + '"' for column in selected)
-        if selected:
-            progress = self.progress
-            scanned = 0
-            with closing(conn.execute(f"SELECT row_id, {quoted} FROM logs")) as cursor:  # noqa: S608
+        progress = self.progress
+        scanned = 0
+        for scan_columns, pair in self._scan_groups(selected, sources_by_shape):
+            if not automata:
+                break
+            if not scan_columns:
+                scanned += self.census[pair]
+                if progress is not None:
+                    progress(scanned, self.total_rows)
+                continue
+            quoted = ', '.join('"' + known[col].replace('"', '""') + '"' for col in scan_columns)
+            query = f"SELECT row_id, {quoted} FROM logs"  # noqa: S608 -- quoted schema names
+            if pair:
+                query += " INDEXED BY idx_channel_eventid WHERE Channel IS ? AND EventID IS ?"
+            group_start = scanned
+            with closing(conn.execute(query, pair)) as cursor:
                 while rows := cursor.fetchmany(256):
                     if is_shutdown_requested():
                         raise ValueError("prefilter interrupted")
+                    scanned += len(rows)
                     if progress is not None:
-                        scanned += len(rows)
                         progress(scanned, self.total_rows)
                     # Transpose one bounded batch in C, then scan each column.
                     # This avoids a zip and automaton lookup for every cell,
                     # particularly useful for sparse and single-column rules.
                     column_values = iter(zip(*rows, strict=True))
                     row_ids = next(column_values)
-                    for column, values in zip(selected, column_values, strict=True):
+                    for column, values in zip(scan_columns, column_values, strict=True):
                         cache = caches.get(column)
                         if cache is None:
                             continue
@@ -784,6 +827,8 @@ class LiteralPrefilter:
                             count -= column_counts.pop(column)
                     if not automata:
                         break
+            if pair and automata and scanned - group_start != self.census[pair]:
+                raise ValueError("indexed group size differs from the event census")
         # Plans with no remaining necessary bound take the ordinary SQLite path.
         available = {key: self.bitmap_factory() for key in self.postings}
         self.plans = {sql: plan for sql, plan in self.plans.items()
