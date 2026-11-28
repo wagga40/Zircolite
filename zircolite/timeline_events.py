@@ -4,7 +4,7 @@ import logging
 import os
 import sqlite3
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
@@ -15,19 +15,19 @@ import orjson
 from .console import LEVEL_PRIORITY
 from .fulltext import FIELD
 from .package_spool import (
-    _json_value,
-    _quoted,
-    _row_spellings,
-    _rowid_keyed,
     ascii_lower,
+    json_value,
+    quoted_name,
+    row_spellings,
+    rowid_keyed,
     rule_position,
 )
 from .timeline import (
+    Renderer,
+    SortedRuns,
     TimelineError,
     TimelinePartRecord,
     TimelineSpool,
-    _Renderer,
-    _SortedRuns,
     rule_metadata,
 )
 
@@ -62,20 +62,20 @@ class AllEventsPart:
         self._source = sources[0] if sources else ""
         self._locate = locate
         self._current_rule = current_rule
-        self._runs = _SortedRuns(spool.directory)
+        self._runs = SortedRuns(spool.directory)
         self._rules: dict[int, dict] = {}
         self._record = TimelinePartRecord(runs=[], rows=0)
         self._error: Exception | None = None
         self._path: Path | None = None
         self._index: sqlite3.Connection | None = None
         try:
-            self._render = _Renderer(spool)
+            self._render = Renderer(spool)
             columns = [row[1] for row in connection.execute("PRAGMA table_info(logs)")]
             if not columns:
                 raise TimelineError("the database has no logs table")
             self._columns = [name for name in columns if ascii_lower(name) not in {"row_id", FIELD}]
             self._keyed = any(ascii_lower(name) == "row_id" for name in columns) and (
-                _rowid_keyed(connection) or connection.execute(
+                rowid_keyed(connection) or connection.execute(
                     "SELECT count(*) = count(DISTINCT row_id) "
                     "AND count(*) = count(CASE WHEN typeof(row_id) = 'integer' THEN 1 END) FROM logs"
                 ).fetchone()[0]
@@ -121,7 +121,7 @@ class AllEventsPart:
             # A timeline write failure must reach finish() without stopping the rule loop.
             self._error = exc
 
-    def _hit_pairs(self, position, matches):
+    def _hit_pairs(self, position: int, matches: Iterable[dict]) -> Iterator[tuple[int, int]]:
         for match in matches:
             key = _event_key(match) if self._keyed else None
             if key is None:
@@ -130,12 +130,12 @@ class AllEventsPart:
                 yield key, position
 
     def _alert(self, alert: dict, rule: dict) -> None:
-        evidence = {e["event_id"]: e.get("event") for e in _json_value(alert.get("evidence")) or ()
+        evidence = {e["event_id"]: e.get("event") for e in json_value(alert.get("evidence")) or ()
                     if isinstance(e, dict) and isinstance(e.get("event_id"), str)
                     and ascii_lower(str(e.get("source_table"))) == "logs"}
         refs: list[str | None] = []
         first_source = None
-        for identity in _json_value(alert.get("event_ids")) or ():
+        for identity in json_value(alert.get("event_ids")) or ():
             # The plan's identity may be any event field. Only the physical row ID
             # in the reported logs evidence identifies the row in this database.
             event = evidence.get(identity) if isinstance(identity, str) else None
@@ -148,13 +148,16 @@ class AllEventsPart:
                 refs.append(f"{source}#{ordinal}")
                 if first_source is None:
                     first_source = source
-        line = self._render.all_alert(alert, rule, first_source or self._source, refs, self._record.correlations)
+        if first_source is None:
+            # A unified database holds several files, and no evidence ties the alert to one of them.
+            first_source = self._source if self._locate is None else ""
+        line = self._render.all_alert(alert, rule, first_source, refs, self._record.correlations)
         self._runs.add(line)
         self._record.correlations += 1
 
     def _events(self) -> Iterator[tuple[int, dict]]:
         key_column = "row_id" if self._keyed else "NULL"
-        columns = [key_column, *(_quoted(name) for name in self._columns)]
+        columns = [key_column, *(quoted_name(name) for name in self._columns)]
         ordering = "ORDER BY row_id" if self._keyed else "NOT INDEXED"
         statement = f"SELECT {', '.join(columns)} FROM logs {ordering}"  # noqa: S608 -- identifiers quoted above
         time_field = self._spool.time_field
@@ -162,7 +165,7 @@ class AllEventsPart:
         names = [time_field if ascii_lower(name) == time_key else name for name in self._columns]
         # The spelling side table is ordered on row_id too. Advance both cursors
         # together instead of loading every row which needs a spelling override.
-        with closing(_row_spellings(self._db)) as spelled, closing(self._db.execute(statement)) as rows:
+        with closing(row_spellings(self._db)) as spelled, closing(self._db.execute(statement)) as rows:
             pending = next(spelled, None) if self._keyed else None
             for number, values in enumerate(rows, 1):
                 key = values[0] if self._keyed else number

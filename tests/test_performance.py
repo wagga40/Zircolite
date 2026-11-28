@@ -1,6 +1,7 @@
 """Acceleration parity, observable activation, and bounded performance reports."""
 
 import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -469,6 +470,7 @@ def test_interrupt_writes_report_and_stops_sampler(corpus, tmp_path, monkeypatch
 
 @pytest.mark.parametrize("layout", [
     "sparse", "no_index", "edited", "callback_edit", "external_edit", "edit_during_scan", "imported", "ambiguous",
+    "case_variants", "no_source_keys", "lowercase_source_keys",
 ])
 def test_evtx_sparse_prefilter_projection(tmp_path, field_mappings_file, monkeypatch, layout):
     from zircolite.config import ProcessingConfig
@@ -485,6 +487,16 @@ def test_evtx_sparse_prefilter_projection(tmp_path, field_mappings_file, monkeyp
     ]
     if layout == "ambiguous":
         rows[1]["EventID"] = "02"
+    if layout == "case_variants":
+        # Windows events carry System ProcessID beside EventData ProcessId; the batch merges spellings.
+        rows[0]["ProcessID"] = 4
+        rows[1]["ProcessId"] = 1234
+        rows[1]["image"] = "needle"
+    if layout == "no_source_keys":
+        rows[2] = {"Other": "needle"}
+    if layout == "lowercase_source_keys":
+        rows[2] = {"channel": None, "eventid": None, "Other": "needle"}
+        rows[3] = {"channel": "SYSMON", "eventid": "1", "Late": "needle"}
     monkeypatch.setattr(StreamingEventProcessor, "stream_evtx_events", lambda self, path: iter(rows))
     proc = ProcessingConfig(rule_prefilter="literal", batch_size=2, disable_progress=True,
                             working_db="disk" if layout in {"external_edit", "edit_during_scan"} else "memory",
@@ -526,10 +538,11 @@ def test_evtx_sparse_prefilter_projection(tmp_path, field_mappings_file, monkeyp
         core.execute_ruleset(str(out), last_ruleset=True, show_table=False)
         matches = {r["title"]: [e["row_id"] for e in r["matches"]] for r in json.loads(out.read_bytes())}
         edited = layout in {"edited", "callback_edit", "external_edit", "edit_during_scan"}
-        assert matches == {"Image": [1], "Account": [1, 2] if edited else [2], "Other": [3], "Late": [4]}
-        scans = [q for q in sql if q.startswith('SELECT row_id, ') and ' FROM logs' in q]
-        assert scans
-        if layout in {"sparse", "edit_during_scan"}:
+        assert matches == {"Image": [1, 2] if layout == "case_variants" else [1],
+                           "Account": [1, 2] if edited else [2], "Other": [3], "Late": [4]}
+        scans = [q for q in sql if q.startswith('SELECT row_id, ') and re.search(" FROM logs(?: |$)", q)]
+        assert scans, sql
+        if layout in {"sparse", "edit_during_scan", "case_variants", "no_source_keys", "lowercase_source_keys"}:
             assert len(scans) == 3
             assert all(len(q.split(" FROM logs")[0].split(",")) <= 3 for q in scans)
         else:

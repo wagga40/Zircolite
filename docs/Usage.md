@@ -674,7 +674,7 @@ python3 zircolite.py -e logs/ --timeline - | jq 'select(.Level == "high")'
 
 #### All-events timeline
 
-The default scope, `all`, includes each successfully ingested record, even from a channel outside the selected rules. File selection and ingestion time bounds still apply. For a saved database, the timeline covers the rows already in its `logs` table. Two collected copies of the same record each get a row and a source reference, including copies with identical filenames in different directories.
+The default scope, `all`, includes each successfully ingested record, even from a channel outside the selected rules. File selection and ingestion time bounds still apply; with `--after` or `--before`, large EVTX files are read whole rather than in [slices](Internals.md#slices-of-large-evtx-files), so event references do not depend on how the run was split. For a saved database, the timeline covers the rows already in its `logs` table. Two collected copies of the same record each get a row and a source reference, including copies with identical filenames in different directories.
 
 | Column | How to read it |
 |--------|----------------|
@@ -682,7 +682,7 @@ The default scope, `all`, includes each successfully ingested record, even from 
 | `EventTitle`, `Details` | The kind of activity and its relevant fields. For example, a PowerShell script-block record shows its script text even with zero detections. A custom layout can set its own `title`; other events use the available provider, channel, ID or type. |
 | `MatchCount`, `Level` | The number of distinct direct rule matches reported for an event, and the highest severity among them. Zero means no direct match was reported under the selected rules and limits. An informational match counts as one. |
 | `RuleTitle`, `RuleID`, `Matches` | The matching rules, highest severity first. JSONL includes structured rule metadata in `Matches`. |
-| `SourceFile`, `OriginalLogfile`, `EventRef` | In standard and full profiles, these identify the input, the recorded filename when available, and the event within this export. For database input, `SourceFile` identifies the database. |
+| `SourceFile`, `OriginalLogfile`, `EventRef` | In standard and full profiles, these identify the input, the recorded filename when available, and the event within this export. For database input, `SourceFile` identifies the database. A correlation takes the file of its first resolved evidence; in a unified run over several files, one with no resolved evidence leaves `SourceFile` empty. |
 | `EvidenceRefs`, `EventCount`, `GroupKeys`, `WindowStart`, `WindowEnd` | In standard and full profiles, a correlation gives the contributing event references in evidence order, the number of supporting events, the group and the rule window. Evidence membership is independent of an event's direct match count. |
 
 For example, to investigate a PowerShell detection, find its host and timestamp in the CSV, filter to that host, then read the nearby `event` rows in time order. Leave zero-match rows visible to see surrounding logons, process starts and script blocks. Use `--timeline-profile full` with JSONL when you need every populated flattened field. Records with missing or malformed times appear last. The console reports event, match and correlation counts so they can be reconciled separately.

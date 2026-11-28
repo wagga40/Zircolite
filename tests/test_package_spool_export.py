@@ -26,10 +26,10 @@ from zircolite.package_spool import (
     PackageSpool,
     _event_time,
     _ranges,
-    _row_spellings,
     _spelling_without,
     _text,
     ascii_lower,
+    row_spellings,
 )
 from zircolite.spellings import record_spellings
 
@@ -54,7 +54,7 @@ def reference(connection: sqlite3.Connection, time_field: str = "SystemTime",
     time_stats: dict[str, Any] = {"column": names[time_at - 1] if time_at else None,
                                   "min": None, "max": None, "unparsed": 0, "missing": 0}
     spellings: dict[str, str | None] = {}
-    spelled = _row_spellings(connection)
+    spelled = row_spellings(connection)
     pending = next(spelled, None)
     lines = []
     for row in connection.execute(f"SELECT {projection} FROM logs ORDER BY row_id"):

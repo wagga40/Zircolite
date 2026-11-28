@@ -196,7 +196,7 @@ def _row_id(value: Any) -> int | None:
     return None
 
 
-def _json_value(value: Any) -> Any:
+def json_value(value: Any) -> Any:
     """A list or object, given as itself or as its JSON text."""
     return orjson.loads(value) if isinstance(value, str) else value
 
@@ -333,7 +333,7 @@ def _text(value: Any) -> str | None:
     return None if value is None else str(value)
 
 
-def _row_spellings(connection: sqlite3.Connection,
+def row_spellings(connection: sqlite3.Connection,
                    bounds: tuple[int, int] | None = None) -> Generator[tuple[int, str], None, None]:
     """``(row_id, names)`` for each row spelled unlike its column, in row_id order.
 
@@ -436,7 +436,7 @@ class PartWriter:
         try:
             path = next((file for _, name, file in connection.execute("PRAGMA database_list")
                          if name == "main"), "")
-            if not path or not _rowid_keyed(connection):
+            if not path or not rowid_keyed(connection):
                 return None
             first, last, rows = connection.execute(
                 "SELECT min(row_id), max(row_id), count(*) FROM logs").fetchone()
@@ -610,9 +610,9 @@ class PartWriter:
 
     def _add_alert(self, rule_idx: int, alert: dict[str, Any]) -> None:
         tables = {item.get("event_id"): item.get("source_table")
-                  for item in _json_value(alert.get("evidence")) or () if isinstance(item, dict)}
+                  for item in json_value(alert.get("evidence")) or () if isinstance(item, dict)}
         row_ids: list[int] = []
-        for identity in _json_value(alert.get("event_ids")) or ():
+        for identity in json_value(alert.get("event_ids")) or ():
             table = tables.get(identity)
             if table != "logs":
                 raise PackageError(
@@ -671,7 +671,7 @@ def _layout(connection: sqlite3.Connection, time_field: str) -> _Layout:
     private = [name for name in columns if ascii_lower(name) == FULLTEXT_FIELD]
     if private:
         columns = [name for name in columns if name not in private]
-    projection = ", ".join(_quoted(name) for name in columns) if private else "*"
+    projection = ", ".join(quoted_name(name) for name in columns) if private else "*"
     names = columns[1:]
     keys = [ascii_lower(name) for name in names]
     for name, key in zip(names, keys, strict=True):
@@ -756,13 +756,13 @@ def _getter(positions: tuple[int, ...]) -> Callable[[tuple[Any, ...]], tuple[Any
     return lambda row: ()
 
 
-def _quoted(name: str) -> str:
+def quoted_name(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
 def _any_value(names: list[str]) -> str:
     """SQL that is 1 when any of the columns holds a value, in nested groups SQLite accepts."""
-    terms = [_quoted(name) for name in names]
+    terms = [quoted_name(name) for name in names]
     while len(terms) > 1:
         terms = [f"coalesce({', '.join(group)})" if len(group) > 1 else group[0]
                  for group in (terms[i:i + 100] for i in range(0, len(terms), 100))]
@@ -790,7 +790,7 @@ class _View:
             select = layout.projection
         else:
             kept = set(indexes)
-            select = ", ".join(["row_id", *(_quoted(layout.names[i]) for i in indexes),
+            select = ", ".join(["row_id", *(quoted_name(layout.names[i]) for i in indexes),
                                 _any_value([name for i, name in enumerate(layout.names) if i not in kept])])
         self.statement = (f"SELECT {select} FROM logs WHERE row_id >= ? AND row_id <= ? "  # noqa: S608 -- quoted column names
                           "ORDER BY row_id LIMIT ?")
@@ -829,10 +829,10 @@ def _copy_rows(connection: sqlite3.Connection, layout: _Layout, spool: _SpoolFil
     whole = _View(layout)
     view = whole
     # Batches by row_id need it to be the rowid: every row an integer, once.
-    windowed = bounds is not None or _rowid_keyed(connection)
+    windowed = bounds is not None or rowid_keyed(connection)
     low, high = (bounds[0], bounds[1] - 1) if bounds is not None else (-(1 << 63), (1 << 63) - 1)
     full_row = f"SELECT {layout.projection} FROM logs WHERE row_id = ?"  # noqa: S608 -- quoted column names
-    spelled = _row_spellings(connection, bounds)
+    spelled = row_spellings(connection, bounds)
     cursor = connection.cursor()
     # The last row read, which names where an unreadable batch starts.
     row_id: Any = None if bounds is None else bounds[0] - 1
@@ -1058,7 +1058,7 @@ def _cgroup_cpus() -> int | None:
         return None
 
 
-def _rowid_keyed(connection: sqlite3.Connection) -> bool:
+def rowid_keyed(connection: sqlite3.Connection) -> bool:
     """True when main.logs is the table read and row_id is its rowid.
 
     Then ranges of row_id hold every row exactly once: a rowid is an integer,

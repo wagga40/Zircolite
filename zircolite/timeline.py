@@ -443,7 +443,7 @@ def rule_metadata(result: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-class _Renderer:
+class Renderer:
     """Turns one rule result into finished timeline lines.
 
     Rows of one rule, or of one event type, carry the same field names, so
@@ -558,7 +558,7 @@ class _Renderer:
         if self.wants_all:
             values["AllFields"] = {name: row[name] for name in plan.all}
         values["SourceFile"] = get("OriginalLogfile")
-        values["Timestamp"] = raw_time if instant is None else _timestamp_text(raw_time, instant, self.zone)
+        values["Timestamp"] = _timestamp_text(raw_time, instant, self.zone)
         return values, instant
 
     def _event(self, row: dict[str, Any], rule: dict[str, Any], position: int) -> bytes:
@@ -617,7 +617,7 @@ class _Renderer:
         if self.wants_all:
             values["AllFields"] = {name: row[name] for name in sorted(row, key=str.lower) if name != _INTERNAL}
         values["SourceFile"] = None
-        values["Timestamp"] = raw_time if instant is None else _timestamp_text(raw_time, instant, self.zone)
+        values["Timestamp"] = _timestamp_text(raw_time, instant, self.zone)
         return values, instant
 
     def _alert(self, row: dict[str, Any], rule: dict[str, Any], position: int) -> bytes:
@@ -643,7 +643,7 @@ class _Renderer:
         """Render a correlation at its occurrence time, retaining the reported evidence order."""
         values, instant = self._alert_values(row)
         values.update(rule)
-        values.update(RowType="correlation", EventTitle=rule.get("RuleTitle"), SourceFile=source,
+        values.update(RowType="correlation", EventTitle=rule.get("RuleTitle"), SourceFile=source or None,
                       EvidenceRefs=evidence_refs, EventCount=row.get("event_count"), GroupKeys=row.get("group_keys"),
                       Matches=[rule])
         for column, name in (("WindowStart", "window_start"), ("WindowEnd", "window_end")):
@@ -679,13 +679,11 @@ class _Renderer:
     def _line(self, values: dict[str, Any], rule: dict[str, Any], instant: int | None,
               position: int, identity: str, source: Any) -> bytes:
         """A detection line with its fixed-length identity key and copy source."""
-        if instant is None:
-            values["Timestamp"] = _timestamp_text(values["Timestamp"], None)
         key = f"{self._time_key(instant)}{position:08x}{identity}"
         return b"".join((key.encode("ascii"), b"\t", orjson.dumps(source or ""), b"\t", self._payload(values, rule), self.end))
 
 
-class _SortedRuns:
+class SortedRuns:
     """Lines sorted within a memory budget, each full buffer written out as one sorted run."""
 
     def __init__(self, directory: str, budget: int | None = None) -> None:
@@ -761,8 +759,8 @@ class TimelinePart:
     """
 
     def __init__(self, spool: TimelineSpool) -> None:
-        self._render = _Renderer(spool)
-        self._runs = _SortedRuns(spool.directory)
+        self._render = Renderer(spool)
+        self._runs = SortedRuns(spool.directory)
         self.rows = 0
         self._error: str | None = None
 

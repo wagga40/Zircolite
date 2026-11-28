@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -969,12 +969,15 @@ def _timeline_incomplete_sources(records: list[dict], selected: list[Path], inte
     slice_counts: dict[str, int] = {}
     for record in records:
         sources = record["sources"]
-        unreadable = record.get("incomplete_sources") or sources
+        # A record partial through rule errors alone read every input; without
+        # either explanation, its inputs are the ones in doubt.
+        unreadable = record.get("incomplete_sources") or ([] if record.get("rule_errors") else sources)
         if input_slice := record.get("input_slice"):
             source = input_slice["source"]
             slice_indices.setdefault(source, set()).add(input_slice["index"])
             slice_counts[source] = input_slice["count"]
-            sources = unreadable = [source]
+            sources = [source]
+            unreadable = [source] if unreadable else []
         recorded.update(sources)
         if record["status"] in ("failed", "running", "interrupted"):
             incomplete.update(sources)
@@ -1095,6 +1098,26 @@ def _add_run_metrics(summary_table: Table, memory_tracker: MemoryTracker, proces
         summary_table.add_row("  Time range", f"{_summary_count(time_filtered_events)} events outside --after/--before")
 
 
+# More outputs of one kind than this are counted rather than listed.
+_REPORTS_LISTED = 3
+
+
+def _report_rows(reports: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+    """One summary row per output, or one per kind when a run wrote many of them (a database per file)."""
+    by_label: dict[str, list[str]] = {}
+    for label, path in reports:
+        by_label.setdefault(label, []).append(path)
+    rows: list[tuple[str, str]] = []
+    for label, paths in by_label.items():
+        if len(paths) <= _REPORTS_LISTED:
+            rows.extend((label, make_file_link(path)) for path in paths)
+            continue
+        folders = sorted({str(Path(path).parent) for path in paths})
+        where = make_file_link(folders[0]) if len(folders) == 1 else f"{len(folders):,} folders"
+        rows.append((label, f"{len(paths):,} files in {where}"))
+    return rows
+
+
 def print_stats(
     memory_tracker: MemoryTracker,
     start_time: float,
@@ -1181,8 +1204,8 @@ def print_stats(
 
     if outfile:
         summary_table.add_row("↳ Detections file", make_file_link(outfile))
-    for label, path in reports or ():
-        summary_table.add_row(f"↳ {label}", make_file_link(path))
+    for label, value in _report_rows(reports or ()):
+        summary_table.add_row(f"↳ {label}", value)
     if timeline is not None:
         destination, written, kept = timeline
         where = "[file]stdout[/]" if destination == "-" else make_file_link(destination)
@@ -1200,7 +1223,11 @@ def print_stats(
                                   f"{_summary_count(written.unresolved)} unresolved evidence references")
             summary_table.add_row("  Timeline times", f"{_summary_count(written.unparsed)} without a parseable time, listed last")
             if performance and performance["status"] in ("interrupted", "partial"):
-                reason = "interrupted" if performance["status"] == "interrupted" else "incomplete inputs or rule evaluation"
+                causes = [cause for cause, present in (
+                    ("inputs read in part", timeline_incomplete_sources), ("rule errors", failed_rules),
+                    ("rulesets not loaded", ruleset_load_failed)) if present]
+                reason = ("interrupted" if performance["status"] == "interrupted"
+                          else ", ".join(causes) or "incomplete inputs or rule evaluation")
                 summary_table.add_row("  Timeline status", f"[yellow]Partial ({reason})[/]")
                 sources = timeline_incomplete_sources or []
                 names = Counter(Path(source).name for source in sources)

@@ -180,8 +180,12 @@ detections are identical with the filter on or off.
   instead.
 - For a fresh EVTX database, ingestion records which fields occur with each Channel and
   EventID. If reading just those fields would fetch at most half as many values, the
-  prefilter reads each group through the Channel/EventID index. Saved databases, edits
-  since ingestion, ambiguous keys and an absent index use the full scan.
+  prefilter reads each group through the Channel/EventID index. A batch that merges case
+  variants of a field (Windows logs carry System `ProcessID` beside EventData `ProcessId`)
+  is recorded under the columns its values went to, and an event without a Channel or
+  EventID counts under NULL, as SQLite stores it. Saved databases, edits since ingestion,
+  ambiguous EventIDs, more than 128 sources per field set and an absent index use the
+  full scan.
 - Candidates reach SQLite as `logs.row_id IN (SELECT value FROM json_each('[...]'))` ahead
   of the original predicate. A rule with no candidates runs `SELECT 1 WHERE 0`. A candidate
   set holding at least half the rows the rule's bounds select is bypassed.
@@ -283,11 +287,15 @@ into slices of about 65,536 records, each a working database of its own:
   from the first value it receives and the cut must not depend on the machine.
 - **The plan** reads the header of every 64 KiB chunk of every EVTX file before any worker
   starts, one small read per chunk: about 1 µs from the page cache, about 60 µs from an SSD.
-  `evtx_slices.plan_files` reads on the calling thread while reads are fast, since threads
-  would only add GIL handoffs, and moves the rest to 16 threads (8 without `os.pread`) at
-  the first segment slower than 10 µs per chunk. T001 plus 100 soc_events files (15 GB)
-  plan in 2.8 s read cold instead of 15.6 s, and 0.31 s cached instead of 0.40 s. The step
-  line ("Planning EVTX slices") reports the bytes scanned and the files done.
+  A file with too few chunks to hold two slices, even at 2,730 records per chunk, is never
+  read. `evtx_slices.plan_files` reads on the calling thread while reads are fast, since
+  threads would only add GIL handoffs, and moves the rest to 16 threads (8 without
+  `os.pread`) at the first segment whose reads take longer than 10 µs per chunk. Opening
+  the file is not counted, or a short segment would always look slow. T001 plus 100
+  soc_events files (15 GB) plan in 2.8 s read cold instead of 15.6 s.
+- **The step line** ("Planning EVTX slices") reports the bytes scanned and the files done.
+  It shows only once chunk headers are read: the input format, options, file sizes and
+  whether every query is per row are checked first, in that order.
 - **Row IDs** stay unique and increasing within a file, but not consecutive. Each slice
   starts after the record count of the slices before it, read from the chunk headers.
 - **Detections** list each rule once per file. When a file's last slice is done, the main
@@ -300,6 +308,9 @@ into slices of about 65,536 records, each a working database of its own:
     ordering, limiting, a subquery: `sqlscan.is_per_row`);
   - `--limit`, `--dbfile`, `--keepflat`, CSV output, templates that need every match;
   - unified, sequential and single-file runs, and compressed EVTX;
+  - an all-events timeline with `--after` or `--before`: a slice numbers its rows after the
+    records the chunk headers count, so each record the range drops would shift the
+    EventRef of later slices;
   - a file with an empty or damaged slot before its last chunk.
 
   A slice that yields more records than its chunk headers claim stops there and is

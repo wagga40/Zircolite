@@ -639,7 +639,8 @@ class LiteralPrefilter:
             self.postings.clear()
             self.uncertain.clear()
 
-    def _scan_groups(self, selected, sources_by_shape):
+    def _scan_groups(self, selected: tuple[str, ...], sources_by_shape: dict[frozenset[str], set[tuple]] | None,
+                     ) -> list[tuple[tuple[str, ...], tuple]]:
         """Narrow projections only when the ingestion keys cover SQLite's indexed census."""
         wide = [(selected, ())]
         if not sources_by_shape or not self.census or len(self.census) > 128:

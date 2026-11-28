@@ -1054,6 +1054,49 @@ class TestTimelineOptions:
         assert "events1.json" in summary
         assert "events0.json" not in summary
 
+    def test_rule_errors_alone_mark_no_input_incomplete(self):
+        """Every record was read; only reading in part, failing or stopping names an input."""
+        records = [
+            {"sources": ["a.json", "b.json"], "status": "partial", "rule_errors": {"Broken": "no such column"}},
+            {"sources": ["c.json [1/2]"], "status": "partial", "rule_errors": {"Broken": "no such column"},
+             "input_slice": {"source": "c.json", "index": 0, "count": 2}},
+            {"sources": ["d.json", "e.json"], "status": "partial", "rule_errors": {"Broken": "x"},
+             "incomplete_sources": ["e.json"]},
+            {"sources": ["f.json"], "status": "partial"},
+        ]
+        selected = [Path(name) for name in ["a.json", "b.json", "c.json", "d.json", "e.json", "f.json"]]
+
+        assert zircolite_script._timeline_incomplete_sources(records, selected, interrupted=False) == [
+            "e.json", "f.json",
+        ]
+
+    @pytest.mark.parametrize(("ruleset_load_failed", "rule_errors", "sources", "reason"), [
+        (True, {}, [], "rulesets not loaded"),
+        (False, {"Broken": "no such column"}, [], "rule errors"),
+        (False, {}, ["events1.json"], "inputs read in part"),
+        (True, {"Broken": "x"}, ["events1.json"], "inputs read in part, rule errors, rulesets not loaded"),
+    ])
+    def test_a_partial_timeline_names_what_made_it_partial(self, capsys, ruleset_load_failed, rule_errors,
+                                                           sources, reason):
+        from zircolite.timeline import TimelineStats
+        from zircolite.utils import MemoryTracker
+
+        performance = {"wall_seconds": 1, "status": "partial", "stage_seconds": {},
+                       "settings": {"executor_selected": "sequential"},
+                       "files": [{"flattening": {"requested": "auto", "selected": "python"}, "prefilter": [],
+                                  "rule_errors": rule_errors}]}
+        timeline = TimelineStats(rows=2, events=2, matched_events=0, direct_matches=0, correlations=0,
+                                 unlinked=0, unresolved=0, unparsed=0, duplicates=0)
+        zircolite_script.print_stats(MemoryTracker(logger=logging.getLogger("test")), time.time(),
+                                     files_processed=1, total_events=2, performance=performance,
+                                     timeline=("timeline.jsonl", timeline, False), timeline_scope="all",
+                                     timeline_incomplete_sources=sources, ruleset_load_failed=ruleset_load_failed)
+
+        # A long reason wraps inside the panel; read it without the borders.
+        summary = " ".join(capsys.readouterr().out.replace("│", " ").split())
+        assert f"Partial ({reason})" in summary
+        assert "incomplete inputs or rule evaluation" not in summary
+
     def test_an_interruption_only_lists_sliced_inputs_without_complete_coverage(self):
         records = [
             {"sources": ["complete.evtx [1/2]"], "status": "complete",
@@ -4666,6 +4709,21 @@ class TestSummaryCountsDistinctRules:
         assert "300.0%" not in out
         assert "6 HIGH" in out and "4 LOW" in out
         assert "Noisy rule" not in out
+
+    def test_many_outputs_of_one_kind_collapse_into_one_summary_row(self, capsys):
+        """A per-file --dbfile run over 500 files writes 500 databases; the summary counts them."""
+        from zircolite.utils import MemoryTracker
+
+        databases = [("Database", f"dbs/events{i}.db") for i in range(500)]
+        exports = [("Export", "splunk.json"), ("Export", "elk.json")]
+        zircolite_script.print_stats(MemoryTracker(logger=logging.getLogger("test")), time.time(),
+                                     files_processed=500, total_events=10, reports=databases + exports)
+
+        out = capsys.readouterr().out
+        assert out.count("Database") == 1
+        assert "500 files in" in out and "dbs" in out
+        assert "events0.db" not in out
+        assert "splunk.json" in out and "elk.json" in out
 
     @pytest.mark.parametrize("scope", ["all", "detections"])
     def test_summary_accents_values_and_keeps_metric_icons_monochrome(self, monkeypatch, scope):

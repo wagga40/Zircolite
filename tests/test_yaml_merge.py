@@ -490,6 +490,20 @@ class TestTimelineResolution:
 
         assert (from_yaml.timezone, from_cli.timezone) == ("Europe/Paris", "local")
 
+    def test_the_scope_comes_from_yaml_unless_the_cli_names_one(self):
+        from_yaml = _args(timeline_scope=None)
+        from_cli = _args(timeline_scope="all")
+        null_in_yaml = _args(timeline_scope=None)
+        neither = _args(timeline_scope=None)
+
+        resolve(from_yaml, {"output": {"timeline_scope": "detections"}})
+        resolve(from_cli, {"output": {"timeline_scope": "detections"}})
+        resolve(null_in_yaml, {"output": {"timeline_scope": None}})
+        resolve(neither, {})
+
+        assert (from_yaml.timeline_scope, from_cli.timeline_scope) == ("detections", "all")
+        assert null_in_yaml.timeline_scope == neither.timeline_scope == "all"
+
 
 class TestSettingsTable:
     """Structural invariants of the settings table itself."""

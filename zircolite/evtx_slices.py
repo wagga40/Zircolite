@@ -41,7 +41,9 @@ SCAN_SEGMENT = 1024
 # 60 us when it waits on an SSD. Threads overlap those waits, but each read
 # also passes through the GIL, so on cached files threads only slow the scan
 # down. The scan therefore stays on the calling thread until a segment reads
-# slower than this per chunk, then hands the rest to the threads. Past these
+# slower than this per chunk, then hands the rest to the threads. Opening the
+# file is not counted: it costs the same whether the reads wait or not, and
+# would make every short segment look slow. Past these
 # thread counts the GIL costs more than the overlap saves. os.pread reads in
 # one system call where seek() then read() take two.
 SLOW_READ_SECONDS = 10e-6
@@ -98,16 +100,35 @@ def _slot_count(path: str | PathLike[str]) -> int | None:
         return None
 
 
-def _read_heads(path: str | PathLike[str], first: int, stop: int) -> list[tuple[int, int] | None] | None:
-    """``(first, last)`` record numbers per slot from ``first`` to ``stop``; None in a slot without a chunk.
+def slot_counts(paths: Sequence[str | PathLike[str]], records: int = SLICE_RECORDS) -> list[int]:
+    """The chunk slots of each of ``paths`` worth scanning for slices of ``records``.
 
-    None for the whole range when a stop was requested before the read.
+    0 for anything but an EVTX file, and for a file whose slots could not
+    hold two slices even if every chunk were full: the plan would read it
+    whole, so its chunk headers are not worth reading.
+    """
+    counts = []
+    for path in paths:
+        count = _slot_count(path) or 0
+        counts.append(count if count * MAX_CHUNK_RECORDS >= 2 * records else 0)
+    return counts
+
+
+_Heads = list[tuple[int, int] | None]
+
+
+def _read_heads(path: str | PathLike[str], first: int, stop: int) -> tuple[_Heads, float] | None:
+    """``(first, last)`` record numbers per slot from ``first`` to ``stop``, and the seconds the reads took.
+
+    A slot without a chunk gives None. None for the whole range when a stop
+    was requested before the read.
     """
     if is_shutdown_requested():
         return None
-    heads: list[tuple[int, int] | None] = []
+    heads: _Heads = []
     with open(path, "rb", buffering=0) as source:
         fd = source.fileno()
+        started = time.perf_counter()
         for position in range(first, stop):
             offset = HEADER_SIZE + position * CHUNK_SIZE
             if _pread is not None:
@@ -119,10 +140,11 @@ def _read_heads(path: str | PathLike[str], first: int, stop: int) -> list[tuple[
                 heads.append(None)
             else:
                 heads.append(struct.unpack_from("<QQ", head, 8))
-    return heads
+        seconds = time.perf_counter() - started
+    return heads, seconds
 
 
-def _chunk_list(heads: list[tuple[int, int] | None]) -> list[tuple[int, int, int, bool]] | None:
+def _chunk_list(heads: _Heads) -> list[tuple[int, int, int, bool]] | None:
     """``(position, first, last, sane)`` per chunk, or None to read the file whole.
 
     None stands for a slot without a chunk before the last chunk of the file.
@@ -180,7 +202,7 @@ def _plan(path: str | PathLike[str], chunks: list[tuple[int, int, int, bool]], r
     return slices
 
 
-def _scan_segment(path: str | PathLike[str], first: int, stop: int) -> list[tuple[int, int] | None] | None:
+def _scan_segment(path: str | PathLike[str], first: int, stop: int) -> tuple[_Heads, float] | None:
     """``_read_heads``, with a file that cannot be read as a stop for that file."""
     try:
         return _read_heads(path, first, stop)
@@ -189,30 +211,33 @@ def _scan_segment(path: str | PathLike[str], first: int, stop: int) -> list[tupl
 
 
 def plan_files(paths: Sequence[str | PathLike[str]], records: int = SLICE_RECORDS,
-               progress: Callable[[int, int, int], None] | None = None) -> list[list[EvtxSlice]]:
+               progress: Callable[[int, int, int], None] | None = None,
+               slots: Sequence[int] | None = None) -> list[list[EvtxSlice]]:
     """The slices of each of ``paths`` (see ``plan_slices``), reading chunk headers on threads once reads are slow.
 
     ``progress`` receives ``(bytes scanned, bytes to scan, files done)`` on
     the calling thread as reads finish. A file that cannot be read, or whose
-    scan a stop interrupts, is read whole.
+    scan a stop interrupts, is read whole. ``slots`` is what ``slot_counts``
+    returns for the same paths and records, when the caller already has it.
     """
     plans: list[list[EvtxSlice]] = [[] for _ in paths]
-    slots = [_slot_count(path) for path in paths]
-    total = sum(count or 0 for count in slots) * CHUNK_SIZE
+    if slots is None:
+        slots = slot_counts(paths, records)
+    total = sum(slots) * CHUNK_SIZE
     segments = [(index, first, min(first + SCAN_SEGMENT, count))
                 for index, count in enumerate(slots) if count for first in range(0, count, SCAN_SEGMENT)]
     pending = {index: -(-count // SCAN_SEGMENT) for index, count in enumerate(slots) if count}
-    parts: dict[int, dict[int, list[tuple[int, int] | None]]] = {index: {} for index in pending}
+    parts: dict[int, dict[int, _Heads]] = {index: {} for index in pending}
     failed: set[int] = set()
     scanned = 0
     files = len(paths) - len(pending)
 
-    def finish(index: int, first: int, heads: list[tuple[int, int] | None] | None) -> None:
+    def finish(index: int, first: int, read: tuple[_Heads, float] | None) -> None:
         nonlocal scanned, files
-        if heads is None:
+        if read is None:
             failed.add(index)
         else:
-            parts[index][first] = heads
+            heads = parts[index][first] = read[0]
             scanned += len(heads) * CHUNK_SIZE
         pending[index] -= 1
         if not pending[index]:
@@ -229,11 +254,9 @@ def plan_files(paths: Sequence[str | PathLike[str]], records: int = SLICE_RECORD
     while position < len(segments):
         index, first, stop = segments[position]
         position += 1
-        started = time.perf_counter()
-        heads = _scan_segment(paths[index], first, stop)
-        slow = time.perf_counter() - started > SLOW_READ_SECONDS * (stop - first)
-        finish(index, first, heads)
-        if slow:
+        read = _scan_segment(paths[index], first, stop)
+        finish(index, first, read)
+        if read is not None and read[1] > SLOW_READ_SECONDS * (stop - first):
             break
     if position < len(segments):
         pool = ThreadPoolExecutor(SCAN_THREADS, thread_name_prefix="zircolite-plan")

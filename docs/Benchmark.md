@@ -49,25 +49,28 @@ PowerShell channels, Sysmon, WMI-Activity, TaskScheduler and five more.
 - **Start-up is included.** Python and the 9.4 MB default ruleset take most of the 0.40 s
   Zircolite needs for a 68 KiB EVTX file.
 
-## EVTX prefilter and worker count
+## EVTX prefilter
 
-On the same two corpora, the [literal prefilter](Internals.md#rule-execution) was
-benchmarked against commit `7b6fac0` with its bundled Windows rules. Each cell gives
-median CLI wall time and peak process-tree RSS over three interleaved runs after a warm-up
-on a 10-core Apple silicon Mac.
+For a fresh EVTX database, the [literal prefilter](Internals.md#rule-execution) reads only
+the fields that occur with each Channel and EventID rather than every column. The same build
+was run with and without that grouping on the same two corpora.
 
-| Configuration | One channel | Eleven channels |
+| Median of five, same harness | One channel | Eleven channels |
 |---|---:|---:|
-| Before, automatic workers | 5.26 s / 1,630 MiB | 25.39 s / 6,091 MiB |
-| Grouped prefilter, automatic workers | 5.04 s / 1,633 MiB | 20.63 s / 6,103 MiB |
-| Grouped prefilter, four workers | 5.02 s / 939 MiB | 33.41 s / 3,262 MiB |
+| Values the prefilter reads, grouped | 18% of a full scan | 15% of a full scan |
+| CPU time, full scan | 20.5 s | 164.9 s |
+| CPU time, grouped | 19.4 s | 157.7 s |
+| Wall time, full scan / grouped | 5.07 s / 4.92 s | 20.06 s / 20.14 s |
 
-On the four Sysmon files, `--parallel-workers 4` used 43% less peak RAM than the eight
-automatic workers at essentially the same speed. On eleven channels, ten automatic workers
-finished 12.78 s sooner than four. The time spent building the prefilter, summed over
-the automatic workers, fell from 4.52 to 3.85 s on one channel and from 50.53 to 43.25 s
-on eleven. All configurations produced identical detection fingerprints within each corpus,
-covering 162,224 and 264,200 matches respectively.
+CPU time is user plus system time of the whole process tree; the five runs of each setting
+did not overlap on either corpus. Building the prefilter, summed over the workers, went from
+4.4 to 3.2 s on one channel and from 43.4 to 35.2 s on eleven. On eleven channels the run
+waits on its slowest worker, and wall time stayed within run-to-run noise. Detections were
+identical: 162,224 and 264,200 matches.
+
+The machine was shared with other work. Runs alternated between the two settings, and each
+started only once other processes had used less than half a core for three seconds, but
+some still overlapped other work. CPU time is the figure to read.
 
 ## Packages and the viewer
 
@@ -143,19 +146,19 @@ To compare Zircolite's own settings or two checkouts, use `tools/throughput-benc
 
 ## All-events timeline export
 
-Eight SOC EVTX files from 4 July 2022, starting with `20220704T135835.evtx` and ending
-with `20220704T145543.evtx`, produced 26,293 source rows. Of these, 900 had at least one
-reported direct match, with 956 matches in total. The same run's viewer package contained
-26,293 events and 956 hits.
+`--timeline` writes every ingested record by default, so the event filter is off as it is
+for packages. CSV in the standard profile, on the same two corpora:
 
-| JSONL profile | Wall time | Peak process RSS | Peak sampled spool | Output |
-|---------------|----------:|-----------------:|-------------------:|-------:|
-| Standard | 9.5 s | 168 MB | 64 MB | 60 MB |
-| Full | 6.2 s | 177 MB | 111 MB | 107 MB |
+| Median of three, same harness | One channel | Eleven channels |
+|---|---:|---:|
+| Records ingested | 454,806 | 1,868,682 |
+| No timeline | 4.9 s, 1.6 GiB | 20.6 s, 6.0 GiB |
+| `--timeline-scope detections` | 7.4 s, 1.6 GiB, 126 MB | 22.0 s, 6.3 GiB, 825 MB |
+| `--timeline` (all events) | 8.5 s, 1.8 GiB, 421 MB | 42.9 s, 6.7 GiB, 6.25 GB |
 
-These are single observations on macOS with Python 3.14 while other tests were running.
-Both used `rules/rules_windows_sysmon.json`, `--timeline-scope all --no-auto-mode --no-parallel -n`
-and a file destination. Sizes are decimal MB. Spool sizes exclude the temporary output file,
-which coexists with the sorted runs during the merge. In a separate eight-run merge of
-20,000, 200,000 and 2,000,000 rows sharing a timestamp, peak traced Python allocations
-stayed at 1.19 MB in each run.
+Each cell gives wall time, peak memory of the process tree and the size of the timeline file
+in decimal units. The detection timeline holds 162,224 and 263,999 rows. Runs rotated
+through the three settings and waited for an idle machine, as for the
+[prefilter](#evtx-prefilter); wall times stayed within 0.6 s of the median. In a separate
+eight-run merge of 20,000, 200,000 and 2,000,000 rows sharing a timestamp, peak traced
+Python allocations stayed at 1.19 MB in each run.

@@ -401,7 +401,26 @@ _CREATE_LOGS_TABLE = (
 # unusual enough to just start over.
 _MAX_SHAPE_INSERTS = 4096
 
-_SOURCE_PAIR = operator.itemgetter("Channel", "EventID")
+# Past these, grouping the prefilter scan by source would not pay off.
+_MAX_SOURCES_PER_SHAPE = 128
+_MAX_SOURCE_SHAPES = 256
+
+
+def _source_getter(columns: Iterable[str]) -> Callable[[dict], tuple]:
+    """``(Channel, EventID)`` as SQLite stores them from an event keyed by ``columns``.
+
+    SQLite matches column names whatever their case, and stores NULL for a
+    key the event lacks.
+    """
+    found = {column.lower(): column for column in columns if column.lower() in ("channel", "eventid")}
+    channel, event_id = found.get("channel"), found.get("eventid")
+    if channel is not None and event_id is not None:
+        return operator.itemgetter(channel, event_id)
+    if channel is not None:
+        return lambda event: (event[channel], None)
+    if event_id is not None:
+        return lambda event: (None, event[event_id])
+    return lambda event: (None, None)
 
 
 def _dedupe_case_variant_columns(
@@ -917,7 +936,8 @@ class StreamingEventProcessor:
         self._last_column_frozenset: frozenset = frozenset()
         self._last_sorted_columns: tuple[str, ...] = ()
         self._last_stray: frozenset[str] = frozenset()
-        self._shape_inserts: dict[frozenset, tuple[str, Callable[[dict], tuple], frozenset[str]]] = {}
+        self._shape_inserts: dict[frozenset, tuple[str, Callable[[dict], tuple], frozenset[str],
+                                                   Callable[[dict], tuple]]] = {}
         # Enabled by the core only for a freshly ingested EVTX database.
         self.sources_by_shape: dict[frozenset[str], set[tuple]] | None = None
 
@@ -2092,10 +2112,6 @@ class StreamingEventProcessor:
             self._insert_shapes(db_connection, cursor, batch, spelled)
             return
 
-        # This batch merges ambiguous spellings or ignores a rowid alias.
-        # Its original keys no longer describe exactly what SQLite stored.
-        self.sources_by_shape = None
-
         # Reuse INSERT statement if columns haven't changed
         if self._last_insert_columns == all_columns and not schema_changed:
             insert_stmt = self._last_insert_stmt
@@ -2116,6 +2132,8 @@ class StreamingEventProcessor:
         try:
             db_connection.execute("BEGIN TRANSACTION")
             cursor.executemany(insert_stmt, rows)
+            if self.sources_by_shape is not None:
+                self._note_merged_sources(batch, rows, all_columns)
             if spelled:
                 # Appended rows take consecutive IDs, so the batch ends at the largest.
                 last_row_id = cursor.execute("SELECT max(row_id) FROM logs").fetchone()[0]
@@ -2154,6 +2172,7 @@ class StreamingEventProcessor:
                     f"VALUES ({', '.join('?' * len(columns))})",
                     getter if len(columns) > 1 else (lambda event, getter=getter: (getter(event),)),
                     key_set,
+                    _source_getter(columns),
                 )
                 if len(shapes) >= _MAX_SHAPE_INSERTS:
                     shapes.clear()
@@ -2164,20 +2183,10 @@ class StreamingEventProcessor:
         try:
             db_connection.execute("BEGIN TRANSACTION")
             executemany = cursor.executemany
-            for (statement, getter, keys_used), events in runs:
+            for (statement, getter, keys_used, sources), events in runs:
                 executemany(statement, map(getter, events))
                 if self.sources_by_shape is not None:
-                    pairs = self.sources_by_shape.setdefault(keys_used, set())
-                    try:
-                        for pair in map(_SOURCE_PAIR, events):
-                            pairs.add(pair)
-                            if len(pairs) > 128:
-                                self.sources_by_shape = None
-                                break
-                    except (KeyError, TypeError):
-                        self.sources_by_shape = None
-                    if self.sources_by_shape is not None and len(self.sources_by_shape) > 256:
-                        self.sources_by_shape = None
+                    self._note_sources(keys_used, map(sources, events))
             if spelled:
                 last_row_id = cursor.execute("SELECT max(row_id) FROM logs").fetchone()[0]
                 record_spellings(cursor, last_row_id - len(batch) + 1, spelled)
@@ -2186,6 +2195,41 @@ class StreamingEventProcessor:
             db_connection.execute("ROLLBACK")
             self.logger.debug(f"Batch insert error: {e}")
             raise
+
+    def _note_sources(self, columns: frozenset[str], sources: Iterable[tuple]) -> None:
+        """Add the ``(Channel, EventID)`` pairs stored in rows populating at most ``columns``."""
+        shapes = self.sources_by_shape
+        if shapes is None:
+            return
+        pairs = shapes.setdefault(columns, set())
+        try:
+            pairs.update(sources)
+        except TypeError:
+            self.sources_by_shape = None
+            return
+        if len(pairs) > _MAX_SOURCES_PER_SHAPE or len(shapes) > _MAX_SOURCE_SHAPES:
+            self.sources_by_shape = None
+
+    def _note_merged_sources(self, batch: list[dict], rows: list[tuple], columns: tuple[str, ...]) -> None:
+        """``_note_sources`` for a batch bound to columns that merge case variants or drop a rowid alias.
+
+        Each key maps to the column its value went to, the same way the rows
+        were built, and the pairs come from the bound rows themselves.
+        """
+        column_of = {column.lower(): column for column in columns}
+        lowered = [column.lower() for column in columns]
+        channel = lowered.index("channel") if "channel" in lowered else None
+        event_id = lowered.index("eventid") if "eventid" in lowered else None
+        start = 0
+        while start < len(batch) and self.sources_by_shape is not None:
+            keys = batch[start].keys()
+            stop = start + 1
+            while stop < len(batch) and batch[stop].keys() == keys:
+                stop += 1
+            names = frozenset(column_of[key] for key in map(str.lower, keys) if key in column_of)
+            self._note_sources(names, ((None if channel is None else row[channel],
+                                        None if event_id is None else row[event_id]) for row in rows[start:stop]))
+            start = stop
 
     def _spelling_groups(self, columns: frozenset[str]) -> tuple[tuple[str, tuple[str, ...]], ...]:
         """``(column spelling, batch spellings)`` for each column the batch spells otherwise."""

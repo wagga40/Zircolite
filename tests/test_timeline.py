@@ -11,10 +11,10 @@ import pytest
 from zircolite import timeline
 from zircolite.package_spool import rule_index
 from zircolite.timeline import (
+    SortedRuns,
     TimelineConfigError,
     TimelineError,
     TimelineSpool,
-    _SortedRuns,
     build_timeline,
     load_presentation,
     merge_runs,
@@ -478,7 +478,7 @@ class TestDuplicates:
 class TestSorting:
     def test_runs_merge_back_to_one_order(self, tmp_path):
         lines = [f"{n * 7919 % 1009:016x}\t{n}\n".encode() for n in range(500)]
-        runs = _SortedRuns(str(tmp_path), budget=200)
+        runs = SortedRuns(str(tmp_path), budget=200)
         for line in lines:
             runs.add(line)
         runs.flush()
@@ -490,7 +490,7 @@ class TestSorting:
 
 
     def test_intermediate_merge_failure_removes_all_of_its_runs(self, tmp_path):
-        runs = _SortedRuns(str(tmp_path), budget=1)
+        runs = SortedRuns(str(tmp_path), budget=1)
         for n in range(5):
             runs.add(f"{n}\n".encode())
         Path(runs.paths[-1]).unlink()
@@ -621,7 +621,7 @@ class TestAllEvents:
         spool = make_spool(tmp_path, profile="custom", presentation=presentation, scope="all", fmt="jsonl")
         spool.time_field = "état"
         spool.columns = timeline.all_scope_columns(presentation.profiles["custom"], "custom", "jsonl")
-        line = timeline._Renderer(spool).all_event(
+        line = timeline.Renderer(spool).all_event(
             {"État": "running", "état": "2024-01-01T00:00:00Z"}, [], "/source", "ref", 1)
         row = json.loads(line.split(b"\t", 2)[2])
         assert row["Timestamp"] == "2024-01-01T00:00:00.000000+00:00"
@@ -631,7 +631,7 @@ class TestAllEvents:
     def test_each_occurrence_has_one_row_and_correlations_link_to_evidence(self, tmp_path, fmt):
         spool = make_spool(tmp_path, "full", fmt=fmt, scope="all")
         spool.columns = timeline.all_scope_columns(spool.columns, "full", fmt)
-        renderer = timeline._Renderer(spool)
+        renderer = timeline.Renderer(spool)
         logs = [
             (event(1, EventID=4624, LogonType=10, TargetUserName="alice"), [], "/a/live", "ev1", 1),
             (event(2), [HIGH_ANNOTATION, INFO_ANNOTATION], "/a/live", "ev2", 2),
@@ -642,7 +642,7 @@ class TestAllEvents:
         ]
         alert = {"occurrence_time": 1704067200.0, "event_count": 3, "group_keys": {"Computer": "host"},
                  "window_start": 1704067140, "window_end": 1704067200}
-        runs = _SortedRuns(spool.directory, budget=1)
+        runs = SortedRuns(spool.directory, budget=1)
         runs.add(renderer.all_alert(alert, HIGH_ANNOTATION, "/a/live", ["ev2", None, "ev1"], 1))
         for args in reversed(logs):
             runs.add(renderer.all_event(*args))
@@ -691,7 +691,7 @@ class TestAllEvents:
         for profile in ("old", "new"):
             spool = make_spool(tmp_path, profile, presentation, scope="all")
             spool.columns = timeline.all_scope_columns(spool.columns, profile, "jsonl")
-            renderer = timeline._Renderer(spool)
+            renderer = timeline.Renderer(spool)
             for fields, title in [
                 ({"Provider_Name": "Acme", "Channel": "other", "EventID": 12}, "Acme 12"),
                 ({"Channel": "other", "EventID": 0}, "other 0"),

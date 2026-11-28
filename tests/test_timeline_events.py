@@ -82,6 +82,46 @@ def test_evidence_uses_the_reported_order_and_scopes_each_reference_to_its_sourc
     assert alert["SourceFile"] == "/b/log"
 
 
+def test_a_time_that_does_not_parse_is_written_as_text_as_in_the_detection_timeline(tmp_path):
+    """JSONL keeps the column one type: a number no clock can hold is written as its text."""
+    from zircolite.timeline_events import AllEventsPart
+
+    presentation = load_presentation(Path(__file__).parents[1] / "config/timeline.yaml")
+    spool = TimelineSpool(str(tmp_path), ("Timestamp", "RowType"), presentation, fmt="jsonl",
+                          rule_keys=rule_index(RULES), scope="all")
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE logs(row_id INTEGER PRIMARY KEY, SystemTime REAL, Data TEXT)")
+        db.execute("INSERT INTO logs VALUES (1, 1.5e300, 'one')")
+        part = AllEventsPart(spool, db, ["/a/log"])
+        record = part.finish()
+
+    rows = write_timeline(spool, [record], tmp_path / "timeline.jsonl")
+    assert rows == [{"Timestamp": "1.5e+300", "RowType": "event"}]
+
+
+@pytest.mark.parametrize("sources", [["/a/log"], ["/a/log", "/b/log"]], ids=["one file", "unified files"])
+def test_a_correlation_without_resolved_evidence_names_no_file_it_cannot_tie_to(tmp_path, sources):
+    """A database holding one file can name it; a unified one has no file to name."""
+    from zircolite.timeline_events import AllEventsPart
+
+    spool = spool_at(tmp_path)
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE logs(row_id INTEGER PRIMARY KEY, Data TEXT)")
+        db.executemany("INSERT INTO logs VALUES (?, ?)", [(1, "one"), (2, "two")])
+        locate = (lambda i: ("/a/log" if i == 1 else "/b/log", 1)) if len(sources) > 1 else None
+        part = AllEventsPart(spool, db, sources, locate=locate)
+        part.sink(result(2, [{"event_ids": ["0:9"], "event_count": 1,
+                             "evidence": [{"event_id": "0:9", "source_table": "logs", "event": {"Data": "gone"}}]}],
+                         result_type="correlation"))
+        record = part.finish()
+
+    assert record.unresolved == 1
+    rows = write_timeline(spool, [record], tmp_path / "timeline.jsonl")
+    alert, = [r for r in rows if r["RowType"] == "correlation"]
+    assert alert["EvidenceRefs"] == [None]
+    assert alert["SourceFile"] == (None if len(sources) > 1 else "/a/log")
+
+
 @pytest.mark.parametrize("column", ["", "row_id INTEGER DEFAULT 42, "])
 def test_legacy_table_without_usable_key_exports_every_record_and_reports_unlinked(tmp_path, column, caplog):
     from zircolite.timeline_events import AllEventsPart

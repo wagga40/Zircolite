@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING, Any, Optional
 import orjson
 
 from .config import ExtractorConfig, ProcessingConfig
+from .config_loader import DEFAULT_AFTER, DEFAULT_BEFORE
 from .console import (
     build_detection_table,
     build_file_tree,
@@ -56,7 +57,7 @@ from .console import (
     sort_key_severity,
 )
 from .core import ZircoliteCore
-from .evtx_slices import EvtxSlice, plan_files
+from .evtx_slices import SLICE_RECORDS, EvtxSlice, plan_files, slot_counts
 from .exports import ExportError, ExportPart, ExportPartRecord, ExportSpool
 from .extractor import EvtxExtractor
 from .formats import format_by_name
@@ -1579,17 +1580,31 @@ def _slicing_allowed(ctx: ProcessingContext, input_type: str) -> bool:
     (``--limit``, ``--dbfile``, a rule that aggregates rows or correlates
     events), or lists rows in file order before the main process could merge
     them (CSV, ``--keepflat``, retained matches), keeps each file whole.
+
+    So does an all-events timeline with a time range. A slice numbers its
+    rows after the records the chunk headers count, and each record the range
+    drops would shift the EventRef of every later slice of the file.
     """
+    return _slicing_possible(ctx, input_type) and _rules_per_row(ctx)
+
+
+def _slicing_possible(ctx: ProcessingContext, input_type: str) -> bool:
+    """``_slicing_allowed`` without the per-row reading of every query, which takes a while."""
     if (input_type != "evtx" or ctx.csv_mode or ctx.retain_results
             or ctx.limit != -1 or ctx.dbfile or ctx.keepflat):
         return False
+    spool = ctx.timeline_spool
+    if (spool is not None and spool.scope == "all"
+            and (ctx.time_after_str != DEFAULT_AFTER or ctx.time_before_str != DEFAULT_BEFORE)):
+        return False
     for rule in ctx.rulesets or ():
-        queries = rule.get("rule")
-        if rule.get("correlation") or rule.get("correlation_plan") or not isinstance(queries, list):
-            return False
-        if not all(isinstance(sql, str) and is_per_row(sql) for sql in queries):
+        if rule.get("correlation") or rule.get("correlation_plan") or not isinstance(rule.get("rule"), list):
             return False
     return True
+
+
+def _rules_per_row(ctx: ProcessingContext) -> bool:
+    return all(isinstance(sql, str) and is_per_row(sql) for rule in ctx.rulesets or () for sql in rule.get("rule") or ())
 
 
 def _planning_progress(report: Reporter, files: int, done: int, total: int, finished: int) -> None:
@@ -1600,17 +1615,23 @@ def _work_items(ctx: ProcessingContext, input_type: str, file_list: list[Path],
                 report: Reporter | None = None) -> list[Any]:
     """``file_list``, each EVTX file of at least two slices' worth replaced by its slices.
 
-    Planning reads the header of every chunk of every EVTX file, which takes
-    seconds on a large corpus that is not cached, so ``report`` shows the
-    bytes scanned so far.
+    The checks run cheapest first, and a run that slices nothing shows no
+    planning step. Planning reads the header of every chunk of every EVTX
+    file, which takes seconds on a large corpus that is not cached, so
+    ``report`` shows the bytes scanned so far.
     """
+    records = SLICE_RECORDS
+    if not _slicing_possible(ctx, input_type):
+        return list(file_list)
+    slots = slot_counts(file_list, records)
+    if not any(slots) or not _rules_per_row(ctx):
+        return list(file_list)
     if report is not None:
         report("slicing")
-    if not _slicing_allowed(ctx, input_type):
-        return list(file_list)
     progress = None if report is None else partial(_planning_progress, report, len(file_list))
     items: list[Any] = []
-    for path, slices in zip(file_list, plan_files(file_list, progress=progress), strict=True):
+    plans = plan_files(file_list, records=records, progress=progress, slots=slots)
+    for path, slices in zip(file_list, plans, strict=True):
         items.extend(slices or [path])
     return items
 
