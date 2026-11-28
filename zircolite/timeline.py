@@ -1,4 +1,4 @@
-"""``--timeline``: one row per detection, in time order, alike in every database layout.
+"""Chronological CSV and JSONL timelines for detections and source events.
 
 Rows are rendered where the event is. Each working database's results pass
 through a :class:`TimelinePart` sink in the process that owns the database (a
@@ -10,7 +10,10 @@ JSONL file (:func:`build_timeline`). Only finished rows cross process
 boundaries, and the order comes from the key alone, never from the layout or the
 worker that produced a row.
 
-The key is ``<unparsed flag><instant><ruleset position><identity kind><identity>``.
+All-event lines instead break timestamp ties by row type, source path and source
+ordinal. The merge streams every occurrence, including copies.
+
+The detection key is ``<unparsed flag><instant><ruleset position><identity kind><identity>``.
 Times sort first and unparseable ones last; the ruleset position orders the
 rules matching one instant; the identity tells events apart and finds the copies
 of one event.
@@ -23,8 +26,8 @@ import os
 import re
 import sys
 import tempfile
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import ExitStack, suppress
+from collections.abc import Callable, Generator, Iterable, Iterator
+from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import timedelta, timezone, tzinfo
 from pathlib import Path
@@ -33,7 +36,14 @@ from typing import Any, BinaryIO
 import orjson
 
 from .attack import extract_attack_tactics, extract_attack_techniques
-from .package_spool import _EPOCH, _FIRST_US, RuleIndex, rule_position, time_microseconds
+from .package_spool import (
+    _EPOCH,
+    _FIRST_US,
+    RuleIndex,
+    ascii_lower,
+    rule_position,
+    time_microseconds,
+)
 from .utils import safe_load, sanitize_value_for_csv
 
 TIMELINE_FORMATS = {".csv": "csv", ".jsonl": "jsonl", ".ndjson": "jsonl"}
@@ -42,6 +52,8 @@ DEFAULT_TIMELINE = "timeline.csv"
 COLUMNS = (
     "Timestamp", "Computer", "Channel", "EventID", "RecordID", "Level", "RuleTitle", "RuleID",
     "Tactics", "Techniques", "Details", "ExtraFields", "AllFields", "SourceFile",
+    "RowType", "EventTitle", "MatchCount", "Matches", "EventRef", "EvidenceRefs",
+    "EventCount", "WindowStart", "WindowEnd", "GroupKeys",
 )
 # Read from the event, through the field names the configuration lists for them.
 ALIASED_COLUMNS = ("Computer", "Channel", "EventID", "RecordID")
@@ -115,6 +127,7 @@ class Layout:
     # (field, accepted values), both folded to lower case
     when: tuple[tuple[str, frozenset[str]], ...]
     show: tuple[str, ...]
+    title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -188,9 +201,9 @@ def parse_presentation(raw: Any, source: str) -> Presentation:
             if match is None and entry not in COLUMNS:
                 raise fail(f"{key}[{index}]", f"is neither a column ({', '.join(COLUMNS)}) nor a %Field%")
             header = match.group(1) if match else entry
-            if header.lower() in seen:
+            if ascii_lower(header) in seen:
                 raise fail(f"{key}[{index}]", f"repeats the column {header}")
-            seen.add(header.lower())
+            seen.add(ascii_lower(header))
         profiles[str(name)] = listed
     if not profiles:
         raise fail("profiles", "must name at least one profile")
@@ -203,7 +216,7 @@ def parse_presentation(raw: Any, source: str) -> Presentation:
         raise fail("details.layouts", "must be a list")
     for index, listed_layout in enumerate(listed_layouts):
         key = f"details.layouts[{index}]"
-        layout = mapping(listed_layout, key, ("when", "show"))
+        layout = mapping(listed_layout, key, ("when", "show", "title"))
         when = mapping(layout.get("when"), f"{key}.when")
         if not when:
             raise fail(f"{key}.when", "must name at least one field")
@@ -212,8 +225,12 @@ def parse_presentation(raw: Any, source: str) -> Presentation:
             values = accepted if isinstance(accepted, list) else [accepted]
             if not values or not all(scalar(value) for value in values):
                 raise fail(f"{key}.when.{name}", "must be a value or a list of values")
-            conditions.append((str(name).lower(), frozenset(str(value).lower() for value in values)))
-        layouts.append(Layout(when=tuple(sorted(conditions)), show=names(layout.get("show"), f"{key}.show")))
+            conditions.append((ascii_lower(str(name)), frozenset(str(value).lower() for value in values)))
+        title = layout.get("title")
+        if "title" in layout and (not isinstance(title, str) or not title.strip()):
+            raise fail(f"{key}.title", "must be non-empty text")
+        layouts.append(Layout(when=tuple(sorted(conditions)), show=names(layout.get("show"), f"{key}.show"),
+                              title=title))
 
     value_maps: dict[str, dict[str, str]] = {}
     for name, meanings in mapping(document.get("value_maps", {}), "value_maps").items():
@@ -221,9 +238,23 @@ def parse_presentation(raw: Any, source: str) -> Presentation:
         for value, meaning in meanings.items():
             if not scalar(value) or not isinstance(meaning, str) or not meaning.strip():
                 raise fail(f"value_maps.{name}.{value}", "must map a value to a text")
-        value_maps[str(name).lower()] = {str(value).lower(): meaning for value, meaning in meanings.items()}
-    return Presentation(aliases=aliases, profiles=profiles, skip=frozenset(name.lower() for name in skip),
+        value_maps[ascii_lower(str(name))] = {str(value).lower(): meaning for value, meaning in meanings.items()}
+    return Presentation(aliases=aliases, profiles=profiles, skip=frozenset(ascii_lower(name) for name in skip),
                         layouts=tuple(layouts), value_maps=value_maps)
+
+
+def all_scope_columns(columns: tuple[str, ...], profile_name: str, fmt: str) -> tuple[str, ...]:
+    """Extend a profile with the columns needed to interpret all-scope rows."""
+    required = ["RowType", "EventTitle", "MatchCount"]
+    if fmt == "jsonl":
+        required.append("Matches")
+    if profile_name in ("standard", "full"):
+        required.extend(("EventRef", "EvidenceRefs", "EventCount", "WindowStart", "WindowEnd", "GroupKeys",
+                         "%OriginalLogfile%"))
+    canonical = {name.strip("%").lower(): name for name in required}
+    # A custom %RowType% would otherwise share a header with the required RowType.
+    projected = [canonical.get(column.strip("%").lower(), column) for column in columns]
+    return tuple(dict.fromkeys([*projected, *required]))
 
 
 def timeline_format(destination: str) -> str | None:
@@ -304,9 +335,9 @@ def _pairs(row: dict[str, Any], fields: _Fields) -> str | None:
 
 def _lookup(row: dict[str, Any], names: Iterable[str]) -> Any:
     """The value of the first of ``names`` the row carries, ignoring case: logs columns do."""
-    folded = {key.lower(): key for key in row}
+    folded = {ascii_lower(key): key for key in row}
     for name in names:
-        key = folded.get(name.lower())
+        key = folded.get(ascii_lower(name))
         if key is not None and row[key] is not None:
             return row[key]
     return None
@@ -345,6 +376,12 @@ class TimelinePartRecord:
 
     runs: list[str]
     rows: int
+    events: int = 0
+    matched_events: int = 0
+    direct_matches: int = 0
+    correlations: int = 0
+    unlinked: int = 0
+    unresolved: int = 0
 
 
 @dataclass
@@ -363,6 +400,7 @@ class TimelineSpool:
     time_field: str = "SystemTime"
     timestamp_format: str = "iso"
     rule_keys: RuleIndex = field(default_factory=dict)
+    scope: str = "detections"
 
     def open_part(self) -> "TimelinePart":
         return TimelinePart(self)
@@ -391,6 +429,18 @@ class _Plan:
     groups: tuple[tuple[tuple[str, ...], dict[tuple[str, ...], int]], ...]
     # Details and ExtraFields per matching layout (None: no layout matched)
     cells: dict[int | None, tuple[_Fields, _Fields]]
+
+
+def rule_metadata(result: dict[str, Any]) -> dict[str, Any]:
+    """Display metadata shared by detections, event annotations and correlations."""
+    tags = result.get("tags") or []
+    return {
+        "Level": result.get("rule_level", "unknown"),
+        "RuleTitle": result.get("title"),
+        "RuleID": result.get("id") or None,
+        "Tactics": extract_attack_tactics(tags),
+        "Techniques": extract_attack_techniques(tags),
+    }
 
 
 class _Renderer:
@@ -430,14 +480,7 @@ class _Renderer:
 
     def lines(self, result: dict[str, Any]) -> Iterator[bytes]:
         position = rule_position(self.spool.rule_keys, result)
-        tags = result.get("tags") or []
-        rule = {
-            "Level": result.get("rule_level", "unknown"),
-            "RuleTitle": result.get("title"),
-            "RuleID": result.get("id") or None,
-            "Tactics": extract_attack_tactics(tags),
-            "Techniques": extract_attack_techniques(tags),
-        }
+        rule = rule_metadata(result)
         position = _NO_POSITION if position is None else position
         if self.csv:
             # Alike on every row of the result, so written for CSV once
@@ -452,24 +495,24 @@ class _Renderer:
             return plan
         folded: dict[str, str] = {}
         for name in names:
-            folded.setdefault(name.lower(), name)
+            folded.setdefault(ascii_lower(name), name)
 
         def find(candidates: Iterable[str]) -> str | None:
-            return next((folded[c.lower()] for c in candidates if c.lower() in folded), None)
+            return next((folded[key] for c in candidates if (key := ascii_lower(c)) in folded), None)
 
         plan = _Plan()
         plan.time = find((self.spool.time_field,))
         plan.aliases = {column: find(self.aliases[column]) for column in ALIASED_COLUMNS}
         plan.fields = {column: find((name,)) for column, name in self.fields.items()}
         shown = {_INTERNAL}
-        shown.update(name.lower() for column, name in plan.aliases.items() if name and column in self.columns)
-        shown.update(name.lower() for name in (plan.time, *plan.fields.values()) if name)
+        shown.update(ascii_lower(name) for column, name in plan.aliases.items() if name and column in self.columns)
+        shown.update(ascii_lower(name) for name in (plan.time, *plan.fields.values()) if name)
         if "SourceFile" in self.columns:
             shown.add("originallogfile")
         # Column order follows each database's first sighting of a field, so a
         # unified run and a per-file run list the same event's fields differently.
         ordered = sorted(names, key=str.lower)
-        plan.details = tuple(name for name in ordered if name.lower() not in shown and name.lower() not in self.skip)
+        plan.details = tuple(name for name in ordered if (key := ascii_lower(name)) not in shown and key not in self.skip)
         plan.all = tuple(name for name in ordered if name != _INTERNAL)
         plan.content = tuple((name.lower(), name) for name in ordered
                              if name != _INTERNAL and name.lower() != "originallogfile")
@@ -486,27 +529,41 @@ class _Renderer:
             self._plans[names] = plan
         return plan
 
-    def _event(self, row: dict[str, Any], rule: dict[str, Any], position: int) -> bytes:
-        plan = self._plan(tuple(row))
+    def _event_values(self, row: dict[str, Any], plan: _Plan) -> tuple[dict[str, Any], int | None]:
         get = row.get
         raw_time = get(plan.time) if plan.time else None
         instant = None if raw_time is None else time_microseconds(raw_time, self.spool.timestamp_format)
         values = {column: get(name) if name else None for column, name in plan.aliases.items()}
         for column, name in plan.fields.items():
             values[column] = get(name) if name else None
+        layout = None
+        for names, index in plan.groups:
+            found = index.get(tuple(str(row[name]).lower() for name in names))
+            if found is not None and (layout is None or found < layout):
+                layout = found
+        if "EventTitle" in self.columns:
+            title = self.layouts[layout].title if layout is not None else None
+            if title is None:
+                provider = _lookup(row, ("Provider_Name", "ProviderName", "Provider", "EventSourceName")) or values["Channel"]
+                event_id = values["EventID"]
+                if provider and event_id is not None:
+                    title = f"{provider} {event_id}"
+                else:
+                    title = _lookup(row, ("type", "event_type", "EventType")) or "Event"
+            values["EventTitle"] = title
         if self.wants_details or self.wants_extra:
-            layout = None
-            for names, index in plan.groups:
-                found = index.get(tuple(str(row[name]).lower() for name in names))
-                if found is not None and (layout is None or found < layout):
-                    layout = found
             details, extra = plan.cells.get(layout) or self._cells(plan, layout)
             values["Details"] = _pairs(row, details)
             values["ExtraFields"] = _pairs(row, extra) if self.wants_extra else None
         if self.wants_all:
             values["AllFields"] = {name: row[name] for name in plan.all}
-        source = values["SourceFile"] = get("OriginalLogfile")
+        values["SourceFile"] = get("OriginalLogfile")
+        values["Timestamp"] = raw_time if instant is None else _timestamp_text(raw_time, instant, self.zone)
+        return values, instant
 
+    def _event(self, row: dict[str, Any], rule: dict[str, Any], position: int) -> bytes:
+        plan = self._plan(tuple(row))
+        values, instant = self._event_values(row, plan)
         computer, channel, record = values["Computer"], values["Channel"], values["RecordID"]
         if plan.record and computer is not None and channel is not None and record is not None:
             identity = _identity(_RECORD, f"{computer}\x1f{channel}\x1f{record}")
@@ -514,11 +571,11 @@ class _Renderer:
             identity = _identity(_CONTENT, "\x1e".join([
                 f"{folded}\x1f{value}" if (value := row[name]).__class__ in _SCALARS else f"{folded}\x1f{_text(value)}"
                 for folded, name in plan.content]))
-        return self._line(values, rule, instant, raw_time, position, identity, source)
+        return self._line(values, rule, instant, position, identity, values["SourceFile"])
 
     def _fields(self, names: Iterable[str]) -> _Fields:
         listed = tuple(names)
-        maps = tuple(self.value_maps.get(name.lower()) for name in listed)
+        maps = tuple(self.value_maps.get(ascii_lower(name)) for name in listed)
         return listed, maps if any(meanings is not None for meanings in maps) else None
 
     def _cells(self, plan: _Plan, layout: int | None) -> tuple[_Fields, _Fields]:
@@ -531,13 +588,13 @@ class _Renderer:
         if layout is None:
             cells = (self._fields(plan.details), self._fields(()))
         else:
-            shown = [plan.folded[name.lower()] for name in self.layouts[layout].show if name.lower() in plan.folded]
+            shown = [plan.folded[key] for name in self.layouts[layout].show if (key := ascii_lower(name)) in plan.folded]
             listed = set(shown)
             cells = (self._fields(shown), self._fields(name for name in plan.details if name not in listed))
         plan.cells[layout] = cells
         return cells
 
-    def _alert(self, row: dict[str, Any], rule: dict[str, Any], position: int) -> bytes:
+    def _alert_values(self, row: dict[str, Any]) -> tuple[dict[str, Any], int | None]:
         occurrence = row.get("occurrence_time")
         instant = None
         if isinstance(occurrence, (int, float)) and not isinstance(occurrence, bool):
@@ -560,23 +617,72 @@ class _Renderer:
         if self.wants_all:
             values["AllFields"] = {name: row[name] for name in sorted(row, key=str.lower) if name != _INTERNAL}
         values["SourceFile"] = None
+        values["Timestamp"] = raw_time if instant is None else _timestamp_text(raw_time, instant, self.zone)
+        return values, instant
+
+    def _alert(self, row: dict[str, Any], rule: dict[str, Any], position: int) -> bytes:
+        values, instant = self._alert_values(row)
         identity = _identity(_CONTENT, "\x1e".join(
             f"{name.lower()}\x1f{_text(row[name])}" for name in sorted(row, key=str.lower)
             if name not in _ALERT_BULK and name != _INTERNAL))
-        return self._line(values, rule, instant, raw_time, position, identity, None)
+        return self._line(values, rule, instant, position, identity, None)
 
-    def _line(self, values: dict[str, Any], rule: dict[str, Any], instant: int | None, raw_time: Any,
-              position: int, identity: str, source: Any) -> bytes:
-        """``<key>\\t<source>\\t<row as it is written><line end>``: the main process only sorts and copies it."""
-        values["Timestamp"] = _timestamp_text(raw_time, instant, self.zone)
+    def all_event(self, row: dict, rules: list[dict], source: str, event_ref: str, ordinal: int) -> bytes:
+        """Render one collected occurrence with its distinct, severity-ordered direct matches."""
+        values, instant = self._event_values(row, self._plan(tuple(row)))
+        values.update(RowType="event", EventRef=event_ref, SourceFile=source, Matches=rules, MatchCount=len(rules))
+        if rules:
+            values["Level"] = rules[0].get("Level")
+            for column in ("RuleTitle", "RuleID"):
+                values[column] = [rule.get(column) for rule in rules]
+            for column in ("Tactics", "Techniques"):
+                values[column] = list(dict.fromkeys(tag for rule in rules for tag in rule.get(column) or ()))
+        return self._all_line(values, instant, source, ordinal)
+
+    def all_alert(self, row: dict, rule: dict, source: str, evidence_refs: list, ordinal: int) -> bytes:
+        """Render a correlation at its occurrence time, retaining the reported evidence order."""
+        values, instant = self._alert_values(row)
+        values.update(rule)
+        values.update(RowType="correlation", EventTitle=rule.get("RuleTitle"), SourceFile=source,
+                      EvidenceRefs=evidence_refs, EventCount=row.get("event_count"), GroupKeys=row.get("group_keys"),
+                      Matches=[rule])
+        for column, name in (("WindowStart", "window_start"), ("WindowEnd", "window_end")):
+            raw = row.get(name)
+            values[column] = _timestamp_text(raw, time_microseconds(raw, "unix"), self.zone)
+        return self._all_line(values, instant, source, ordinal)
+
+    def _all_line(self, values: dict, instant: int | None, source: str, ordinal: int) -> bytes:
+        # Hex preserves path order and cannot contain our delimiters. '!' sorts
+        # before any hex digit so a path sorts before its longer namesakes.
+        kind = "0" if values["RowType"] == "event" else "1"
+        locator = source.encode("utf-8", "surrogatepass").hex()
+        key = f"{self._time_key(instant)}{kind}{locator}!{ordinal + (1 << 63):016x}"
         if self.csv:
-            payload = ",".join([rule[column] if column in rule else _csv_cell(values.get(column))
-                                for column in self.columns]).encode("utf-8")
-        else:
-            values.update(rule)
-            payload = orjson.dumps({header: values.get(column) for header, column in zip(self.headers, self.columns, strict=True)})
-        key = (f"0{instant - _FIRST_US:016x}" if instant is not None else "1" + "0" * 16) + f"{position:08x}{identity}"
-        return b"".join((key.encode("ascii"), b"\t", orjson.dumps(source or ""), b"\t", payload, self.end))
+            # Missing IDs and unresolved evidence retain their position in their lists.
+            for column in ("RuleID", "RuleTitle", "EvidenceRefs"):
+                items = values.get(column)
+                if isinstance(items, list):
+                    values[column] = None if items == [None] else [item if item is not None else "-" for item in items]
+        return key.encode("ascii") + b"\t\t" + self._payload(values, {}) + self.end
+
+    @staticmethod
+    def _time_key(instant: int | None) -> str:
+        return f"0{instant - _FIRST_US:016x}" if instant is not None else "1" + "0" * 16
+
+    def _payload(self, values: dict, rule: dict) -> bytes:
+        if self.csv:
+            return ",".join(rule[column] if column in rule else _csv_cell(values.get(column))
+                            for column in self.columns).encode("utf-8")
+        values.update(rule)
+        return orjson.dumps({header: values.get(column) for header, column in zip(self.headers, self.columns, strict=True)})
+
+    def _line(self, values: dict[str, Any], rule: dict[str, Any], instant: int | None,
+              position: int, identity: str, source: Any) -> bytes:
+        """A detection line with its fixed-length identity key and copy source."""
+        if instant is None:
+            values["Timestamp"] = _timestamp_text(values["Timestamp"], None)
+        key = f"{self._time_key(instant)}{position:08x}{identity}"
+        return b"".join((key.encode("ascii"), b"\t", orjson.dumps(source or ""), b"\t", self._payload(values, rule), self.end))
 
 
 class _SortedRuns:
@@ -610,18 +716,22 @@ class _SortedRuns:
 
 def _write_run(directory: str, lines: Iterable[bytes]) -> str:
     fd, path = tempfile.mkstemp(dir=directory, prefix="run-", suffix=".tl")
-    with os.fdopen(fd, "wb", buffering=1 << 20) as handle:
-        handle.writelines(lines)
+    try:
+        with os.fdopen(fd, "wb", buffering=1 << 20) as handle:
+            handle.writelines(lines)
+    except BaseException:
+        Path(path).unlink(missing_ok=True)
+        raise
     return path
 
 
-def _merge(runs: list[str]) -> Iterator[bytes]:
+def _merge(runs: list[str]) -> Generator[bytes, None, None]:
     with ExitStack() as stack:
         handles = [stack.enter_context(open(run, "rb")) for run in runs]
         yield from heapq.merge(*handles) if len(handles) > 1 else (handles[0] if handles else ())
 
 
-def merge_runs(runs: list[str], directory: str, fan_in: int = MERGE_FAN_IN) -> Iterator[bytes]:
+def merge_runs(runs: list[str], directory: str, fan_in: int = MERGE_FAN_IN) -> Generator[bytes, None, None]:
     """Every line of the sorted runs, in order; each run is removed once merged.
 
     Never more than ``fan_in`` runs are open at once: a per-file run over
@@ -629,12 +739,14 @@ def merge_runs(runs: list[str], directory: str, fan_in: int = MERGE_FAN_IN) -> I
     batches are merged into longer runs first.
     """
     runs = list(runs)
-    while len(runs) > fan_in:
-        batch, runs = runs[:fan_in], runs[fan_in:]
-        runs.append(_write_run(directory, _merge(batch)))
-        for run in batch:
-            Path(run).unlink(missing_ok=True)
     try:
+        while len(runs) > fan_in:
+            batch = runs[:fan_in]
+            with closing(_merge(batch)) as lines:
+                runs.append(_write_run(directory, lines))
+            for run in batch:
+                Path(run).unlink(missing_ok=True)
+            del runs[:fan_in]
         yield from _merge(runs)
     finally:
         for run in runs:
@@ -690,6 +802,12 @@ class TimelineStats:
     rows: int = 0
     duplicates: int = 0
     unparsed: int = 0
+    events: int = 0
+    matched_events: int = 0
+    direct_matches: int = 0
+    correlations: int = 0
+    unlinked: int = 0
+    unresolved: int = 0
 
 
 def _kept(group: list[bytes]) -> list[bytes]:
@@ -730,17 +848,35 @@ def build_timeline(spool: TimelineSpool, parts: list[TimelinePartRecord], destin
     if timeline_format(destination) != spool.fmt:
         raise TimelineError(f"{destination}: the extension must be one of {', '.join(TIMELINE_FORMATS)}, "
                             f"and the parts were written as {spool.fmt}")
-    lines = merge_runs([run for part in parts for run in part.runs], spool.directory)
-    if progress is not None:
-        lines = _counted(lines, sum(part.rows for part in parts), progress)
-
-    stats = TimelineStats()
+    runs = [run for part in parts for run in part.runs]
+    stats = TimelineStats(
+        events=sum(part.events for part in parts),
+        matched_events=sum(part.matched_events for part in parts),
+        direct_matches=sum(part.direct_matches for part in parts),
+        correlations=sum(part.correlations for part in parts),
+        unlinked=sum(part.unlinked for part in parts),
+        unresolved=sum(part.unresolved for part in parts),
+    )
+    keep_duplicates = keep_duplicates or spool.scope == "all"
     header = csv_header(spool.headers) if spool.fmt == "csv" else b""
-    if destination == "-":
-        _write(sys.stdout.buffer, header, lines, keep_duplicates, stats)
-        sys.stdout.buffer.flush()
-        return stats
+    try:
+        with closing(merge_runs(runs, spool.directory)) as merged, _timeline_output(destination) as handle:
+            lines = _counted(merged, sum(part.rows for part in parts), progress) if progress else merged
+            _write(handle, header, lines, keep_duplicates, stats)
+    except BaseException:
+        # A destination or header write can fail before the merge iterator starts.
+        for run in runs:
+            Path(run).unlink(missing_ok=True)
+        raise
+    return stats
 
+
+@contextmanager
+def _timeline_output(destination: str) -> Iterator[BinaryIO]:
+    if destination == "-":
+        yield sys.stdout.buffer
+        sys.stdout.buffer.flush()
+        return
     target = Path(destination)
     # Opened rather than made with mkstemp, so the file gets the umask's
     # permissions like every other output, not mkstemp's owner-only ones.
@@ -748,30 +884,35 @@ def build_timeline(spool: TimelineSpool, parts: list[TimelinePartRecord], destin
     handle = open(temporary, "xb")  # noqa: SIM115
     try:
         with handle:
-            _write(handle, header, lines, keep_duplicates, stats)
+            yield handle
         os.replace(temporary, target)
     except BaseException:
         with suppress(OSError):
             temporary.unlink()
         raise
-    return stats
 
 
 def _write(handle: BinaryIO, header: bytes, lines: Iterator[bytes], keep_duplicates: bool, stats: TimelineStats) -> None:
     handle.write(header)
+    if keep_duplicates:
+        for line in lines:
+            handle.write(line.split(b"\t", 2)[2])
+            stats.rows += 1
+            stats.unparsed += line.startswith(b"1")
+        return
     group: list[bytes] = []
     for line in lines:
         # Lines sharing a key are one event matched by one rule, and its copies
         if group and line[:_KEY_LENGTH] != group[0][:_KEY_LENGTH]:
-            _write_group(handle, group, keep_duplicates, stats)
+            _write_group(handle, group, stats)
             group = []
         group.append(line)
     if group:
-        _write_group(handle, group, keep_duplicates, stats)
+        _write_group(handle, group, stats)
 
 
-def _write_group(handle: BinaryIO, group: list[bytes], keep_duplicates: bool, stats: TimelineStats) -> None:
-    kept = group if keep_duplicates or len(group) == 1 else _kept(group)
+def _write_group(handle: BinaryIO, group: list[bytes], stats: TimelineStats) -> None:
+    kept = group if len(group) == 1 else _kept(group)
     stats.duplicates += len(group) - len(kept)
     stats.rows += len(kept)
     if group[0][:1] == b"1":

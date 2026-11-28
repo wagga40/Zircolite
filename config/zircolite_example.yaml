@@ -129,9 +129,10 @@ output:
   package_dir: ""  # Where to write it; empty means the working directory
   package_explore_index: false  # Build a package with a chronological Explore index
 
-  # Every detection as one row, in time order: a .csv, .jsonl or .ndjson
+  # A chronological .csv, .jsonl or .ndjson
   # file, or "-" for JSONL on stdout. Off when null.
   timeline: null  # Example: timeline.csv
+  timeline_scope: detections  # detections, or all for every ingested record plus correlation alerts
   timeline_profile: standard  # minimal, standard, full, or a profile of timeline_config
   timeline_config: config/timeline.yaml  # Profiles, column fields and Details settings
   # Keep the rows that repeat a detection from another copy of the same log

@@ -471,7 +471,8 @@ class RulesetHandler:
         ruleset_config: RulesetConfig | None = None,
         *,
         logger: logging.Logger | None = None,
-        list_pipelines_only: bool = False
+        list_pipelines_only: bool = False,
+        allow_empty_selection: bool = False,
     ):
         """
         Initialize RulesetHandler.
@@ -480,6 +481,7 @@ class RulesetHandler:
             ruleset_config: Ruleset configuration (uses defaults if None)
             logger: Logger instance (creates default if None)
             list_pipelines_only: If True, only list available pipelines and return
+            allow_empty_selection: Permit explicit selection to exclude all loaded rules
         """
         cfg = ruleset_config or RulesetConfig()
 
@@ -492,6 +494,8 @@ class RulesetHandler:
                                              cfg.exclude_tags, cfg.min_level)
         # Rules read before the selection, so an empty one can say why
         self.loaded_rule_count = 0
+        self.ruleset_load_failed = False
+        self.empty_selection_allowed = False
         # The native Sigma paths converted in this run, if any
         self.yaml_paths: list[Path] = []
         self.pipelines = []
@@ -516,13 +520,18 @@ class RulesetHandler:
 
         raw_rulesets = self.ruleset_parsing()
         # Flatten list of rulesets into a single list of rules
-        self.rulesets = [
+        loaded_rules = [
             item for sub_ruleset in raw_rulesets if sub_ruleset for item in sub_ruleset
         ]
-        self.loaded_rule_count = len(self.rulesets)
+        self.loaded_rule_count = len(loaded_rules)
         # Before duplicate removal, so a rule left out cannot take with it
         # another rule that shares its SQL.
-        self.rulesets = select_rules(self.rulesets, self.selection, self.logger)
+        self.rulesets = select_rules(loaded_rules, self.selection, self.logger)
+        self.empty_selection_allowed = (
+            allow_empty_selection and not self.rulesets and bool(loaded_rules)
+            and not self.ruleset_load_failed and bool(self.selection.flags())
+            and all(rule.get("rule") for rule in loaded_rules)
+        )
 
         # Sort by level FIRST so that, among duplicates sharing the same SQL,
         # the surviving rule is the highest-severity one (stable sort keeps
@@ -550,7 +559,10 @@ class RulesetHandler:
         self.rulesets = unique_rules
 
         if not self.rulesets:
-            self.logger.error("[red]    [-] No rules to execute ![/]")
+            if self.empty_selection_allowed:
+                self.logger.info("[+] No rules were evaluated. Rule selection excluded every loaded rule.")
+            else:
+                self.logger.error("[red]    [-] No rules to execute ![/]")
         else:
             self.logger.info(f"[+] {len(self.rulesets)} rules loaded")
             self._report_unrunnable_plans()
@@ -792,9 +804,11 @@ class RulesetHandler:
         parsed_yaml = parsed_yaml or {}
         for index, path in enumerate(paths):
             files = sorted(path.rglob("*.yml")) + sorted(path.rglob("*.yaml")) if path.is_dir() else [path]
+            loaded_path = False
             for file in files:
                 resolved = file.resolve()
                 if resolved in origin:
+                    loaded_path = True
                     continue
                 docs: list[Any] = []
                 try:
@@ -829,8 +843,12 @@ class RulesetHandler:
                     unloadable[index] += 1
                     continue
                 origin[resolved] = index
+                loaded_path = True
             if invalid[index]:
                 self.logger.debug(f"[yellow]    [!] Skipped {invalid[index]} invalid Sigma rule(s)[/]")
+            if not loaded_path:
+                self.logger.warning(f"[yellow]    [!] No usable Sigma documents found in {literal(path)}[/]")
+                self.ruleset_load_failed = True
 
         if not documents:
             return []
@@ -891,6 +909,8 @@ class RulesetHandler:
         combined_ruleset: list[dict[str, Any]] = []
         for index, path in enumerate(paths):
             ruleset = sorted(rulesets[index], key=lambda d: d.get('level', 'informational'))
+            if failed[index] and (path.is_file() or not ruleset):
+                self.ruleset_load_failed = True
             summary_parts = [f"[green]\\[✓][/] Converted [cyan]{len(ruleset)}[/] rules"]
             if len(paths) > 1:
                 summary_parts.append(f" from {literal(path)}")
@@ -923,6 +943,7 @@ class RulesetHandler:
         for ruleset in self.rulesetPathList:
             ruleset_path = Path(ruleset)
             if not ruleset_path.exists():
+                self.ruleset_load_failed = True
                 self.logger.warning(f"[yellow]    [!] Ruleset path does not exist: {literal(ruleset_path)}[/]")
                 continue
             if ruleset_path.is_file():
@@ -936,6 +957,7 @@ class RulesetHandler:
                         if not isinstance(parsed, list) or not all(
                             isinstance(rule, dict) for rule in parsed
                         ):
+                            self.ruleset_load_failed = True
                             self.logger.error(
                                 f"[red]    [-] {literal(ruleset_path)} is not a Zircolite "
                                 "ruleset: expected a JSON array of rule objects[/]"
@@ -943,6 +965,7 @@ class RulesetHandler:
                             continue
                         problem = ruleset_format_problem(parsed)
                         if problem is not None:
+                            self.ruleset_load_failed = True
                             self.logger.error(f"[red]    [-] Cannot load {literal(ruleset_path)}: {literal(problem)}[/]")
                             continue
                         ruleset_list.append(parsed)
@@ -950,6 +973,7 @@ class RulesetHandler:
                     except json.JSONDecodeError:
                         self._unrecognized_ruleset(ruleset_path)
                     except Exception as e:
+                        self.ruleset_load_failed = True
                         self.logger.error(f"[red]    [-] Cannot load {literal(ruleset_path)} {literal(e)}[/]")
                 elif ruleset_path.suffix in (".yml", ".yaml"):
                     try:
@@ -957,6 +981,10 @@ class RulesetHandler:
                             parsed_yaml[ruleset_path.resolve()] = list(safe_load_all(handle))
                     except yaml.YAMLError:
                         self._unrecognized_ruleset(ruleset_path)
+                        continue
+                    except (OSError, UnicodeError) as e:
+                        self.ruleset_load_failed = True
+                        self.logger.error(f"[red]    [-] Cannot load {literal(ruleset_path)}: {literal(e)}[/]")
                         continue
                     self.logger.info(f"    [>] Converting Native Sigma to Zircolite ruleset : {make_file_link(str(ruleset_path))}")
                     yaml_paths.append(ruleset_path)
@@ -971,11 +999,13 @@ class RulesetHandler:
             try:
                 ruleset_list.append(self.sigma_rules_to_ruleset(yaml_paths, self.pipelines, parsed_yaml=parsed_yaml))
             except Exception as e:
+                self.ruleset_load_failed = True
                 names = ", ".join(str(path) for path in yaml_paths)
                 self.logger.error(f"[red]    [-] Cannot convert {literal(names)} {literal(e)}[/]")
         return ruleset_list
 
     def _unrecognized_ruleset(self, path: Path) -> None:
+        self.ruleset_load_failed = True
         self.logger.warning(
             f"[yellow]    [!] Skipping unrecognized ruleset file "
             f"(not a valid JSON ruleset or Sigma YAML file): {literal(path)}[/]"

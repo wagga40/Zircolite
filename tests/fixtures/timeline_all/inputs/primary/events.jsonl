@@ -1,0 +1,3 @@
+{"SystemTime":"2024-01-15T10:30:00.000000Z","Computer":"WS01","Channel":"Security","EventID":4625,"EventRecordID":11,"TargetUserName":"alice"}
+{"SystemTime":"2024-01-15T10:30:02.000000Z","Computer":"WS01","Channel":"Security","EventID":4625,"EventRecordID":12,"TargetUserName":"alice"}
+{"SystemTime":"2024-01-15T10:30:03.000111Z","Computer":"WS01","Channel":"Microsoft-Windows-Sysmon/Operational","EventID":1,"EventRecordID":13,"Image":"powershell.exe"}

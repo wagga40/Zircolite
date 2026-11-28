@@ -1,0 +1,32 @@
+title: Process start
+id: 5260c4f7-7b5b-4a34-bb7c-84c01af76aed
+logsource: {product: windows, category: test}
+detection:
+  selection: {EventID: 1}
+  condition: selection
+level: informational
+---
+title: PowerShell start
+id: a5dda3f0-03d0-4499-aca7-7bcd474bd902
+logsource: {product: windows, category: test}
+detection:
+  selection: {EventID: 1, Image: powershell.exe}
+  condition: selection
+level: high
+---
+title: Failed logon
+name: failed_logon
+logsource: {product: windows, category: test}
+detection:
+  selection: {EventID: 4625}
+  condition: selection
+level: informational
+---
+title: Repeated failed logons
+correlation:
+  type: event_count
+  rules: [failed_logon]
+  group-by: [Computer]
+  timespan: 5m
+  condition: {gte: 2}
+level: medium

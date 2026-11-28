@@ -120,3 +120,22 @@ To compare Zircolite's own settings or two checkouts, use `tools/throughput-benc
 [`tools/README.md`](https://github.com/wagga40/Zircolite/tree/master/tools) documents both.
 
 </details>
+
+## All-events timeline export
+
+Eight SOC EVTX files from 4 July 2022, starting with `20220704T135835.evtx` and ending
+with `20220704T145543.evtx`, produced 26,293 source rows. Of these, 900 had at least one
+reported direct match, with 956 matches in total. The same run's viewer package contained
+26,293 events and 956 hits.
+
+| JSONL profile | Wall time | Peak process RSS | Peak sampled spool | Output |
+|---------------|----------:|-----------------:|-------------------:|-------:|
+| Standard | 9.5 s | 168 MB | 64 MB | 60 MB |
+| Full | 6.2 s | 177 MB | 111 MB | 107 MB |
+
+These are single observations on macOS with Python 3.14 while other tests were running.
+Both used `rules/rules_windows_sysmon.json`, `--timeline-scope all --no-auto-mode --no-parallel -n`
+and a file destination. Sizes are decimal MB. Spool sizes exclude the temporary output file,
+which coexists with the sorted runs during the merge. In a separate eight-run merge of
+20,000, 200,000 and 2,000,000 rows sharing a timestamp, peak traced Python allocations
+stayed at 1.19 MB in each run.

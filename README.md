@@ -24,8 +24,8 @@ offline, in one command.
   decoding, IOC extraction, LOLBin detection, …).
 - **Exports**: JSON, CSV, and templates for Splunk, Elastic, OpenSearch, Timesketch, SARIF
   and ATT&CK Navigator.
-- **Timeline**: every detection as one row in time order, with a one-line summary of the
-  event, as CSV or JSON lines ([`--timeline`](docs/Usage.md#timeline)).
+- **Timeline**: chronological CSV or JSON lines for detections or every ingested event,
+  with event descriptions, matching rules and correlation evidence ([`--timeline`](docs/Usage.md#timeline)).
 - **Zircolite Viewer**: every event and detection in one zip that opens offline in a browser.
 
 📖 Read the **[documentation](https://wagga40.github.io/Zircolite/)**, also in [`docs/`](docs).
@@ -72,6 +72,9 @@ python3 zircolite.py --events logs/ --package
 
 # The detections as a timeline, for Timeline Explorer or a spreadsheet
 python3 zircolite.py --events logs/ --timeline
+
+# The full sequence of events, including activity around the detections
+python3 zircolite.py --events logs/ --timeline case.csv --timeline-scope all
 ```
 
 With a binary, run `./Zircolite`; from source, prefix with `pdm run` (or `uv run`) unless

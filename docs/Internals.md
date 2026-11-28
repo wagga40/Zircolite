@@ -479,8 +479,18 @@ build, and the only part of `gui/` that ships.
 
 ## Timeline pipeline
 
-`--timeline` renders each row where its event is, then sorts every row of the run in the main
-process. `timeline.py` holds both halves ([diagram](Usage.md#timeline)).
+`--timeline` renders and sorts rows in each working database's process. The main process
+merges the sorted runs into the final CSV or JSONL file. [Output formats and examples](Usage.md#timeline).
+
+With `--timeline-scope all`, `AllEventsPart` in `timeline_events.py` captures the original
+event columns, then indexes reported hits by row ID and rule position in a per-part SQLite
+file. It walks the source records and the ordered hit index together to render one row per
+record. Unified ingestion records the last row ID of each file so equal filenames from
+different directories keep distinct source references. Correlations resolve evidence within
+their working database. The merge orders equal timestamps by row type, source and ordinal
+and emits every collected occurrence.
+
+The default detection scope uses the following pipeline.
 
 - **Parts.** A `TimelinePart` joins the result sinks of one working database, beside the
   package's (`_execute_with_parts` in `processing.py`, and the worker for parallel runs).
@@ -551,7 +561,7 @@ All the logic lives in the `zircolite/` package. `zircolite.py` is a shim that c
 | `package_spool.py` | Stage one of `--package`: spools each working database's events, hits and alerts |
 | `package.py` | Stage two of `--package`: Parquet tables, the manifest and the viewer zip |
 | `package_cache.py` | Verified compressed viewer assets reused between package exports |
-| `timeline.py` | `--timeline`: rows rendered per working database, then sorted, deduplicated and written |
+| `timeline.py`, `timeline_events.py` | Timeline presentation, event-to-rule joins, sorted runs and chronological export |
 | `formats.py` | Input format registry: flag, YAML value, extension, encoding, reader |
 | `extractor.py` | `EvtxExtractor`: log line or XML element → event dict |
 | `evtx_slices.py` | Slices of large EVTX files: the plan, the slice reader (see [Slices](#slices-of-large-evtx-files)) |

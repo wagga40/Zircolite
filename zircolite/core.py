@@ -2083,7 +2083,8 @@ class ZircoliteCore:
                       event_filter: 'EventFilter | None' = None,
                       return_filtered_count: bool = False,
                       keepflat_file=None,
-                      _raw_config: dict | None = None) -> 'int | tuple[int, int, int]':
+                      _raw_config: dict | None = None,
+                      source_end: Callable[[str, int], None] | None = None) -> 'int | tuple[int, int, int]':
         """
         Process log files using streaming mode - single-pass extraction, flattening, and DB insertion.
 
@@ -2108,6 +2109,8 @@ class ZircoliteCore:
                           is responsible for opening and closing the file)
             _raw_config: Pre-parsed field-mappings dict passed through to
                         StreamingEventProcessor to skip redundant config reads.
+            source_end: Record the last inserted row ID after each input in a
+                        shared database, for exports that need per-row provenance.
 
         Returns:
             Total number of events processed, or (total_events, filtered_count,
@@ -2202,6 +2205,10 @@ class ZircoliteCore:
 
                 total_events += process_single_file(
                     log_file, progress_cb=None if own_steps is not None and own_steps.disable else _read)
+                if source_end is not None:
+                    last = self._get_cursor().execute("SELECT max(row_id) FROM logs").fetchone()[0]
+                    if last is not None:
+                        source_end(os.fspath(log_file), last)
             new_rounded = processor.rounded_integer_fields - self.rounded_integer_fields
             if new_rounded:
                 self.rounded_integer_fields |= new_rounded
@@ -2235,6 +2242,9 @@ class ZircoliteCore:
 
         self.metrics.data.update(events=total_events, filtered_events=filtered_count,
                                  time_filtered_events=processor.events_time_filtered_count)
+        incomplete = self.failed_files.intersection(self.metrics.data["sources"])
+        if incomplete:
+            self.metrics.data["incomplete_sources"] = sorted(incomplete)
         if return_filtered_count:
             return total_events, filtered_count, time_filtered_count
         return total_events

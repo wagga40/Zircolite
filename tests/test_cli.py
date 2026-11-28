@@ -836,6 +836,8 @@ class TestTimelineOptions:
     CONFIG: ClassVar[dict] = {
         "exclusions": [], "useless": [], "alias": {}, "split": {},
         "mappings": {"Event.System.EventID": "EventID", "Event.System.Computer": "Computer",
+                     "Event.System.Channel": "Channel",
+                     "Event.System.Provider.#attributes.Name": "Provider",
                      "Event.System.TimeCreated.#attributes.SystemTime": "SystemTime",
                      "Event.EventData.CommandLine": "CommandLine"},
         "transforms_enabled": False, "transforms": {},
@@ -891,12 +893,138 @@ class TestTimelineOptions:
 
     def test_a_timeline_setting_in_a_configuration_file_is_a_preference(self, tmp_path):
         settings = tmp_path / "run.yaml"
-        settings.write_text("output:\n  timeline_profile: full\n  keep_duplicates: true\n")
+        settings.write_text("output:\n  timeline_scope: all\n  timeline_profile: full\n  keep_duplicates: true\n")
 
         with patch("sys.argv", self._argv(tmp_path, "-Y", str(settings))):
             zircolite_script.main()
 
         assert not list(tmp_path.glob("*.csv"))
+
+    @pytest.mark.parametrize("scope", ["all", "detections"])
+    def test_timeline_scope_requires_a_destination(self, tmp_path, capsys, scope):
+        assert self._exit_code(self._argv(tmp_path, "--timeline-scope", scope)) == 2
+        assert "--timeline-scope only apply to a timeline" in capsys.readouterr().out
+
+    def test_an_unknown_timeline_scope_is_refused_on_the_cli(self, tmp_path, capsys):
+        timeline = tmp_path / "timeline.csv"
+        argv = self._argv(tmp_path, "--timeline", str(timeline), "--timeline-scope", "events")
+
+        assert self._exit_code(argv) == 2
+        assert not timeline.exists()
+        assert "invalid choice" in capsys.readouterr().err
+
+    def test_an_unknown_timeline_scope_in_yaml_is_refused(self, tmp_path):
+        settings = tmp_path / "run.yaml"
+        settings.write_text("output:\n  timeline_scope: events\n")
+
+        assert self._exit_code(self._argv(tmp_path, "-Y", str(settings))) == 1
+
+    @pytest.mark.parametrize("scope_flags,expected", [((), 2), (("--timeline-scope", "detections"), 0)])
+    def test_all_events_scope_uses_yaml_and_cli_precedence(self, tmp_path, scope_flags, expected):
+        timeline = tmp_path / "timeline.jsonl"
+        settings = tmp_path / "run.yaml"
+        settings.write_text(f"output:\n  timeline: {timeline}\n  timeline_scope: all\n")
+        argv = self._argv(tmp_path, "-Y", str(settings), *scope_flags, "--after", "2024-01-01T00:00:00")
+        (tmp_path / "ruleset.json").write_text(json.dumps([{
+            **self.RULES[0], "rule": ["SELECT * FROM logs WHERE Channel = 'Security' AND EventID = '999'"],
+        }]))
+        events_dir = tmp_path / "events"
+        records = [
+            ("2024-01-01T00:00:01Z", "Other", "KnownProvider", 10),
+            ("2024-01-01T00:00:02Z", "Another", "UnknownProvider", 11),
+            ("2023-12-31T23:59:59Z", "Security", "KnownProvider", 999),
+        ]
+        (events_dir / "events0.json").write_text("\n".join(
+            json.dumps({"Event": {"System": {"EventID": event_id, "Channel": channel,
+                                             "Provider": {"#attributes": {"Name": provider}},
+                                             "TimeCreated": {"#attributes": {"SystemTime": timestamp}}}}})
+            for timestamp, channel, provider, event_id in records
+        ))
+        (events_dir / "empty.json").touch()
+
+        with patch("sys.argv", argv):
+            zircolite_script.main()
+
+        rows = [json.loads(line) for line in timeline.read_text().splitlines()]
+        assert len(rows) == expected
+        if expected:
+            assert [(row["RowType"], str(row["EventID"]), row["MatchCount"], row["Matches"]) for row in rows] == [
+                ("event", "10", 0, []), ("event", "11", 0, []),
+            ]
+            assert "UnknownProvider" in rows[1]["EventTitle"]
+        assert "No rules were evaluated" not in (tmp_path / "test.log").read_text()
+
+    def test_all_events_scope_allows_a_valid_explicitly_empty_rule_selection(self, tmp_path):
+        timeline = tmp_path / "timeline.jsonl"
+        argv = self._argv(tmp_path, "--timeline", str(timeline), "--timeline-scope", "all",
+                          "--rulefilter", "Whoami")
+
+        with patch("sys.argv", argv):
+            zircolite_script.main()
+
+        [row] = [json.loads(line) for line in timeline.read_text().splitlines()]
+        assert (row["RowType"], row["MatchCount"], row["Matches"]) == ("event", 0, [])
+        assert "No rules were evaluated" in (tmp_path / "test.log").read_text()
+
+    @pytest.mark.parametrize(("broken_name", "with_valid_rules"), [
+        ("broken.json", False), ("broken.json", True), ("empty-directory", True),
+    ])
+    def test_all_events_scope_refuses_an_invalid_ruleset(self, tmp_path, broken_name, with_valid_rules):
+        timeline = tmp_path / "timeline.jsonl"
+        broken = tmp_path / broken_name
+        if broken.suffix:
+            broken.write_text("invalid JSON")
+        else:
+            broken.mkdir()
+        argv = self._argv(tmp_path, "--timeline", str(timeline), "--timeline-scope", "all",
+                          "--rulefilter", "Whoami")
+        if with_valid_rules:
+            argv.extend(["-r", str(broken)])
+        else:
+            argv[argv.index("-r") + 1] = str(broken)
+
+        assert self._exit_code(argv) == 1
+        assert not timeline.exists()
+        assert broken_name in (tmp_path / "test.log").read_text()
+
+    @pytest.mark.parametrize("quiet_flags", [(), ("--quiet", "-n")])
+    def test_all_events_summary_names_the_partly_read_input(self, tmp_path, capsys, quiet_flags):
+        timeline = tmp_path / "timeline.jsonl"
+        argv = self._argv(tmp_path, "--timeline", str(timeline), "--timeline-scope", "all",
+                          "--unified-db", *quiet_flags, files=2)
+        with (tmp_path / "events" / "events1.json").open("a") as handle:
+            handle.write("\n{invalid JSON\n")
+
+        with patch("sys.argv", argv):
+            zircolite_script.main()
+
+        summary = capsys.readouterr().out.split("Summary")[-1]
+        assert "2 source rows, 2 with direct matches" in summary
+        assert "2 direct matches, 0 correlation rows" in summary
+        assert "0 unlinked results, 0 unresolved evidence" in summary
+        assert "Timeline status" in summary
+        assert "partial" in summary.lower()
+        assert "events1.json" in summary
+        assert "events0.json" not in summary
+
+    def test_an_interruption_only_lists_sliced_inputs_without_complete_coverage(self):
+        records = [
+            {"sources": ["complete.evtx [1/2]"], "status": "complete",
+             "input_slice": {"source": "complete.evtx", "index": 0, "count": 2}},
+            {"sources": ["complete.evtx [2/2]"], "status": "complete",
+             "input_slice": {"source": "complete.evtx", "index": 1, "count": 2}},
+            {"sources": ["partial.evtx [1/2]"], "status": "complete",
+             "input_slice": {"source": "partial.evtx", "index": 0, "count": 2}},
+            {"sources": ["failed.evtx [1/2]"], "status": "failed",
+             "input_slice": {"source": "failed.evtx", "index": 0, "count": 2}},
+            {"sources": ["failed.evtx [2/2]"], "status": "complete",
+             "input_slice": {"source": "failed.evtx", "index": 1, "count": 2}},
+        ]
+        selected = [Path(name) for name in ["complete.evtx", "failed.evtx", "partial.evtx", "pending.evtx"]]
+
+        assert zircolite_script._timeline_incomplete_sources(records, selected, interrupted=True) == [
+            "failed.evtx", "partial.evtx", "pending.evtx",
+        ]
 
     @pytest.mark.parametrize("name", ["timeline.json", "timeline.txt"])
     def test_a_timeline_neither_csv_nor_jsonl_is_refused(self, tmp_path, name):
@@ -964,7 +1092,8 @@ class TestTimelineOptions:
 
         assert self._exit_code(argv) == 2
 
-    def test_an_interrupted_run_writes_the_rows_found(self, tmp_path):
+    @pytest.mark.parametrize("scope_flags", [(), ("--timeline-scope", "all")])
+    def test_an_interrupted_run_writes_the_rows_found(self, tmp_path, capsys, scope_flags):
         from zircolite.core import ZircoliteCore
         from zircolite.shutdown import request_shutdown, reset_shutdown_state
 
@@ -975,7 +1104,7 @@ class TestTimelineOptions:
             execute(self, *args, **kwargs)
             request_shutdown()
 
-        argv = self._argv(tmp_path, "--timeline", str(timeline), "--no-parallel", "--no-auto-mode", files=2)
+        argv = self._argv(tmp_path, "--timeline", str(timeline), *scope_flags, "--no-parallel", "--no-auto-mode", files=2)
         try:
             with patch.object(ZircoliteCore, "execute_ruleset", first_file_then_interrupt):
                 assert self._exit_code(argv) == 130
@@ -985,6 +1114,11 @@ class TestTimelineOptions:
         # One file was done when Ctrl+C came: its row is there, the other file's is not
         [row] = [json.loads(line) for line in timeline.read_text().splitlines()]
         assert row["Details"].startswith("CommandLine: whoami ")
+        if scope_flags:
+            summary = capsys.readouterr().out.split("Summary")[-1]
+            missed_index = 1 - int(row["Details"][-1])
+            assert "Partial (interrupted)" in summary
+            assert f"events{missed_index}.json" in summary
 
     def test_a_failed_part_fails_the_run(self, tmp_path):
         from zircolite.timeline import TimelinePart

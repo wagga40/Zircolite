@@ -18,7 +18,9 @@ import string
 import sys
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -87,6 +89,7 @@ from zircolite.assets import (
     shipped_copy_shadowed_by,
 )
 from zircolite.config import RULE_LEVELS
+from zircolite.config_loader import TIMELINE_SCOPES
 from zircolite.console import literal, send_console_to_stderr
 from zircolite.correlations import TIMESTAMP_FORMATS
 from zircolite.exports import ExportError, ExportSpool, write_spooled
@@ -126,6 +129,7 @@ from zircolite.timeline import (
     TimelineSpool,
     TimelineStats,
     TimezoneError,
+    all_scope_columns,
     build_timeline,
     load_presentation,
     resolve_timezone,
@@ -222,7 +226,9 @@ def parse_arguments() -> argparse.Namespace:
     output_formats_args.add_argument("-L", "--limit", "--limit-results", help=f"Discard rules matching more events than this (alerts, for a correlation rule), per input database: per file in per-file mode, across the whole corpus when the run uses one database (--unified-db, or auto mode choosing it) (default: {DEFAULTS['limit']}, i.e. no limit)", type=int, default=None)
 
     timeline_args = parser.add_argument_group('🕒 TIMELINE')
-    timeline_args.add_argument("--timeline", nargs="?", const=DEFAULT_TIMELINE, default=None, metavar="FILE", help=f"Write every detection as one row, in time order: CSV, JSONL for a .jsonl or .ndjson name, or JSONL on stdout for '-' (default name: {DEFAULT_TIMELINE})")
+    timeline_args.add_argument("--timeline", nargs="?", const=DEFAULT_TIMELINE, default=None, metavar="FILE", help=f"Write a chronological timeline: CSV, JSONL for a .jsonl or .ndjson name, or JSONL on stdout for '-' (default name: {DEFAULT_TIMELINE})")
+    timeline_args.add_argument("--timeline-scope", choices=TIMELINE_SCOPES, default=None,
+                               help=f"Timeline rows: detections, or all ingested records plus correlation alerts (default: {DEFAULTS['timeline_scope']})")
     timeline_args.add_argument("--timeline-profile", default=None, metavar="NAME", help=f"Timeline columns: minimal, standard, full, or a profile of --timeline-config (default: {DEFAULTS['timeline_profile']})")
     timeline_args.add_argument("--timeline-config", default=None, metavar="FILE", help=f"Timeline profiles, column fields and Details settings (default: {DEFAULTS['timeline_config']})")
     timeline_args.add_argument("--keep-duplicates", action="store_true", help="Keep the timeline rows that repeat a detection from another copy of the same log")
@@ -791,6 +797,7 @@ def _timeline_flags_given(args: argparse.Namespace) -> list[str]:
     are settings for the runs that write a timeline, not a request.
     """
     return [flag for flag, dest in (
+        ("--timeline-scope", "timeline_scope"),
         ("--timeline-profile", "timeline_profile"),
         ("--timeline-config", "timeline_config"),
         ("--keep-duplicates", "keep_duplicates"),
@@ -864,6 +871,9 @@ def _check_timeline_options(args: argparse.Namespace, flags_given: list[str],
 def _prepare_timeline(args: argparse.Namespace, rulesets: list[Any], presentation: Presentation,
                       columns: tuple[str, ...], logger: logging.Logger) -> TimelineSpool:
     """Open the spool beside the timeline, as the package does, so the parts share its disk."""
+    fmt = timeline_format(args.timeline) or "csv"
+    if args.timeline_scope == "all":
+        columns = all_scope_columns(columns, args.timeline_profile, fmt)
     if args.timeline == "-":
         target = Path(args.working_db_dir) if args.working_db_dir else None
     else:
@@ -878,7 +888,8 @@ def _prepare_timeline(args: argparse.Namespace, rulesets: list[Any], presentatio
         directory=str(directory),
         columns=columns,
         presentation=presentation,
-        fmt=timeline_format(args.timeline) or "csv",
+        fmt=fmt,
+        scope=args.timeline_scope,
         timezone=args.timezone,
         time_field=args.timefield or "",
         timestamp_format=getattr(args, "timestamp_format", None) or "iso",
@@ -938,6 +949,31 @@ def _write_timeline(ctx: ProcessingContext, args: argparse.Namespace) -> Timelin
     where = "stdout" if args.timeline == "-" else make_file_link(args.timeline)
     ctx.logger.info(f"[+] Timeline written to {where} ([magenta]{stats.rows:,}[/] rows)")
     return stats
+
+
+def _timeline_incomplete_sources(records: list[dict], selected: list[Path], interrupted: bool) -> list[str]:
+    """Collect incomplete inputs and any inputs left unprocessed when interrupted."""
+    recorded: set[str] = set()
+    incomplete: set[str] = set()
+    slice_indices: dict[str, set[int]] = {}
+    slice_counts: dict[str, int] = {}
+    for record in records:
+        sources = record["sources"]
+        unreadable = record.get("incomplete_sources") or sources
+        if input_slice := record.get("input_slice"):
+            source = input_slice["source"]
+            slice_indices.setdefault(source, set()).add(input_slice["index"])
+            slice_counts[source] = input_slice["count"]
+            sources = unreadable = [source]
+        recorded.update(sources)
+        if record["status"] in ("failed", "running", "interrupted"):
+            incomplete.update(sources)
+        elif record["status"] == "partial":
+            incomplete.update(unreadable)
+    if interrupted:
+        incomplete.update(str(path) for path in selected if str(path) not in recorded)
+        incomplete.update(source for source, indices in slice_indices.items() if len(indices) < slice_counts[source])
+    return sorted(incomplete)
 
 
 def handle_templating(
@@ -1003,6 +1039,8 @@ def print_stats(
     outfile: str | None = None,
     performance: dict | None = None,
     timeline: tuple[str, TimelineStats, bool] | None = None,
+    timeline_scope: str = "detections",
+    timeline_incomplete_sources: list[str] | None = None,
 ) -> None:
     """Print final execution statistics with a Rich summary dashboard.
 
@@ -1183,12 +1221,32 @@ def print_stats(
 
     if timeline is not None:
         destination, written, kept = timeline
-        notes = ["duplicates kept" if kept else f"{written.duplicates:,} duplicate(s) dropped"]
-        if written.unparsed:
-            notes.append(f"{written.unparsed:,} without a parseable time, listed last")
         where = "stdout" if destination == "-" else make_file_link(destination)
-        summary_table.add_row("\U0001f552 Timeline",
-                              f"[magenta]{written.rows:,}[/] rows \u2192 {where} [dim]({'; '.join(notes)})[/]")
+        if timeline_scope == "all":
+            summary_table.add_row("🕒 Timeline", f"[magenta]{written.rows:,}[/] rows → {where}")
+            summary_table.add_row("Timeline events",
+                                  f"{written.events:,} source rows, {written.matched_events:,} with direct matches")
+            summary_table.add_row("Timeline matches",
+                                  f"{written.direct_matches:,} direct matches, {written.correlations:,} correlation rows")
+            summary_table.add_row("Timeline links",
+                                  f"{written.unlinked:,} unlinked results, {written.unresolved:,} unresolved evidence references")
+            summary_table.add_row("Timeline times", f"{written.unparsed:,} without a parseable time, listed last")
+            if total_rules == 0:
+                summary_table.add_row("", "No rules were evaluated.")
+            if performance and performance["status"] in ("interrupted", "partial"):
+                reason = "interrupted" if performance["status"] == "interrupted" else "incomplete inputs or rule evaluation"
+                summary_table.add_row("Timeline status", f"[yellow]Partial ({reason})[/]")
+                sources = timeline_incomplete_sources or []
+                names = Counter(Path(source).name for source in sources)
+                for source in sources:
+                    name = Path(source).name
+                    summary_table.add_row("", make_file_link(source, name if names[name] == 1 else source))
+        else:
+            notes = ["duplicates kept" if kept else f"{written.duplicates:,} duplicate(s) dropped"]
+            if written.unparsed:
+                notes.append(f"{written.unparsed:,} without a parseable time, listed last")
+            summary_table.add_row("🕒 Timeline",
+                                  f"[magenta]{written.rows:,}[/] rows → {where} [dim]({'; '.join(notes)})[/]")
 
     # Section separator before summary
     print_section("Results")
@@ -1674,6 +1732,7 @@ def _main(memory_tracker, start_time) -> None:
 
     # --pipeline-list exits once the pipelines are listed, before any timeline exists.
     timeline_choice = None if args.pipeline_list else _check_timeline_options(args, timeline_flags, logger)
+    all_timeline = timeline_choice is not None and args.timeline_scope == "all"
 
     # Handle rulesets
     if args.ruleset:
@@ -1765,11 +1824,9 @@ def _main(memory_tracker, start_time) -> None:
     from zircolite import analysis_cache
     analysis_cache.enable()
     try:
-        if not is_quiet():
-            with console.status("[bold cyan]Loading and converting rulesets...", spinner="dots"):
-                rulesets_manager = RulesetHandler(ruleset_config, logger=logger, list_pipelines_only=args.pipeline_list)
-        else:
-            rulesets_manager = RulesetHandler(ruleset_config, logger=logger, list_pipelines_only=args.pipeline_list)
+        with console.status("[bold cyan]Loading and converting rulesets...", spinner="dots") if not is_quiet() else nullcontext():
+            rulesets_manager = RulesetHandler(ruleset_config, logger=logger, list_pipelines_only=args.pipeline_list,
+                                             allow_empty_selection=all_timeline)
     except UnknownPipelineError as e:
         print_error_panel(
             "Unknown Pipeline",
@@ -1789,7 +1846,7 @@ def _main(memory_tracker, start_time) -> None:
     # would otherwise write is indistinguishable from a clean run that found
     # nothing, so anything reading the exit code calls a failed run a success.
     selection_flags = rulesets_manager.selection.flags()
-    if not rulesets_manager.rulesets:
+    if not rulesets_manager.rulesets and not rulesets_manager.empty_selection_allowed:
         if rulesets_manager.loaded_rule_count and selection_flags:
             quit_on_error(
                 f"[red]    [-] No rules to execute: [cyan]{', '.join(selection_flags)}[/] "
@@ -2013,6 +2070,8 @@ def _main(memory_tracker, start_time) -> None:
     if args.package:
         # The filter drops events no rule can match; a package explores them all.
         logger.info("[+] Event filtering disabled: --package keeps every event")
+    elif all_timeline:
+        logger.info("[+] Event filtering disabled: --timeline-scope all keeps every ingested event")
     elif not getattr(args, 'no_event_filter', False):
         active_event_filter = rulesets_manager.event_filter
     else:
@@ -2154,9 +2213,11 @@ def _main(memory_tracker, start_time) -> None:
             logger,
         )
 
-    if is_shutdown_requested():
+    interrupted = is_shutdown_requested()
+    if interrupted:
         logger.info("[yellow][!] Shutdown complete.[/]")
-        sys.exit(130)
+        if not (all_timeline and timeline_stats is not None):
+            sys.exit(130)
 
     # Print final stats with summary dashboard (always shown, even in quiet mode)
     files_processed = len(log_list) if log_list else 1
@@ -2174,7 +2235,15 @@ def _main(memory_tracker, start_time) -> None:
         outfile=ctx.outfile if not ctx.no_output else None,
         performance=performance,
         timeline=(args.timeline, timeline_stats, args.keep_duplicates) if timeline_stats is not None else None,
+        timeline_scope=args.timeline_scope,
+        timeline_incomplete_sources=(
+            _timeline_incomplete_sources(ctx.performance_files, log_list or [], interrupted)
+            if all_timeline and timeline_stats is not None and status in ("partial", "interrupted") else None
+        ),
     )
+
+    if interrupted:
+        sys.exit(130)
 
     # A template that did not write is a failed run: whatever consumes that file
     # would otherwise read a stale one, or nothing, and call it success

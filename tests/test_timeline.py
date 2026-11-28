@@ -489,6 +489,16 @@ class TestSorting:
         assert not list(tmp_path.iterdir())
 
 
+    def test_intermediate_merge_failure_removes_all_of_its_runs(self, tmp_path):
+        runs = _SortedRuns(str(tmp_path), budget=1)
+        for n in range(5):
+            runs.add(f"{n}\n".encode())
+        Path(runs.paths[-1]).unlink()
+        with pytest.raises(FileNotFoundError):
+            list(merge_runs(runs.paths, str(tmp_path), fan_in=2))
+        assert not list(tmp_path.iterdir())
+
+
 class TestFiles:
     def test_progress_counts_the_lines_merged(self, tmp_path, monkeypatch):
         monkeypatch.setattr("zircolite.timeline.PROGRESS_LINES", 2)
@@ -548,6 +558,7 @@ class TestFiles:
 
         assert earlier.read_text() == "earlier\n"
         assert not list(tmp_path.glob(".timeline.jsonl.*"))
+        assert not list(Path(spool.directory).iterdir())
 
     def test_the_file_gets_the_usual_permissions(self, tmp_path):
         previous = os.umask(0o022)
@@ -595,3 +606,106 @@ class TestParts:
         part.discard()
 
         assert not list(Path(spool.directory).iterdir())
+
+
+HIGH_ANNOTATION = {"Level": "high", "RuleTitle": "=powershell", "RuleID": "r1",
+            "Tactics": ["execution"], "Techniques": ["T1059"]}
+INFO_ANNOTATION = {"Level": "informational", "RuleTitle": "Observed", "RuleID": None,
+            "Tactics": ["execution", "discovery"], "Techniques": []}
+
+
+class TestAllEvents:
+    def test_custom_time_and_fields_follow_sqlite_identifier_spelling(self, tmp_path):
+        columns = ["Timestamp", "%État%", "%état%"]
+        presentation = parse_presentation(presentation_with(profiles={"custom": columns}), "custom")
+        spool = make_spool(tmp_path, profile="custom", presentation=presentation, scope="all", fmt="jsonl")
+        spool.time_field = "état"
+        spool.columns = timeline.all_scope_columns(presentation.profiles["custom"], "custom", "jsonl")
+        line = timeline._Renderer(spool).all_event(
+            {"État": "running", "état": "2024-01-01T00:00:00Z"}, [], "/source", "ref", 1)
+        row = json.loads(line.split(b"\t", 2)[2])
+        assert row["Timestamp"] == "2024-01-01T00:00:00.000000+00:00"
+        assert row["État"] == "running" and row["état"] == "2024-01-01T00:00:00Z"
+
+    @pytest.mark.parametrize("fmt", ["csv", "jsonl"])
+    def test_each_occurrence_has_one_row_and_correlations_link_to_evidence(self, tmp_path, fmt):
+        spool = make_spool(tmp_path, "full", fmt=fmt, scope="all")
+        spool.columns = timeline.all_scope_columns(spool.columns, "full", fmt)
+        renderer = timeline._Renderer(spool)
+        logs = [
+            (event(1, EventID=4624, LogonType=10, TargetUserName="alice"), [], "/a/live", "ev1", 1),
+            (event(2), [HIGH_ANNOTATION, INFO_ANNOTATION], "/a/live", "ev2", 2),
+            (event(2), [], "/a/live-backup", "ev3", 2),
+            (event(4, Channel="Microsoft-Windows-PowerShell/Operational", EventID=4104,
+                   ScriptBlockText="Get-Service"), [INFO_ANNOTATION], "/a/live", "ev4", 4),
+            ({"SystemTime": "bad", "type": "EXECVE", "argc": 2}, [], "/linux", "ev5", 1),
+        ]
+        alert = {"occurrence_time": 1704067200.0, "event_count": 3, "group_keys": {"Computer": "host"},
+                 "window_start": 1704067140, "window_end": 1704067200}
+        runs = _SortedRuns(spool.directory, budget=1)
+        runs.add(renderer.all_alert(alert, HIGH_ANNOTATION, "/a/live", ["ev2", None, "ev1"], 1))
+        for args in reversed(logs):
+            runs.add(renderer.all_event(*args))
+        runs.flush()
+        part = timeline.TimelinePartRecord(runs.paths, rows=6, events=5, matched_events=2,
+                                           direct_matches=3, correlations=1, unresolved=1, unlinked=2)
+        destination = tmp_path / f"all.{fmt}"
+        stats = build_timeline(spool, [part], str(destination))
+        assert (stats.rows, stats.events, stats.matched_events, stats.direct_matches,
+                stats.correlations, stats.unlinked, stats.unresolved, stats.unparsed) == (6, 5, 2, 3, 1, 2, 1, 1)
+        rows = jsonl(destination) if fmt == "jsonl" else csv_rows(destination)
+        first, matched, info, copy, correlation, auditd = rows
+        assert [r["RowType"] for r in rows] == ["event"] * 4 + ["correlation", "event"]
+        assert [r["EventRef"] for r in rows if r["RowType"] == "event"] == ["ev1", "ev2", "ev4", "ev3", "ev5"]
+        assert [r["EventTitle"] for r in (first, matched, info, auditd)] == [
+            "Successful logon", "Process creation", "PowerShell script block", "Command execution"]
+        assert first["Details"] == "TargetUserName: alice ¦ LogonType: 10 (RemoteInteractive)"
+        assert auditd["Timestamp"] == "bad"
+        assert copy["SourceFile"] == "/a/live-backup"
+        assert info["Level"] == "informational"
+        assert matched["Level"] == "high"
+        assert correlation["Timestamp"] == first["Timestamp"]
+        assert correlation["WindowStart"] == "2023-12-31T23:59:00.000000+00:00"
+        assert correlation["WindowEnd"] == correlation["Timestamp"]
+        if fmt == "jsonl":
+            assert first["Level"] is None and first["Matches"] == [] and first["MatchCount"] == 0
+            assert matched["Matches"] == [HIGH_ANNOTATION, INFO_ANNOTATION]
+            assert matched["RuleID"] == ["r1", None] and matched["Tactics"] == ["execution", "discovery"]
+            assert matched["MatchCount"] == 2 and info["MatchCount"] == 1
+            assert matched["AllFields"]["OriginalLogfile"] == "a.evtx"
+            assert correlation["MatchCount"] is None and correlation["EventCount"] == 3
+            assert correlation["EvidenceRefs"] == ["ev2", None, "ev1"]
+            assert correlation["GroupKeys"] == {"Computer": "host"}
+        else:
+            assert first["Level"] == "-" and first["MatchCount"] == "0"
+            assert matched["RuleTitle"] == "'=powershell ¦ Observed" and matched["RuleID"] == "r1 ¦ -"
+            assert matched["Tactics"] == "execution ¦ discovery" and matched["MatchCount"] == "2"
+            assert info["RuleID"] == "-"
+            assert correlation["MatchCount"] == "-" and correlation["EventCount"] == "3"
+            assert correlation["EvidenceRefs"] == "ev2 ¦ - ¦ ev1"
+
+    def test_custom_profiles_keep_their_fields_and_gain_one_copy_of_required_columns(self, tmp_path):
+        doc = presentation_with(profiles={"old": ["Timestamp", "%msg%", "Details"],
+                                          "new": ["RowType", "MatchCount", "EventTitle", "Details"]})
+        presentation = parse_presentation(doc, "custom")
+        for profile in ("old", "new"):
+            spool = make_spool(tmp_path, profile, presentation, scope="all")
+            spool.columns = timeline.all_scope_columns(spool.columns, profile, "jsonl")
+            renderer = timeline._Renderer(spool)
+            for fields, title in [
+                ({"Provider_Name": "Acme", "Channel": "other", "EventID": 12}, "Acme 12"),
+                ({"Channel": "other", "EventID": 0}, "other 0"),
+                ({"type": "hostname"}, "hostname"),
+                ({}, "Event"),
+            ]:
+                line = renderer.all_event({**fields, "msg": "hello"}, [], "log", "ref", 1)
+                row = json.loads(line.split(b"\t", 2)[2])
+                assert (row["EventTitle"], row["MatchCount"], row["RowType"]) == (title, 0, "event")
+                if profile == "old":
+                    assert row["msg"] == "hello"
+            assert len(spool.headers) == len(set(spool.headers))
+
+    def test_layout_title_must_be_nonempty_text(self):
+        doc = presentation_with(details={"layouts": [{"when": {"type": "foo"}, "show": ["Foo"], "title": 2}]})
+        with pytest.raises(TimelineConfigError, match="title must be non-empty text"):
+            parse_presentation(doc, "custom")

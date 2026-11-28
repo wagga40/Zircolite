@@ -25,6 +25,10 @@ columns:
 #   ExtraFields  the event's other fields
 #   AllFields    every field of the event
 #   SourceFile   the log file the event came from
+# In all scope, each profile also includes RowType, EventTitle and MatchCount,
+# plus Matches for JSONL. Standard and full also include EventRef, EvidenceRefs,
+# EventCount, WindowStart, WindowEnd, GroupKeys and the recorded OriginalLogfile.
+# SourceFile then names the input location, including the path to a saved database.
 # %Field% adds any event field as a column of its own.
 profiles:
   minimal: [Timestamp, Computer, Channel, EventID, Level, RuleTitle, Details]
@@ -63,19 +67,19 @@ details:
   # fields all hold one of the values listed, compared as text and ignoring
   # case. Details lists its `show` fields the event has, in that order, and
   # ExtraFields the rest. An event no layout matches has every field in
-  # Details.
+  # Details. Optional title names the event in all scope.
   layouts:
     # Sysmon, on Windows and on Linux
-    - {when: {Channel: &sysmon [Microsoft-Windows-Sysmon/Operational, Linux-Sysmon/Operational], EventID: 1},
+    - {when: {Channel: &sysmon [Microsoft-Windows-Sysmon/Operational, Linux-Sysmon/Operational], EventID: 1}, title: Process creation,
        show: [CommandLine, Image, User, IntegrityLevel, ParentImage, ParentCommandLine, ProcessId,
               ParentProcessId, LogonId]}
-    - {when: {Channel: *sysmon, EventID: 2},
+    - {when: {Channel: *sysmon, EventID: 2}, title: File creation time changed,
        show: [TargetFilename, Image, CreationUtcTime, PreviousCreationUtcTime, User, ProcessId]}
-    - {when: {Channel: *sysmon, EventID: 3},
+    - {when: {Channel: *sysmon, EventID: 3}, title: Network connection,
        show: [Image, User, Protocol, Initiated, SourceIp, SourcePort, SourceHostname, DestinationIp,
               DestinationPort, DestinationHostname, ProcessId]}
     - {when: {Channel: *sysmon, EventID: 4}, show: [State, Version, SchemaVersion]}
-    - {when: {Channel: *sysmon, EventID: 5}, show: [Image, User, ProcessId]}
+    - {when: {Channel: *sysmon, EventID: 5}, title: Process termination, show: [Image, User, ProcessId]}
     - {when: {Channel: *sysmon, EventID: 6}, show: [ImageLoaded, Signed, Signature, SignatureStatus, Hashes]}
     - {when: {Channel: *sysmon, EventID: 7},
        show: [ImageLoaded, Image, OriginalFileName, Signed, Signature, SignatureStatus, User, ProcessId]}
@@ -85,17 +89,17 @@ details:
     - {when: {Channel: *sysmon, EventID: 9}, show: [Device, Image, User, ProcessId]}
     - {when: {Channel: *sysmon, EventID: 10},
        show: [SourceImage, TargetImage, GrantedAccess, SourceUser, TargetUser, SourceProcessId, TargetProcessId]}
-    - {when: {Channel: *sysmon, EventID: 11}, show: [TargetFilename, Image, User, ProcessId]}
+    - {when: {Channel: *sysmon, EventID: 11}, title: File creation, show: [TargetFilename, Image, User, ProcessId]}
     - {when: {Channel: *sysmon, EventID: [12, 13, 14]},
        show: [EventType, TargetObject, Details, NewName, Image, User, ProcessId]}
-    - {when: {Channel: *sysmon, EventID: 15}, show: [TargetFilename, Image, Hash, Contents, User, ProcessId]}
+    - {when: {Channel: *sysmon, EventID: 15}, title: File stream creation, show: [TargetFilename, Image, Hash, Contents, User, ProcessId]}
     - {when: {Channel: *sysmon, EventID: 16}, show: [Configuration, ConfigurationFileHash]}
     - {when: {Channel: *sysmon, EventID: [17, 18]}, show: [EventType, PipeName, Image, User, ProcessId]}
     - {when: {Channel: *sysmon, EventID: 19}, show: [Operation, User, EventNamespace, Name, Query]}
     - {when: {Channel: *sysmon, EventID: 20}, show: [Operation, User, Name, Type, Destination]}
     - {when: {Channel: *sysmon, EventID: 21}, show: [Operation, User, Consumer, Filter]}
-    - {when: {Channel: *sysmon, EventID: 22}, show: [QueryName, QueryResults, QueryStatus, Image, User, ProcessId]}
-    - {when: {Channel: *sysmon, EventID: [23, 26]},
+    - {when: {Channel: *sysmon, EventID: 22}, title: DNS query, show: [QueryName, QueryResults, QueryStatus, Image, User, ProcessId]}
+    - {when: {Channel: *sysmon, EventID: [23, 26]}, title: File deletion,
        show: [TargetFilename, Image, User, IsExecutable, Archived, Hashes, ProcessId]}
     - {when: {Channel: *sysmon, EventID: 24}, show: [Image, User, Session, ClientInfo, Archived, Hashes, ProcessId]}
     - {when: {Channel: *sysmon, EventID: 25}, show: [Type, Image, User, ProcessId]}
@@ -104,10 +108,10 @@ details:
 
     # Security
     - {when: {Channel: Security, EventID: 1102}, show: [SubjectUserName, SubjectDomainName, SubjectLogonId]}
-    - {when: {Channel: Security, EventID: 4624},
+    - {when: {Channel: Security, EventID: 4624}, title: Successful logon,
        show: [TargetUserName, TargetDomainName, LogonType, IpAddress, IpPort, WorkstationName,
               LogonProcessName, AuthenticationPackageName, ElevatedToken, ImpersonationLevel, TargetLogonId]}
-    - {when: {Channel: Security, EventID: 4625},
+    - {when: {Channel: Security, EventID: 4625}, title: Failed logon,
        show: [TargetUserName, TargetDomainName, LogonType, Status, SubStatus, IpAddress, IpPort,
               WorkstationName, LogonProcessName, AuthenticationPackageName]}
     - {when: {Channel: Security, EventID: 4634}, show: [TargetUserName, TargetDomainName, LogonType, TargetLogonId]}
@@ -116,10 +120,10 @@ details:
        show: [SubjectUserName, TargetUserName, TargetDomainName, TargetServerName, TargetInfo, ProcessName,
               IpAddress, IpPort]}
     - {when: {Channel: Security, EventID: 4672}, show: [SubjectUserName, SubjectDomainName, PrivilegeList, SubjectLogonId]}
-    - {when: {Channel: Security, EventID: 4688},
+    - {when: {Channel: Security, EventID: 4688}, title: Process creation,
        show: [CommandLine, NewProcessName, SubjectUserName, SubjectDomainName, TokenElevationType,
               MandatoryLabel, ParentProcessName, NewProcessId, ProcessId, SubjectLogonId]}
-    - {when: {Channel: Security, EventID: 4697},
+    - {when: {Channel: Security, EventID: 4697}, title: Service installation,
        show: [ServiceName, ServiceFileName, ServiceType, ServiceStartType, ServiceAccount, SubjectUserName]}
     - {when: {Channel: Security, EventID: [4698, 4699, 4700, 4701, 4702]},
        show: [TaskName, SubjectUserName, SubjectDomainName, TaskContent, TaskContentNew]}
@@ -160,12 +164,12 @@ details:
        show: [Application, Direction, SourceAddress, SourcePort, DestAddress, DestPort, Protocol, ProcessId]}
 
     # System
-    - {when: {Channel: System, EventID: 7045}, show: [ServiceName, ImagePath, ServiceType, StartType, AccountName]}
+    - {when: {Channel: System, EventID: 7045}, title: Service installation, show: [ServiceName, ImagePath, ServiceType, StartType, AccountName]}
     - {when: {Channel: System, EventID: [104, 6005, 6006]}, show: [SubjectUserName, SubjectDomainName, BackupPath]}
     - {when: {Channel: System, EventID: [7036, 7040]}, show: [param1, param2, param3, param4]}
 
     # PowerShell
-    - {when: {Channel: Microsoft-Windows-PowerShell/Operational, EventID: 4104},
+    - {when: {Channel: Microsoft-Windows-PowerShell/Operational, EventID: 4104}, title: PowerShell script block,
        show: [ScriptBlockText, Path, ScriptBlockId, MessageNumber, MessageTotal]}
     - {when: {Channel: Microsoft-Windows-PowerShell/Operational, EventID: 4103}, show: [Payload, ContextInfo]}
 
@@ -181,8 +185,8 @@ details:
        show: [User, Address, SessionID]}
 
     # auditd
-    - {when: {type: SYSCALL}, show: [syscall, success, exe, comm, key, auid, uid, euid, pid, ppid, tty]}
-    - {when: {type: EXECVE}, show: [argc, a0, a1, a2, a3, a4, a5, a6, a7]}
+    - {when: {type: SYSCALL}, title: System call, show: [syscall, success, exe, comm, key, auid, uid, euid, pid, ppid, tty]}
+    - {when: {type: EXECVE}, title: Command execution, show: [argc, a0, a1, a2, a3, a4, a5, a6, a7]}
     - {when: {type: [USER_LOGIN, USER_AUTH, USER_ACCT, USER_START, USER_END, CRED_ACQ, CRED_DISP]},
        show: [acct, res, exe, addr, hostname, terminal, auid, pid]}
     - {when: {type: [ADD_USER, DEL_USER, ADD_GROUP, DEL_GROUP]}, show: [acct, id, res, exe, auid]}

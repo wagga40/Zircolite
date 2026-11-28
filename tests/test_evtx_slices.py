@@ -25,10 +25,12 @@ from zircolite.evtx_slices import (
     plan_slices,
     slice_header,
 )
+from zircolite.package_spool import rule_index
 from zircolite.processing import ProcessingContext, process_parallel_streaming
 from zircolite.results import RowSpool, merge_result_spools, write_result_json
 from zircolite.sqlscan import is_per_row
 from zircolite.streaming import StreamingEventProcessor
+from zircolite.timeline import TimelineSpool, all_scope_columns, build_timeline, load_presentation
 from zircolite.utils import MemoryTracker
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sample_bitsadmin.evtx"
@@ -227,7 +229,7 @@ RULES = [
 ]
 
 
-def _run(tmp_path, field_mappings_file, test_logger, default_args_config, files, executor, name):
+def _run(tmp_path, field_mappings_file, test_logger, default_args_config, files, executor, name, *, all_events=False):
     outfile = tmp_path / f"{name}.json"
     ctx = ProcessingContext(
         config=field_mappings_file, logger=test_logger, no_output=False,
@@ -240,7 +242,17 @@ def _run(tmp_path, field_mappings_file, test_logger, default_args_config, files,
     )
     default_args_config.parallel_workers = 2
     default_args_config.executor = executor
+    if all_events:
+        presentation = load_presentation(Path(__file__).resolve().parents[1] / "config/timeline.yaml")
+        columns = all_scope_columns(presentation.profiles["standard"], "standard", "jsonl")
+        ctx.timeline_spool = TimelineSpool(str(tmp_path), columns, presentation, fmt="jsonl", scope="all",
+                                         rule_keys=rule_index(RULES))
     process_parallel_streaming(ctx, files, "evtx", None, default_args_config, recommended_workers=2)
+    if all_events:
+        assert not ctx.timeline_errors
+        stats = build_timeline(ctx.timeline_spool, ctx.timeline_parts, str(tmp_path / f"{name}.jsonl"))
+        assert stats.events == stats.matched_events == 8
+        assert stats.direct_matches == 16
     return json.loads(outfile.read_text())
 
 
@@ -256,9 +268,12 @@ def test_a_sliced_file_reports_as_one(tmp_path, monkeypatch, field_mappings_file
     files = [big, small]
 
     monkeypatch.setattr(processing, "plan_slices", lambda path: [])
-    whole = _run(tmp_path, field_mappings_file, test_logger, default_args_config, files, executor, "whole")
+    whole = _run(tmp_path, field_mappings_file, test_logger, default_args_config, files, executor, "whole", all_events=True)
     monkeypatch.setattr(processing, "plan_slices", partial(plan_slices, records=2))
-    sliced = _run(tmp_path, field_mappings_file, test_logger, default_args_config, files, executor, "sliced")
+    sliced = _run(tmp_path, field_mappings_file, test_logger, default_args_config, files, executor, "sliced", all_events=True)
+    assert (tmp_path / "sliced.jsonl").read_bytes() == (tmp_path / "whole.jsonl").read_bytes()
+    timeline = [json.loads(line) for line in (tmp_path / "sliced.jsonl").read_text().splitlines()]
+    assert len({row["EventRef"] for row in timeline}) == 8
 
     def entries(results):
         return Counter((r["title"], r["matches"][0]["OriginalLogfile"], r["count"]) for r in results)

@@ -34,6 +34,8 @@ DEFAULT_AFTER = "1970-01-01T00:00:00"
 DEFAULT_BEFORE = "9999-12-12T23:59:59"
 DEFAULT_MEMORY_LIMIT_PERCENT = 85.0
 DEFAULT_PACKAGE_DIR = ""
+TIMELINE_SCOPES = ("detections", "all")
+DEFAULT_TIMELINE_SCOPE = "detections"
 DEFAULT_TIMELINE_PROFILE = "standard"
 DEFAULT_TIMELINE_CONFIG = "config/timeline.yaml"
 DEFAULT_TIMEZONE = "UTC"
@@ -92,6 +94,7 @@ class OutputConfig:
     no_output: bool = False
     performance_json: str | None = None
     timeline: str | None = None
+    timeline_scope: str = DEFAULT_TIMELINE_SCOPE
     timeline_profile: str = DEFAULT_TIMELINE_PROFILE
     timeline_config: str = DEFAULT_TIMELINE_CONFIG
     keep_duplicates: bool = False
@@ -302,6 +305,7 @@ class ConfigLoader:
                 no_output=out.get('no_output', False),
                 performance_json=out.get('performance_json'),
                 timeline=out.get('timeline'),
+                timeline_scope=out.get('timeline_scope', DEFAULT_TIMELINE_SCOPE),
                 timeline_profile=out.get('timeline_profile', DEFAULT_TIMELINE_PROFILE),
                 timeline_config=out.get('timeline_config', DEFAULT_TIMELINE_CONFIG),
                 keep_duplicates=out.get('keep_duplicates', False),
@@ -406,6 +410,8 @@ class ConfigLoader:
 
         if config.output.format == 'csv' and len(config.rules.rulesets) > 1:
             issues.append("CSV output is not supported with multiple rulesets")
+        if config.output.timeline_scope not in (None, *TIMELINE_SCOPES):
+            issues.append(f"output.timeline_scope must be one of {', '.join(TIMELINE_SCOPES)}")
         for key in ("timeline", "timeline_profile", "timeline_config", "timezone"):
             value = getattr(config.output, key)
             if key == "timezone" and isinstance(value, int) and not isinstance(value, bool):
@@ -615,9 +621,10 @@ output:
   package_dir: ""  # Where to write it; empty means the working directory
   package_explore_index: false  # Build a package with a chronological Explore index
 
-  # Every detection as one row, in time order: a .csv, .jsonl or .ndjson
+  # A chronological .csv, .jsonl or .ndjson
   # file, or "-" for JSONL on stdout. Off when null.
   timeline: null  # Example: timeline.csv
+  timeline_scope: {DEFAULT_TIMELINE_SCOPE}  # detections, or all for every ingested record plus correlation alerts
   timeline_profile: {DEFAULT_TIMELINE_PROFILE}  # minimal, standard, full, or a profile of timeline_config
   timeline_config: {DEFAULT_TIMELINE_CONFIG}  # Profiles, column fields and Details settings
   # Keep the rows that repeat a detection from another copy of the same log

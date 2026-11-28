@@ -564,6 +564,7 @@ details:
   skip: [OriginalLogfile, Keywords, Opcode]          # never shown
   layouts:
     - when: {Channel: Security, EventID: [4624, 4625]}
+      title: Windows logon
       show: [TargetUserName, LogonType, IpAddress, WorkstationName]
 value_maps:
   LogonType:
@@ -577,7 +578,7 @@ value_maps:
   event no layout matches lists all its fields in `Details`. The shipped layouts cover Sysmon
   on Windows and Linux, the common Security, System and PowerShell events, Defender
   detections, BITS jobs, remote desktop sessions, and auditd's SYSCALL, EXECVE and account
-  records.
+  records. The optional `title` supplies `EventTitle` for an [all-events timeline](Usage.md#all-events-timeline).
 - **Skip list.** Fields that describe the log rather than the activity, shown in neither
   column. A field another column of the profile shows is left out too, and so is a field
   whose value is empty.

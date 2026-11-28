@@ -41,6 +41,7 @@ from .config_loader import (
     DEFAULT_TIME_FIELD,
     DEFAULT_TIMELINE_CONFIG,
     DEFAULT_TIMELINE_PROFILE,
+    DEFAULT_TIMELINE_SCOPE,
     DEFAULT_TIMEZONE,
 )
 from .formats import format_by_yaml, has_explicit_format
@@ -138,6 +139,7 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("logfile", "output", "log_file", DEFAULT_LOG_FILE),
     Setting("nolog", "output", "no_output", False, Merge.OR),
     Setting("timeline", "output", "timeline"),
+    Setting("timeline_scope", "output", "timeline_scope", DEFAULT_TIMELINE_SCOPE),
     Setting("timeline_profile", "output", "timeline_profile", DEFAULT_TIMELINE_PROFILE),
     Setting("timeline_config", "output", "timeline_config", DEFAULT_TIMELINE_CONFIG),
     Setting("keep_duplicates", "output", "keep_duplicates", False, Merge.OR),

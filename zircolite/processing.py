@@ -33,6 +33,7 @@ import sys
 import tempfile
 import threading
 import time
+from bisect import bisect_left
 from collections.abc import Callable, Collection
 from contextlib import closing, contextmanager, nullcontext, suppress
 from copy import deepcopy
@@ -83,6 +84,7 @@ from .utils import (
 
 if TYPE_CHECKING:
     from .event_filter import EventFilter
+    from .timeline_events import AllEventsPart
 
 
 # ============================================================================
@@ -365,11 +367,47 @@ def _package_spool_for(ctx: "ProcessingContext") -> PackageSpool | None:
     return None if ctx.package_errors else ctx.package_spool
 
 
-def _finish_timeline_part(part: TimelinePart | None, sources: list[str]) -> tuple[TimelinePartRecord | None, str | None]:
+class _SourceRanges:
+    """Map contiguous row IDs in a unified database back to each input file."""
+
+    def __init__(self) -> None:
+        self.ends: list[int] = []
+        self.paths: list[str] = []
+
+    def add(self, path: str, last: int) -> None:
+        if not self.ends or last > self.ends[-1]:
+            self.ends.append(last)
+            self.paths.append(path)
+
+    def locate(self, row_id: int) -> tuple[str, int]:
+        index = bisect_left(self.ends, row_id)
+        return self.paths[index], row_id - (self.ends[index - 1] if index else 0)
+
+
+def _start_timeline_part(spool: TimelineSpool | None, core: ZircoliteCore, sources: list[str],
+                         ranges: _SourceRanges | None = None) -> "tuple[TimelinePart | AllEventsPart | None, str | None]":
+    if spool is None:
+        return None, None
+    if spool.scope != "all":
+        return spool.open_part(), None
+    from .timeline_events import AllEventsPart
+
+    try:
+        if core.db_connection is None:
+            raise TimelineError("the working database is not open")
+        return AllEventsPart(spool, core.db_connection, sources, locate=ranges.locate if ranges else None,
+                             current_rule=lambda: core.rule_index), None
+    except (OSError, sqlite3.Error, TimelineError) as exc:
+        return None, f"{', '.join(sources)}: {exc}"
+
+
+def _finish_timeline_part(part: "TimelinePart | AllEventsPart | None", sources: list[str],
+                          metrics: FileMetrics) -> tuple[TimelinePartRecord | None, str | None]:
     if part is None:
         return None, None
     try:
-        return part.finish(), None
+        with metrics.stage("output"):
+            return part.finish(), None
     except TimelineError as exc:
         return None, f"{', '.join(sources)}: {exc}"
 
@@ -408,10 +446,12 @@ def _export_spool_for(ctx: "ProcessingContext") -> ExportSpool | None:
 
 
 def _execute_with_parts(ctx: "ProcessingContext", core: ZircoliteCore, sources: list[str],
-                        sinks: tuple[Callable[[dict[str, Any]], None] | None, ...], **options: Any) -> None:
+                        sinks: tuple[Callable[[dict[str, Any]], None] | None, ...],
+                        *, ranges: _SourceRanges | None = None, **options: Any) -> None:
     """``core.execute_ruleset`` with the run's timeline and row-export parts, if any, as more sinks."""
     timeline_spool = _timeline_spool_for(ctx)
-    timeline_part = timeline_spool.open_part() if timeline_spool is not None else None
+    timeline_part, error = _start_timeline_part(timeline_spool, core, sources, ranges)
+    _collect_timeline_part(ctx, None, error)
     export_spool = _export_spool_for(ctx)
     export_part = export_spool.open_part() if export_spool is not None else None
     try:
@@ -422,7 +462,7 @@ def _execute_with_parts(ctx: "ProcessingContext", core: ZircoliteCore, sources: 
             if part is not None:
                 part.discard()
         raise
-    _collect_timeline_part(ctx, *_finish_timeline_part(timeline_part, sources))
+    _collect_timeline_part(ctx, *_finish_timeline_part(timeline_part, sources, core.metrics))
     _collect_export_part(ctx, *_finish_export_part(export_part, sources))
 
 
@@ -543,6 +583,9 @@ def process_unified_streaming(
     zircolite_core = create_zircolite_core(ctx, disable_progress=disable_nested)
     ctx.performance_files.append(zircolite_core.metrics.data)
 
+    ranges = None
+    if len(file_list) > 1 and ctx.timeline_spool is not None and ctx.timeline_spool.scope == "all":
+        ranges = _SourceRanges()
     with Steps() as steps:
         zircolite_core.progress = steps
         with _keepflat_context(ctx) as kf:
@@ -555,6 +598,7 @@ def process_unified_streaming(
                 event_filter=ctx.event_filter,
                 return_filtered_count=True,
                 keepflat_file=kf,
+                source_end=ranges.add if ranges else None,
             )
         total_events, filtered_count, time_filtered_count = _unpack_streaming_result(result)
         ctx.total_filtered_events += filtered_count
@@ -589,6 +633,7 @@ def process_unified_streaming(
             ctx, zircolite_core, [str(f) for f in file_list],
             (_summary_sink(summaries) if not ctx.retain_results else None,
              package_part.sink if package_part else None),
+            ranges=ranges,
             out_file=ctx.outfile,
             write_mode="w",
             keep_results=ctx.retain_results,
@@ -1054,6 +1099,10 @@ def process_db_input(
 # PARALLEL PROCESSING – worker function (extracted from closure)
 # ============================================================================
 
+def _input_slice_metrics(source: EvtxSlice) -> dict[str, Any]:
+    return {"source": source.path, "index": source.index, "count": source.count}
+
+
 def process_single_file_worker(
     log_file: Path | EvtxSlice,
     ctx: ProcessingContext,
@@ -1083,8 +1132,10 @@ def process_single_file_worker(
     file_name = log_file.name if sliced else Path(log_file).name
     metrics = FileMetrics()
     metrics.data["sources"] = [str(log_file)]
+    if isinstance(log_file, EvtxSlice):
+        metrics.data["input_slice"] = _input_slice_metrics(log_file)
     package_part: PartWriter | None = None
-    timeline_part: TimelinePart | None = None
+    timeline_part: TimelinePart | AllEventsPart | None = None
     export_part: ExportPart | None = None
     slot: BoardSlot | None = None
     try:
@@ -1203,7 +1254,7 @@ def process_single_file_worker(
                 first = False
 
         timeline_spool = _timeline_spool_for(ctx)
-        timeline_part = timeline_spool.open_part() if timeline_spool is not None else None
+        timeline_part, timeline_error = _start_timeline_part(timeline_spool, core, [os.fspath(log_file)])
         export_spool = _export_spool_for(ctx)
         export_part = export_spool.open_part() if export_spool is not None else None
         try:
@@ -1227,7 +1278,7 @@ def process_single_file_worker(
             file_results = list(core.full_results)
         package_record, finish_error = _finish_package_part(package_part)
         # The timeline counts duplicates per source file, so a slice reports its file.
-        timeline_record, timeline_finish_error = _finish_timeline_part(timeline_part, [os.fspath(log_file)])
+        timeline_record, timeline_finish_error = _finish_timeline_part(timeline_part, [os.fspath(log_file)], metrics)
         timeline_part = None
         export_record, export_finish_error = _finish_export_part(export_part, [os.fspath(log_file)])
         export_part = None
@@ -1250,7 +1301,7 @@ def process_single_file_worker(
             "package_part": package_record,
             "package_error": package_error or finish_error,
             "timeline_part": timeline_record,
-            "timeline_error": timeline_finish_error,
+            "timeline_error": timeline_error or timeline_finish_error,
             "export_part": export_record,
             "export_error": export_finish_error,
         }
@@ -1817,12 +1868,15 @@ def process_parallel_streaming(
     ctx.parent_metrics.data["seconds"]["finalization"] += stats.shutdown_seconds
 
     # A worker that dies before returning its summary still gets a record.
+    slices_by_label = {str(item): item for item in slices} if stats.failed_files else {}
     for path, error in stats.failed_files:
         errors.append((Path(path).name, error))
         missing_metrics = FileMetrics().data
         missing_metrics.update(sources=[str(path)], status="failed", error=str(error),
                                flattening={"requested": ctx.flatten_backend, "selected": "unknown",
                                            "reason": "worker failed before returning metrics"})
+        if (input_slice := slices_by_label.get(path)) is not None:
+            missing_metrics["input_slice"] = _input_slice_metrics(input_slice)
         ctx.performance_files.append(missing_metrics)
 
     # Collect errors

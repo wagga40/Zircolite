@@ -1,0 +1,2 @@
+{"SystemTime":"2024-01-15T10:30:03.000111Z","Computer":"WS01","Channel":"Microsoft-Windows-PowerShell/Operational","EventID":4104,"EventRecordID":14,"ScriptBlockText":"Get-Service"}
+{"SystemTime":"timestamp unavailable","Computer":"WS01","Channel":"Example-Application","EventID":21,"EventRecordID":15,"Message":"Background check"}

@@ -348,6 +348,14 @@ class TestConfigLoaderValidate:
 
         assert 'output.timezone reads as the number 600: quote the offset, as in "+10:00"' in issues
 
+    @pytest.mark.parametrize("value", ["events", True, ["all"], ""])
+    def test_validate_timeline_scope(self, test_logger, value):
+        loader = ConfigLoader(logger=test_logger)
+        config = loader.parse_config({"output": {"timeline_scope": value}})
+
+        assert any("output.timeline_scope" in issue and "detections" in issue and "all" in issue
+                   for issue in loader.validate_config(config))
+
     def test_validate_missing_ruleset(self, test_logger):
         """Test validation with missing ruleset file."""
         config = ZircoliteConfig()
