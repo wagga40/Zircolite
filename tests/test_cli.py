@@ -4619,7 +4619,21 @@ class TestSummaryCountsDistinctRules:
         assert len(collapsed) == 1
         assert collapsed[0]["count"] == 3
 
-    def test_summary_leads_with_findings_and_preserves_match_units(self, capsys):
+    def test_default_scan_renders_setup_without_legacy_prefixes(self, tmp_path):
+        fixture = WORKSPACE_ROOT / "tests/external/scenarios/csv_output/input"
+        result = subprocess.run(
+            [sys.executable, str(WORKSPACE_ROOT / "zircolite.py"), "-e", str(fixture / "events.jsonl"),
+             "-r", str(fixture / "ruleset.json"), "--nolog"],
+            cwd=tmp_path, capture_output=True, text=True, check=True,
+        )
+        setup, summary = result.stdout.split("Summary", 1)
+        assert "Setup" in setup and "Workload" in setup
+        assert "[+]" not in setup and "[>]" not in setup
+        assert "Stage times" in summary and "Sampled peak RSS" in summary
+        assert "2 HIGH" in summary and "PowerShell or Whoami" not in summary
+        assert "ATT&CK Coverage" in summary and "🗺" not in summary
+
+    def test_full_summary_counts_matches_without_repeating_rule_titles(self, capsys):
         from zircolite.utils import MemoryTracker
 
         zircolite_script.print_stats(
@@ -4630,9 +4644,11 @@ class TestSummaryCountsDistinctRules:
             ], files_processed=1, total_events=15, total_rules=3, outfile="report.json",
         )
         out = capsys.readouterr().out
-        assert out.index("Scan complete") < out.index("Rare") < out.index("Common") < out.index("report.json")
+        assert "Scan complete" in out and "report.json" in out
+        assert "Rare" not in out and "Common" not in out and "Top Hits" not in out
+        assert "1 CRIT" in out and "12 MED" in out
         assert "1 correlation alert" in out and "12 event matches" in out
-        assert "Throughput" not in out and "Peak Memory" not in out
+        assert "Throughput" in out and "Duration" in out and "Coverage" in out
 
     def test_coverage_cannot_exceed_one_hundred_percent(self, capsys):
         from zircolite.utils import MemoryTracker
@@ -4648,8 +4664,8 @@ class TestSummaryCountsDistinctRules:
         out = capsys.readouterr().out
         assert "2/2 rules matched (100.0%)" in out, out
         assert "300.0%" not in out
-        # Top Hits lists each rule once
-        assert out.count("Noisy rule") == 1, out
+        assert "6 HIGH" in out and "4 LOW" in out
+        assert "Noisy rule" not in out
 
 
 class TestPerFileDbfilePreflight:

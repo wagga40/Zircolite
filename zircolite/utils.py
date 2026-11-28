@@ -1177,65 +1177,33 @@ def _print_mode_recommendation_rich(
     show_parallel: bool = True,
     forced_workers: int | None = None,
 ) -> None:
-    """Print mode recommendation using Rich console."""
+    """Print the workload and selected processing mode."""
+    from rich.panel import Panel
     from rich.table import Table
 
     from .console import is_quiet
 
-    if is_quiet():
-        return
-    if console is None:
+    if is_quiet() or console is None:
         return
 
-    console.print("[bold white]\\[+][/] Analyzing workload...")
-
-    # Create a nice table for workload info
-    table = Table(show_header=False, box=None, padding=(0, 4))
-    table.add_column("Label", style="dim")
-    table.add_column("Value")
-
-    # File stats
-    file_count = stats["file_count"]
-    total_size = stats["total_size_fmt"]
-    avg_size = stats["avg_size_fmt"]
-    table.add_row(
-        "[>] Files",
-        f"[yellow]{file_count}[/] ([cyan]{total_size}[/] total, avg [cyan]{avg_size}[/])",
-    )
-
+    table = Table.grid(padding=(0, 2), expand=True)
+    table.add_column(style="dim", no_wrap=True)
+    table.add_column(ratio=1)
+    table.add_row("Files", f"{stats['file_count']:,} ({stats['total_size_fmt']} total, avg {stats['avg_size_fmt']})")
     if stats["has_psutil"]:
-        table.add_row(
-            "[>] System",
-            f"[green]{stats['available_ram_fmt']}[/] RAM available, [yellow]{stats['cpu_count']}[/] CPUs",
-        )
+        table.add_row("System", f"{stats['available_ram_fmt']} RAM available, {stats['cpu_count']} CPUs")
 
-    # Database mode
-    mode_style = "green" if recommended_mode == "unified" else "cyan"
-    mode_label = "UNIFIED" if recommended_mode == "unified" else "PER-FILE"
-    table.add_row("[>] DB Mode", f"[{mode_style}]{mode_label}[/]")
+    table.add_row("Database", f"[cyan]{recommended_mode}[/]")
     table.add_row("", f"[dim]{reason}[/]")
 
-    # Parallel processing (only for per-file mode)
     if show_parallel and recommended_mode != "unified":
-        is_forced = forced_workers is not None and forced_workers > 0
-        parallel_will_run = stats.get("parallel_recommended", False) or is_forced
-
-        if is_forced and parallel_will_run:
+        if forced_workers is not None and forced_workers > 0:
             auto_workers = stats.get("parallel_workers", "?")
-            table.add_row(
-                "[>] Parallel",
-                f"[green]ENABLED[/] ([yellow]{forced_workers}[/] workers) "
-                f"[magenta]forced via --parallel-workers[/] "
-                f"[dim](auto-detected: {auto_workers})[/]",
-            )
+            table.add_row("Parallel", f"{forced_workers} workers (set by --parallel-workers, auto-detected {auto_workers})")
         elif stats.get("parallel_recommended", False):
-            workers = stats.get("parallel_workers", "?")
-            table.add_row(
-                "[>] Parallel", f"[green]ENABLED[/] ([yellow]{workers}[/] workers)"
-            )
+            table.add_row("Parallel", f"{stats.get('parallel_workers', '?')} workers")
         else:
-            p_reason = stats.get("parallel_reason", "Not recommended")
-            table.add_row("[>] Parallel", f"[dim]disabled - {p_reason}[/]")
+            table.add_row("Parallel", f"[dim]Disabled · {stats.get('parallel_reason', 'Not recommended')}[/]")
 
-    console.print(table)
+    console.print(Panel(table, title="[bold cyan]Workload[/]", border_style="dim cyan", padding=(0, 1)))
     console.print()

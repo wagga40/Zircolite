@@ -302,6 +302,25 @@ class TestSeverityFormatters:
             badge = make_severity_badge(level)
             assert badge.plain.strip()  # Not empty
 
+    def test_severity_palette_pairs_distinct_backgrounds_with_readable_text(self):
+        from rich.color import ColorSystem
+        from rich.style import Style
+
+        def luminance(color):
+            channels = [channel / 255 for channel in color.get_truecolor()]
+            linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+            return sum(value * weight for value, weight in zip(linear, (0.2126, 0.7152, 0.0722), strict=True))
+
+        backgrounds = set()
+        for level in ("critical", "high", "medium", "low", "informational", "unknown"):
+            badge = make_severity_badge(level)
+            style = Style.parse(badge.style)
+            assert style.color and style.bgcolor
+            dark, light = sorted((luminance(style.color), luminance(style.bgcolor)))
+            assert (light + 0.05) / (dark + 0.05) >= 4.5
+            backgrounds.add(style.bgcolor.downgrade(ColorSystem.STANDARD))
+        assert len(backgrounds) == 6
+
     def test_make_severity_badge_unknown(self):
         badge = make_severity_badge("custom")
         assert "CUSTOM" in badge.plain
@@ -614,6 +633,29 @@ class TestConsoleLoggerHandling:
         for h in logger.handlers:
             h.close()
         logger.handlers.clear()
+
+    def test_console_formats_status_and_preserves_literal_prefixes_in_details(self, tmp_path):
+        from zircolite.console import get_rich_logger
+
+        logfile = tmp_path / "scan.log"
+        logger = get_rich_logger(name="test_console_hierarchy", log_file=str(logfile))
+        try:
+            with console.capture() as output:
+                logger.info("[+] Loading rulesets")
+                logger.info("    [>] [cyan]events[+].json[/]")
+                logger.info("[cyan][+]evidence.json[/]")
+                logger.warning("[yellow]    [!] Skipped file[/]")
+                logger.error("[red]    [-] Cannot open file[/]")
+            transcript = output.get()
+            assert "[>] " not in transcript and "[+] Loading" not in transcript
+            assert "│ events[+].json" in transcript
+            assert "[+]evidence.json" in transcript
+            assert "Warning" in transcript and "Error" in transcript
+            assert "[+] Loading" in logfile.read_text()
+        finally:
+            for handler in logger.handlers:
+                handler.close()
+            logger.handlers.clear()
 
     def test_unbalanced_markup_does_not_escape_a_log_call(self, tmp_path):
         """A sink that misses literal() must not end the run with MarkupError."""

@@ -698,7 +698,7 @@ def process_perfile_streaming(
     """Process each file separately using streaming mode."""
     _validate_output_path(ctx, file_list)
     ctx.logger.info(
-        f"[+] Processing [yellow]{len(file_list)}[/] file(s) separately in streaming mode"
+        f"[+] Streaming [cyan]{len(file_list):,}[/] input {'file' if len(file_list) == 1 else 'files'}"
     )
 
     disable_nested = len(file_list) > 1 or is_quiet()
@@ -810,9 +810,9 @@ def process_perfile_streaming(
 
                 write_mode = "w" if first_file else "a"
 
+                rule_count = len(zircolite_core.ruleset)
                 ctx.logger.info(
-                    f"[+] Executing ruleset for {file_link} - "
-                    f"[yellow]{len(zircolite_core.ruleset)}[/] rules"
+                    f"[+] Running [cyan]{rule_count:,}[/] {'rule' if rule_count == 1 else 'rules'} on {file_link}"
                 )
                 file_results: list[dict[str, Any]] = []
                 _execute_with_parts(

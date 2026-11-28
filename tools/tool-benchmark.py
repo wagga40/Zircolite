@@ -31,7 +31,7 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # What each tool prints about the rules it loaded, read from its console
 # output (and Zircolite's log file). Counts may carry thousands separators.
 RULE_COUNT_PATTERNS = {
-    "zircolite": {"loaded": r"\[\+\] ([\d,]+) rules loaded"},
+    "zircolite": {"loaded": r"\b(\d[\d,]*) rules? loaded\b"},
     "hayabusa": {"loaded": r"Total detection rules: ([\d,]+)",
                  "after channel filter": r"Detection rules enabled after channel filter: ([\d,]+)"},
     "chainsaw": {"loaded": r"Loaded ([\d,]+) detection rules"},

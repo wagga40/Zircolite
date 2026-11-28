@@ -25,12 +25,10 @@ from pathlib import Path
 from typing import Any
 
 # External libs - Rich for styled terminal output
-from rich.console import Group
 from rich.logging import RichHandler
 from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
-from rich.text import Text
 
 # Rich argparse for colored --help output
 try:
@@ -92,9 +90,8 @@ from zircolite.config import RULE_LEVELS
 from zircolite.config_loader import TIMELINE_SCOPES
 from zircolite.console import (
     literal,
-    make_severity_badge,
+    make_detection_counter,
     send_console_to_stderr,
-    sort_key_severity,
 )
 from zircolite.correlations import TIMESTAMP_FORMATS
 from zircolite.exports import ExportError, ExportSpool, write_spooled
@@ -172,7 +169,7 @@ def parse_arguments() -> argparse.Namespace:
     )
 
     # Input files and filtering/selection options
-    logs_input_args = parser.add_argument_group('📁 INPUT FILES AND FILTERING')
+    logs_input_args = parser.add_argument_group('INPUT FILES AND FILTERING')
     logs_input_args.add_argument("-e", "--evtx", "--events", help="Path to log file or directory containing log files in supported format", type=str)
     logs_input_args.add_argument("-s", "--select", help="Process only files with filenames containing the specified string (applied before exclusions)", action='append', nargs='+')
     logs_input_args.add_argument("-a", "--avoid", help="Skip files with filenames containing the specified string", action='append', nargs='+')
@@ -184,7 +181,7 @@ def parse_arguments() -> argparse.Namespace:
     archive_password_args.add_argument("--ask-archive-password", help="Prompt for the password of encrypted ZIP or 7-Zip archives without echoing it", action="store_true")
 
     # Events filtering options
-    event_args = parser.add_argument_group('🔍 EVENTS FILTERING')
+    event_args = parser.add_argument_group('EVENTS FILTERING')
     event_args.add_argument("-A", "--after", help=f"Process only events at or after this timestamp, inclusive (UTC format: 1970-01-01T00:00:00, default: {DEFAULTS['after']})", type=str, default=None)
     event_args.add_argument("-B", "--before", help=f"Process only events at or before this timestamp, inclusive (UTC format: 1970-01-01T00:00:00, default: {DEFAULTS['before']})", type=str, default=None)
     event_args.add_argument("--no-event-filter", help="Disable early event filtering based on channel/eventID (process all events)", action='store_true')
@@ -193,7 +190,7 @@ def parse_arguments() -> argparse.Namespace:
     # flags appear under their own heading in --help alongside every other
     # group instead of above them under a bare "Options:".
     event_formats_args = parser.add_argument_group(
-        '📥 INPUT FORMATS'
+        'INPUT FORMATS'
     ).add_mutually_exclusive_group()
     event_formats_args.add_argument("-j", "--json-input", "--jsononly", "--jsonline", "--jsonl", help="Input logs are in JSON lines format", action='store_true')
     event_formats_args.add_argument("--json-array-input", "--jsonarray", "--json-array", help="Input logs are in JSON array format", action='store_true')
@@ -205,7 +202,7 @@ def parse_arguments() -> argparse.Namespace:
     event_formats_args.add_argument("--csv-input", "--csvonly", help="Process log files in CSV format (extension: '.csv')", action='store_true')
 
     # Ruleset options
-    rulesets_formats_args = parser.add_argument_group('📋 RULES AND RULESETS')
+    rulesets_formats_args = parser.add_argument_group('RULES AND RULESETS')
     rulesets_formats_args.add_argument("-r", "--ruleset", help="Sigma ruleset in JSON (Zircolite format) or YAML/directory of YAML files (Native Sigma format)", action='append', nargs='+')
     rulesets_formats_args.add_argument("-sr", "--save-ruleset", help="Save converted ruleset (from Sigma to Zircolite format) to disk", action='store_true')
     rulesets_formats_args.add_argument("-p", "--pipeline", help="Use specified pipeline for native Sigma rulesets (YAML). Examples: 'sysmon', 'windows-logsources', 'windows-audit'. Use '--pipeline-list' to see available pipelines.", action='append', nargs='+')
@@ -219,7 +216,7 @@ def parse_arguments() -> argparse.Namespace:
     rulesets_formats_args.add_argument("--test-rules", help="JSON file with rule test cases (true-positive / true-negative events per rule)", type=str, metavar="TEST_FILE")
 
     # Output formats and output files options
-    output_formats_args = parser.add_argument_group('💾 OUTPUT FORMATS AND FILES')
+    output_formats_args = parser.add_argument_group('OUTPUT FORMATS AND FILES')
     output_formats_args.add_argument("-o", "--outfile", help="Output file for detected events (default: detected_events.json, or detected_events.csv with --csv)", type=str, default=None)
     output_formats_args.add_argument(
         "--csv",
@@ -237,7 +234,7 @@ def parse_arguments() -> argparse.Namespace:
     output_formats_args.add_argument("-l", "--logfile", "--log-file", help=f"Log file name (default: {DEFAULTS['logfile']})", default=None, type=str)
     output_formats_args.add_argument("-L", "--limit", "--limit-results", help=f"Discard rules matching more events than this (alerts, for a correlation rule), per input database: per file in per-file mode, across the whole corpus when the run uses one database (--unified-db, or auto mode choosing it) (default: {DEFAULTS['limit']}, i.e. no limit)", type=int, default=None)
 
-    timeline_args = parser.add_argument_group('🕒 TIMELINE')
+    timeline_args = parser.add_argument_group('TIMELINE')
     timeline_args.add_argument("--timeline", nargs="?", const=DEFAULT_TIMELINE, default=None, metavar="FILE", help=f"Write every ingested event and correlation alert in time order by default: CSV, JSONL for a .jsonl or .ndjson name, or JSONL on stdout for '-' (default name: {DEFAULT_TIMELINE})")
     timeline_args.add_argument("--timeline-scope", choices=TIMELINE_SCOPES, default=None,
                                help=f"Timeline rows: detections, or all ingested records plus correlation alerts (default: {DEFAULTS['timeline_scope']})")
@@ -247,11 +244,11 @@ def parse_arguments() -> argparse.Namespace:
     timeline_args.add_argument("--timezone", default=None, metavar="TZ", help=f"Time zone of the timeline's timestamps: UTC, local, an offset such as +02:00, or a name such as Europe/Paris (default: {DEFAULTS['timezone']})")
 
     # Advanced configuration options
-    config_formats_args = parser.add_argument_group('⚙️  ADVANCED CONFIGURATION')
+    config_formats_args = parser.add_argument_group('ADVANCED CONFIGURATION')
     config_formats_args.add_argument("-c", "--config", help="JSON or YAML file containing field mappings and exclusions", type=str, default="config/config.yaml", action=_StoreGiven)
     config_formats_args.add_argument("-LE", "--logs-encoding", help="Encoding of the source files, for the formats read as text: Sysmon for Linux, Auditd, EVTXtract and CSV (XML uses the encoding declared in the document, JSON is read as UTF-8)", type=str)
     config_formats_args.add_argument("-q", "--quiet", help="Show the final results, warnings and errors. Suppress the banner and progress.", action='store_true')
-    config_formats_args.add_argument("--debug", help="Enable debug logging and show detailed scan metrics", action='store_true')
+    config_formats_args.add_argument("--debug", help="Enable debug logging", action='store_true')
     config_formats_args.add_argument("-n", "--nolog", "--no-log", help="Don't create the log file or the detections output file (files requested explicitly with --template, --dbfile, --keepflat, --package or --timeline are still written)", action='store_true')
     config_formats_args.add_argument("-U", "--update-rules", help="Update rulesets in the 'rules' directory", action='store_true')
     config_formats_args.add_argument("-v", "--version", help="Display Zircolite version", action='store_true')
@@ -263,7 +260,7 @@ def parse_arguments() -> argparse.Namespace:
     config_formats_args.add_argument("--remove-index", help="Drop the given index name(s) after creation. Can be repeated or list multiple (e.g. --remove-index idx_channel idx_eventid).", action='append', nargs='+', metavar="IDX", default=None)
     config_formats_args.add_argument("--auto-index", help="Inspect the loaded ruleset and auto-create indices on the top-N columns that the most rules filter on (default N=5 when used without an explicit number). Combine with --add-index for additional manually chosen columns.", type=int, nargs='?', const=5, default=None, metavar="N")
 
-    performance_args = parser.add_argument_group('🚀 PERFORMANCE')
+    performance_args = parser.add_argument_group('PERFORMANCE')
     performance_args.add_argument("--performance-json", default=None, metavar="PATH", help="Write timings, accelerator status and sampled memory to a JSON report")
     performance_args.add_argument("--working-db", choices=("memory", "disk"), default=None, help="Working database storage (default: memory); independent of --dbfile export")
     performance_args.add_argument("--working-db-dir", default=None, metavar="DIR", help="Existing directory for temporary working databases (default: system temporary directory)")
@@ -272,25 +269,25 @@ def parse_arguments() -> argparse.Namespace:
     performance_args.add_argument("--rule-prefilter", choices=("auto", "off", "literal"), default=None, help="Literal candidate filtering verified by SQLite (default: auto for sufficiently large databases and rulesets)")
 
     # Transform options
-    transform_args = parser.add_argument_group('🔄 TRANSFORMS')
+    transform_args = parser.add_argument_group('TRANSFORMS')
     transform_args.add_argument("--all-transforms", help="Enable all defined transforms (overrides enabled_transforms list)", action='store_true')
     transform_args.add_argument("--transform-category", help="Enable transforms by category name (can be repeated). Use '--transform-list' to see available categories.", action='append', dest='transform_categories')
     transform_args.add_argument("--transform-list", help="List available transform categories and their transforms, then exit", action='store_true')
 
     # YAML configuration file options
-    yaml_config_args = parser.add_argument_group('📄 YAML CONFIGURATION FILE')
+    yaml_config_args = parser.add_argument_group('YAML CONFIGURATION FILE')
     yaml_config_args.add_argument("--yaml-config", "-Y", help="YAML configuration file (CLI arguments override file settings)", type=str)
     yaml_config_args.add_argument("--generate-config", help="Generate a default YAML configuration file and exit", type=str, metavar="OUTPUT_FILE")
 
     # Parallel processing options
-    parallel_args = parser.add_argument_group('⚡ PARALLEL PROCESSING')
+    parallel_args = parser.add_argument_group('PARALLEL PROCESSING')
     parallel_args.add_argument("-P", "--no-parallel", help="Disable automatic parallel processing (parallel is enabled by default when beneficial)", action='store_true')
     parallel_args.add_argument("-w", "--parallel-workers", help="Maximum number of parallel workers (default: auto-detect based on CPU/memory)", type=int)
     parallel_args.add_argument("--executor", choices=("auto", "thread", "process"), default=None, help="File worker executor (default: auto selects processes for 32 MiB or more of input when CPU and memory allow two workers)")
     parallel_args.add_argument("--parallel-memory-limit", help=f"Memory usage threshold percentage before throttling (default: {DEFAULTS['parallel_memory_limit']:g})", type=float, default=None)
 
     # Templating and package options
-    templating_formats_args = parser.add_argument_group('🎨 TEMPLATING AND PACKAGE')
+    templating_formats_args = parser.add_argument_group('TEMPLATING AND PACKAGE')
     templating_formats_args.add_argument("-t", "--template", help="Jinja2 template to use for output generation", type=str, action='append', nargs='+')
     templating_formats_args.add_argument("-T", "--templateOutput", "--template-output", help="Output file for Jinja2 template results", type=str, action='append', nargs='+')
     templating_formats_args.add_argument("--template-append", help="Append to template output files instead of overwriting them. Useful for accumulating results across multiple runs (e.g. cumulative NDJSON exports). Note: not all templates produce append-safe output (single-document JSON layers will become invalid).", action='store_true', dest='template_append')
@@ -1018,10 +1015,9 @@ def handle_templating(
 def collapse_results_by_rule(all_results: list[Any]) -> list[dict[str, Any]]:
     """One entry per rule, with its per-file counts summed.
 
-    Per-file, parallel and multi---dbfile input each append a result entry per
+    Per-file, parallel and multi-database runs each append a result entry per
     file, so a rule matching in three files arrived three times. Counting those
-    entries reported `3/1 rules matched (300.0%)` and listed the same rule three
-    times under Top Hits. Only --unified-db was ever free of it.
+    entries reported `3/1 rules matched (300.0%)`. Only --unified-db was ever free of it.
     """
     collapsed: dict[Any, dict[str, Any]] = {}
     for result in all_results or []:
@@ -1038,18 +1034,17 @@ def collapse_results_by_rule(all_results: list[Any]) -> list[dict[str, Any]]:
     return list(collapsed.values())
 
 
-def _performance_table(memory_tracker: MemoryTracker, processing_time: float, total_events: int,
-                       workers_used: int, performance: dict | None, filtered_events: int,
-                       time_filtered_events: int, event_filter_active: bool) -> Table:
-    summary_table = Table.grid(padding=(0, 1))
-    summary_table.add_column(style="dim")
-    summary_table.add_column()
+def _add_run_metrics(summary_table: Table, memory_tracker: MemoryTracker, processing_time: float,
+                     total_events: int, workers_used: int, performance: dict | None, filtered_events: int,
+                     time_filtered_events: int, event_filter_active: bool) -> None:
     memory_tracker.sample()
     peak_memory, _ = memory_tracker.get_stats()
     if performance:
-        summary_table.add_row("", "[dim]Stage times (summed across workers; stages can overlap):[/]" if workers_used > 1 else "[dim]Stage times:[/]")
-        for name, seconds in performance["stage_seconds"].items():
-            summary_table.add_row("", f"    [dim]{STAGE_LABELS[name]}: {seconds:.3f}s[/]")
+        stage_lines = [f"{STAGE_LABELS[name]}  {seconds:.3f}s"
+                       for name, seconds in performance["stage_seconds"].items()]
+        if workers_used > 1:
+            stage_lines.insert(0, "Summed across workers (stages can overlap)")
+        summary_table.add_row("  Stage times", "\n".join(stage_lines))
         backends: dict[str, int] = {}
         filters = []
         for record in performance["files"]:
@@ -1059,39 +1054,38 @@ def _performance_table(memory_tracker: MemoryTracker, processing_time: float, to
                 label += f" ({info['reason']})"
             backends[label] = backends.get(label, 0) + 1
             filters.extend(record["prefilter"])
-        summary_table.add_row("Flattening", "; ".join(backends) or "unused")
+        summary_table.add_row("  Flattening", ", ".join(backends) or "unused")
         applied = sum(item.get("applied_queries", 0) for item in filters)
         eligible = sum(item.get("eligible_queries", 0) for item in filters)
         broad = sum(item.get("broad_bypasses", 0) for item in filters)
         reasons = sorted({item["reason"] for item in filters if item.get("reason")}
                          | {reason for item in filters for reason in item.get("skipped_columns", {}).values()})
-        summary_table.add_row("Literal filter", f"{applied:,} queries filtered / {eligible:,} eligible; {broad:,} broad bypasses")
+        summary_table.add_row("  Literal filter", f"{applied:,} queries filtered / {eligible:,} eligible, {broad:,} broad bypasses")
         if reasons:
             summary_table.add_row("", "[dim]" + "; ".join(reasons) + "[/]")
-        summary_table.add_row("Executor", performance["settings"]["executor_selected"])
+        summary_table.add_row("  Executor", performance["settings"]["executor_selected"])
 
     if processing_time > 0 and total_events > 0:
         throughput = total_events / processing_time
-        summary_table.add_row("⚡ Throughput", f"[green]{throughput:,.0f}[/] events/s")
+        summary_table.add_row("↗ Throughput", f"{throughput:,.0f} events/s")
 
     # Workers (if parallel)
     if workers_used > 1:
-        summary_table.add_row("👥 Workers", f"[yellow]{workers_used}[/]")
+        summary_table.add_row("⋈ Workers", f"{workers_used}")
 
     # Memory
     if peak_memory > 0:
         mem_str = memory_tracker.format_memory(peak_memory)
-        memory_label = "Sampled peak RSS" if performance else "💾 Peak Memory"
+        memory_label = "▥ Sampled peak RSS" if performance else "▥ Peak memory"
         scope = " (process tree)" if memory_tracker.complete_scope else " (incomplete process tree)"
-        summary_table.add_row(memory_label, f"[cyan]{mem_str}[/]" + (scope if performance else ""))
+        summary_table.add_row(memory_label, mem_str + (scope if performance else ""))
 
     if event_filter_active or filtered_events:
         scanned = total_events + filtered_events + time_filtered_events
         fraction = f" ({total_events / scanned:.1%} of events passed the filters)" if scanned else ""
-        summary_table.add_row("Log source", f"{filtered_events:,} events filtered out{fraction}")
+        summary_table.add_row("  Log source", f"{filtered_events:,} events filtered out{fraction}")
     if time_filtered_events:
-        summary_table.add_row("Time range", f"{time_filtered_events:,} events outside --after/--before")
-    return summary_table
+        summary_table.add_row("  Time range", f"{time_filtered_events:,} events outside --after/--before")
 
 
 def print_stats(
@@ -1110,7 +1104,6 @@ def print_stats(
     timeline: tuple[str, TimelineStats, bool] | None = None,
     timeline_scope: str = DEFAULTS["timeline_scope"],
     timeline_incomplete_sources: list[str] | None = None,
-    detailed: bool = False,
     reports: list[tuple[str, str]] | None = None,
     ruleset_load_failed: bool = False,
 ) -> None:
@@ -1124,72 +1117,79 @@ def print_stats(
                 if processing_time >= 60 else f"{processing_time:.1f}s")
     status = performance["status"] if performance else "complete"
     color = {"complete": "green", "partial": "yellow", "interrupted": "yellow", "failed": "red"}[status]
-    body: list = [Text.assemble((f"Scan {status}", f"bold {color}"), (f"  ·  {duration}", "dim"))]
+    summary_table = Table.grid(padding=(0, 2), expand=True)
+    summary_table.add_column(style="dim", no_wrap=True)
+    summary_table.add_column(ratio=1, overflow="fold")
+    summary_table.add_row("  Status", f"[bold {color}]Scan {status}[/]")
     if ruleset_load_failed:
-        body.append("[yellow]Could not load all requested rulesets[/]")
+        summary_table.add_row("", "[yellow]Could not load all requested rulesets[/]")
     failed_rules = sorted({title for record in (performance or {}).get("files", ())
                            for title in record.get("rule_errors", {})})
     if failed_rules:
         rule_names = ", ".join(literal(title) for title in failed_rules[:3])
         more = " …" if len(failed_rules) > 3 else ""
-        body.append(f"[yellow]Could not evaluate {len(failed_rules):,} rule(s): {rule_names}{more}[/]")
+        summary_table.add_row("", f"[yellow]Could not evaluate {len(failed_rules):,} rule(s): {rule_names}{more}[/]")
 
-    results = sorted(collapse_results_by_rule(all_results or []), key=sort_key_severity)
-    if len(results) > 5:
-        body.append("[dim]Top 5 matched rules[/]")
-    if results:
-        findings = Table.grid(padding=(0, 1), expand=True)
-        findings.add_column(no_wrap=True)
-        findings.add_column(ratio=1)
-        findings.add_column(justify="right")
-        for result in results[:5]:
-            count = result.get("count", 0)
-            if result.get("result_type") == "correlation":
-                unit = "correlation alert" if count == 1 else "correlation alerts"
-            else:
-                unit = "event match" if count == 1 else "event matches"
-            findings.add_row(make_severity_badge(result.get("rule_level", "unknown")),
-                             literal(result.get("title", "Unknown")), f"{count:,} {unit}")
-        body.append(findings)
+    summary_table.add_row("◷ Duration", duration)
+    summary_table.add_row("▤ Files", f"{files_processed:,}" + (" selected" if status != "complete" else ""))
+    summary_table.add_row("≡ Events", f"{total_events:,}")
+    _add_run_metrics(summary_table, memory_tracker, processing_time, total_events, workers_used,
+                     performance, filtered_events, time_filtered_events, event_filter_active)
+
+    results = collapse_results_by_rule(all_results or [])
+    severity_counts: Counter[str] = Counter()
+    event_matches = correlation_alerts = 0
+    for result in results:
+        count = result.get("count", 0)
+        severity_counts[result.get("rule_level", "unknown").lower()] += count
+        if result.get("result_type") == "correlation":
+            correlation_alerts += count
+        else:
+            event_matches += count
+
+    if any(severity_counts.values()):
+        summary_table.add_row("◎ Detections", make_detection_counter(severity_counts))
     elif not total_rules and timeline_scope == "all" and timeline is not None:
-        body.append("No rules evaluated")
+        summary_table.add_row("◎ Detections", "No rules evaluated")
     elif status == "complete":
-        body.append("No detections")
+        summary_table.add_row("◎ Detections", "No detections")
     else:
-        body.append("No matches reported before the scan ended")
+        summary_table.add_row("◎ Detections", "No matches reported before the scan ended")
 
-    counts = []
     if total_rules:
         ratio = len(results) / total_rules
         percentage = "<0.1%" if 0 < ratio < 0.001 else f"{ratio:.1%}"
-        counts.append(f"{len(results):,}/{total_rules:,} rules matched ({percentage})")
-    counts.append(f"{total_events:,} {'event' if total_events == 1 else 'events'} processed")
-    files = "file" if files_processed == 1 else "files"
-    counts.append(f"{files_processed:,} {files}" + (" selected" if status != "complete" else ""))
-    body.append(Text("  ·  ".join(counts), style="dim"))
+        filled = min(16, round(16 * ratio))
+        bar = "█" * filled + "░" * (16 - filled)
+        summary_table.add_row("◫ Coverage", f"{len(results):,}/{total_rules:,} rules matched ({percentage})  [dim]{bar}[/]")
+    if event_matches or correlation_alerts:
+        matched = []
+        if event_matches:
+            matched.append(f"{event_matches:,} event {'match' if event_matches == 1 else 'matches'}")
+        if correlation_alerts:
+            matched.append(f"{correlation_alerts:,} correlation {'alert' if correlation_alerts == 1 else 'alerts'}")
+        rules = "rule" if len(results) == 1 else "rules"
+        summary_table.add_row("∑ Matched", f"{' and '.join(matched)} across {len(results):,} {rules}")
 
-    summary_table = Table.grid(padding=(0, 1), expand=True)
-    summary_table.add_column(style="dim")
-    summary_table.add_column(ratio=1, overflow="fold")
     if outfile:
-        summary_table.add_row("Detections file", make_file_link(outfile))
+        summary_table.add_row("↳ Detections file", make_file_link(outfile))
     for label, path in reports or ():
-        summary_table.add_row(label, make_file_link(path))
+        summary_table.add_row(f"↳ {label}", make_file_link(path))
     if timeline is not None:
         destination, written, kept = timeline
         where = "stdout" if destination == "-" else make_file_link(destination)
         if timeline_scope == "all":
-            summary_table.add_row("🕒 Timeline", f"[magenta]{written.rows:,}[/] rows → {where}")
-            summary_table.add_row("Timeline events",
+            summary_table.add_row("◷ Timeline", f"[magenta]{written.rows:,}[/] rows → {where}")
+            summary_table.add_row("  Timeline events",
                                   f"{written.events:,} source rows, {written.matched_events:,} with direct matches")
-            summary_table.add_row("Timeline matches",
+            summary_table.add_row("  Timeline matches",
                                   f"{written.direct_matches:,} direct matches, {written.correlations:,} correlation rows")
-            summary_table.add_row("Timeline links",
+            summary_table.add_row("  Timeline links",
                                   f"{written.unlinked:,} unlinked results, {written.unresolved:,} unresolved evidence references")
-            summary_table.add_row("Timeline times", f"{written.unparsed:,} without a parseable time, listed last")
+            summary_table.add_row("  Timeline times", f"{written.unparsed:,} without a parseable time, listed last")
             if performance and performance["status"] in ("interrupted", "partial"):
                 reason = "interrupted" if performance["status"] == "interrupted" else "incomplete inputs or rule evaluation"
-                summary_table.add_row("Timeline status", f"[yellow]Partial ({reason})[/]")
+                summary_table.add_row("  Timeline status", f"[yellow]Partial ({reason})[/]")
                 sources = timeline_incomplete_sources or []
                 names = Counter(Path(source).name for source in sources)
                 for source in sources:
@@ -1199,19 +1199,14 @@ def print_stats(
             notes = ["duplicates kept" if kept else f"{written.duplicates:,} duplicate(s) dropped"]
             if written.unparsed:
                 notes.append(f"{written.unparsed:,} without a parseable time, listed last")
-            summary_table.add_row("🕒 Timeline",
+            summary_table.add_row("◷ Timeline",
                                   f"[magenta]{written.rows:,}[/] rows → {where} [dim]({'; '.join(notes)})[/]")
 
-    body.append(summary_table)
     print_section("Results")
-    console.print(Panel(Group(*body), title="[bold]Summary[/]", border_style=color, padding=(0, 1)))
+    console.print(Panel(summary_table, title="[bold cyan]Summary[/]", border_style="dim cyan", padding=(0, 1)))
 
     if attack_panel := build_attack_summary(results):
         console.print(attack_panel)
-    if detailed:
-        details = _performance_table(memory_tracker, processing_time, total_events, workers_used, performance,
-                                     filtered_events, time_filtered_events, event_filter_active)
-        console.print(Panel(details, title="Performance details", border_style="dim", padding=(0, 1)))
 
 ################################################################
 # PROCESSING DISPATCH
@@ -1627,6 +1622,7 @@ def _main(memory_tracker, start_time) -> None:
         # would otherwise ship the rulesets it already had.
         sys.exit(0 if updater.run() else 1)
 
+    print_section("Setup")
     args.config = _resolve_config_path(args.config, getattr(args, "_config_given", False), "pass -c", logger)
 
     if args.transform_list:
@@ -1747,7 +1743,7 @@ def _main(memory_tracker, start_time) -> None:
         sys.exit(2)
 
     # Load rulesets (with spinner for visual feedback during pySigma conversion)
-    logger.info("[+] Loading ruleset(s)")
+    logger.info("[+] Loading rulesets")
     ruleset_config = RulesetConfig(
         ruleset=args.ruleset,
         pipeline=args.pipeline,
@@ -2181,7 +2177,6 @@ def _main(memory_tracker, start_time) -> None:
         total_rules=len(ctx.rulesets) if ctx.rulesets else 0,
         outfile=ctx.outfile if ctx.detections_written and not ctx.detections_failed else None,
         performance=performance, reports=ctx.written_reports, ruleset_load_failed=rulesets_manager.ruleset_load_failed,
-        detailed=bool(args.debug or args.performance_json),
         timeline=(args.timeline, timeline_stats, args.keep_duplicates) if timeline_stats is not None else None,
         timeline_scope=args.timeline_scope,
         timeline_incomplete_sources=(

@@ -275,12 +275,13 @@ and whether to run in parallel. In a container, free RAM is what its cgroup v2 l
 ([memory budget](Internals.md#memory-budget)):
 
 ```
-[+] Analyzing workload...
-    [>] Files       4 (478.2 MB total, avg 119.6 MB)
-    [>] System      33.7 GB RAM available, 10 CPUs
-    [>] DB Mode     PER-FILE
-                    Few large files detected (4 files, avg 119.6 MB)
-    [>] Parallel    ENABLED (4 workers)
+╭─────────────────────────── Workload ──────────────────────────╮
+│ Files     4 (478.2 MB total, avg 119.6 MB)                    │
+│ System    33.7 GB RAM available, 10 CPUs                      │
+│ Database  per-file                                            │
+│           Few large files detected (4 files, avg 119.6 MB)    │
+│ Parallel  4 workers                                           │
+╰───────────────────────────────────────────────────────────────╯
 ```
 
 **Layout.** One file is always per-file. For several, the first question answered "yes"
@@ -379,7 +380,7 @@ The parallel path also:
 
 Per-file runs free each database after its file; parallel runs hold one per worker. To use
 less memory, keep working databases on disk (`--working-db disk`), run fewer workers, and
-skip irrelevant files and events with the filters below. Memory is sampled, so the peak shown in [Performance details](Usage.md#terminal) can miss a short spike.
+skip irrelevant files and events with the filters below. Memory is sampled, so the peak shown in [Summary](Usage.md#terminal) can miss a short spike.
 
 ## Filtering
 
@@ -393,11 +394,11 @@ based on their **Channel** and **EventID**.
 When rules load, each channel the ruleset names gets the set of EventIDs its rules can
 match. An event is dropped when no rule claims its channel, or when its EventID is outside
 that channel's set. An event with no usable Channel, or no usable EventID on a channel some
-rule claims, is **kept**. Zircolite reports the filter at load time and shows the counts in **Performance details**:
+rule claims, is **kept**. Zircolite reports the filter at load time and shows the counts in **Summary**:
 
 ```
-[+] Event filter enabled: 36 channels, 34 EventID-bounded (214 channel/eventID pairs)
-[+]   any EventID allowed on: Security, Windows PowerShell
+Event filter enabled: 36 channels, 34 EventID-bounded (214 channel/eventID pairs)
+any EventID allowed on: Security, Windows PowerShell
 
 Log source   412,003 events filtered out (75.0% of events passed the filters)
 ```

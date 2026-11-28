@@ -624,7 +624,7 @@ class TestExecutors:
 
         run = runner.binary(*args, watch_children=True)
 
-        assert "[+] Executor: process" in run.stdout, run.stdout
+        assert "Executor: process" in run.stdout, run.stdout
         detections = run.detections()
         assert match_count(detections) == marked
         assert fold_by_rule(detections) == fold_by_rule(runner.source(*args).detections())
@@ -640,7 +640,7 @@ class TestExecutors:
 
         for attempt in range(5):
             run = runner.binary(*args, watch_children=True)
-            assert "[+] Executor: thread" in run.stdout, run.stdout
+            assert "Executor: thread" in run.stdout, run.stdout
             detections = run.detections()
             assert match_count(detections) == marked, f"attempt {attempt + 1}"
             assert fold_by_rule(detections) == expected, f"attempt {attempt + 1}"

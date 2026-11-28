@@ -278,38 +278,6 @@ def get_rich_logger(name: str = "zircolite", debug: bool = False, log_file: str 
 
 
 # ============================================================================
-# LIVE DETECTION COUNTER (for rule execution progress)
-# ============================================================================
-
-def make_detection_counter(counts: dict[str, int]) -> Text:
-    """
-    Build a live detection severity counter for display under a progress bar.
-
-    Args:
-        counts: Dict mapping severity levels to matching-event counts, the same
-            unit the final summary panel reports
-
-    Returns:
-        Rich Text renderable showing detection summary
-    """
-    parts = []
-    if counts.get("critical", 0):
-        parts.append(f"[bold red]{counts['critical']} CRIT[/]")
-    if counts.get("high", 0):
-        parts.append(f"[bold magenta]{counts['high']} HIGH[/]")
-    if counts.get("medium", 0):
-        parts.append(f"[bold yellow]{counts['medium']} MED[/]")
-    if counts.get("low", 0):
-        parts.append(f"[green]{counts['low']} LOW[/]")
-    if counts.get("informational", 0):
-        parts.append(f"[dim]{counts['informational']} INFO[/]")
-
-    if parts:
-        return Text.from_markup("    " + "  ".join(parts))
-    return Text("    No detections yet", style="dim")
-
-
-# ============================================================================
 # FILE TREE VIEW (for multi-file per-file processing)
 # ============================================================================
 
@@ -396,32 +364,36 @@ def sort_key_severity(result: dict[str, Any]) -> tuple[int, int]:
     return (LEVEL_PRIORITY.get(level, 5), -result.get("count", 0))
 
 
+# Viewer severity hues with explicit foregrounds for both light and dark terminals.
+_SEVERITY_STYLES = {
+    "critical": "bold #ffffff on #a3134e",
+    "high": "bold #0e191c on #f2834a",
+    "medium": "bold #0e191c on #e0b43f",
+    "low": "bold #0e191c on #4cc47b",
+    "informational": "#0e191c on #93a6b4",
+}
+
+
+def _severity_style(level: str) -> str:
+    return _SEVERITY_STYLES.get(level, "bold #ffffff on #6533a8")
+
+
 def make_severity_badge(level: str) -> Text:
-    """Return a fixed-width, styled severity badge.
+    """A labelled severity badge with its own foreground and background."""
+    level = level.lower()
+    label = "INFO" if level == "informational" else _UNSAFE_CONTROL_CHARS.sub("", level.upper())
+    return Text(f" {label} ", style=_severity_style(level), justify="center")
 
-    Every severity level gets a contrasting background colour so that
-    the badge is visually consistent across all rows and instantly
-    scannable.  The label is centered inside the ``Text`` renderable
-    using ``justify="center"`` so it aligns correctly regardless of
-    the column width.
 
-    Args:
-        level: Severity level string (e.g. "critical", "high", ...)
-
-    Returns:
-        ``rich.text.Text`` renderable with consistent width and styling.
-    """
-    _BADGES = {
-        "critical":      ("CRITICAL", "bold white on red"),
-        "high":          ("HIGH",     "bold white on magenta"),
-        "medium":        ("MEDIUM",   "bold black on yellow"),
-        "low":           ("LOW",      "bold white on green"),
-        "informational": ("INFO",     "white on bright_black"),
-    }
-    label, style = _BADGES.get(level.lower(), (level.upper(), ""))
-    # Pad to fixed width so badges are visually uniform, then center
-    badge = Text(f" {label} ", style=style, justify="center")
-    return badge
+def make_detection_counter(counts: dict[str, int]) -> Text:
+    """Format nonzero detection counts in severity order."""
+    labels = {"critical": "CRIT", "medium": "MED", "informational": "INFO"}
+    parts = []
+    for level in sorted(counts, key=lambda level: LEVEL_PRIORITY.get(level, 5)):
+        if counts[level]:
+            label = labels.get(level, _UNSAFE_CONTROL_CHARS.sub("", level.upper()))
+            parts.append(Text(f" {counts[level]:,} {label} ", style=_severity_style(level)))
+    return Text(" ").join(parts) if parts else Text("No detections yet", style="dim")
 
 
 # ============================================================================
@@ -497,7 +469,7 @@ def build_attack_summary(results: list[dict[str, Any]]) -> Panel | None:
 
     for tactic, hits in sorted_tactics:
         techs = tactic_techniques.get(tactic, set())
-        bar = Bar(size=max_hits, begin=0, end=hits, width=16, color="yellow", bgcolor="bright_black")
+        bar = Bar(size=max_hits, begin=0, end=hits, width=16, color="cyan", bgcolor="bright_black")
 
         tech_count = len(techs)
         tech_label = "technique" if tech_count == 1 else "techniques"
@@ -506,7 +478,7 @@ def build_attack_summary(results: list[dict[str, Any]]) -> Panel | None:
 
         table.add_row(tactic, bar, detail)
 
-    return Panel(table, title="[bold]🗺  ATT&CK Coverage[/]", border_style="yellow", padding=(0, 1), expand=True)
+    return Panel(table, title="[bold cyan]ATT&CK Coverage[/]", border_style="dim cyan", padding=(0, 1), expand=True)
 
 
 # ============================================================================
@@ -535,7 +507,7 @@ def build_detection_table(results: list[dict[str, Any]], title: str | None = Non
         title=f"[bold cyan]{literal(title)}[/]" if title else None,
         expand=True,
     )
-    table.add_column("Severity", justify="center", width=9 if compact else 14, no_wrap=True)
+    table.add_column("Severity", justify="center", width=10 if compact else 14, no_wrap=True)
     table.add_column("Rule", no_wrap=False, ratio=1)
     table.add_column("Matches", justify="right", style="magenta", width=None if compact else 14)
     if not compact:
@@ -700,11 +672,25 @@ class _MarkupSafeRichHandler(RichHandler):
     instead, with control characters removed.
     """
 
+    _prefix = re.compile(r"^[ \t]*\[([+>!-])\](?:[ \t]+|$)")
+
     def render_message(self, record: logging.LogRecord, message: str) -> ConsoleRenderable:
         try:
-            return super().render_message(record, message)
+            rendered = super().render_message(record, message)
         except MarkupError:
-            return Text(_UNSAFE_CONTROL_CHARS.sub("", message))
+            rendered = Text(_UNSAFE_CONTROL_CHARS.sub("", message))
+        # Keep file logs and handlers used by library callers intact. Slicing
+        # parsed Text retains links and spans on paths and other literal data.
+        if isinstance(rendered, Text) and (match := self._prefix.match(rendered.plain)):
+            content = rendered[match.end():]
+            if record.levelno >= logging.ERROR:
+                return Text.assemble(("Error  ", "bold red"), content)
+            if record.levelno >= logging.WARNING:
+                return Text.assemble(("Warning  ", "bold yellow"), content)
+            if match[1] == ">":
+                return Text.assemble(("  │ ", "dim"), content)
+            return content
+        return rendered
 
 
 def make_file_link(path: str, display: str | None = None) -> str:

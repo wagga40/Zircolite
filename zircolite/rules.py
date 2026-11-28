@@ -564,7 +564,8 @@ class RulesetHandler:
             else:
                 self.logger.error("[red]    [-] No rules to execute ![/]")
         else:
-            self.logger.info(f"[+] {len(self.rulesets)} rules loaded")
+            count = len(self.rulesets)
+            self.logger.info(f"[+] {count} {'rule' if count == 1 else 'rules'} loaded")
             self._report_unrunnable_plans()
 
             analysis_cache.warm(self.rulesets)
@@ -911,7 +912,7 @@ class RulesetHandler:
             ruleset = sorted(rulesets[index], key=lambda d: d.get('level', 'informational'))
             if failed[index] and (path.is_file() or not ruleset):
                 self.ruleset_load_failed = True
-            summary_parts = [f"[green]\\[✓][/] Converted [cyan]{len(ruleset)}[/] rules"]
+            summary_parts = [f"Converted [cyan]{len(ruleset)}[/] rules"]
             if len(paths) > 1:
                 summary_parts.append(f" from {literal(path)}")
             detail_parts = []
@@ -969,7 +970,7 @@ class RulesetHandler:
                             self.logger.error(f"[red]    [-] Cannot load {literal(ruleset_path)}: {literal(problem)}[/]")
                             continue
                         ruleset_list.append(parsed)
-                        self.logger.info(f"    [>] Loaded JSON/Zircolite ruleset : {make_file_link(str(ruleset_path))}")
+                        self.logger.info(f"    [>] Loaded compiled ruleset {make_file_link(str(ruleset_path))}")
                     except json.JSONDecodeError:
                         self._unrecognized_ruleset(ruleset_path)
                     except Exception as e:
@@ -986,12 +987,12 @@ class RulesetHandler:
                         self.ruleset_load_failed = True
                         self.logger.error(f"[red]    [-] Cannot load {literal(ruleset_path)}: {literal(e)}[/]")
                         continue
-                    self.logger.info(f"    [>] Converting Native Sigma to Zircolite ruleset : {make_file_link(str(ruleset_path))}")
+                    self.logger.info(f"    [>] Converting Sigma rules from {make_file_link(str(ruleset_path))}")
                     yaml_paths.append(ruleset_path)
                 else:
                     self._unrecognized_ruleset(ruleset_path)
             elif ruleset_path.is_dir():  # Directory
-                self.logger.info(f"    [>] Converting Native Sigma to Zircolite ruleset : {make_file_link(str(ruleset_path))}")
+                self.logger.info(f"    [>] Converting Sigma rules from {make_file_link(str(ruleset_path))}")
                 yaml_paths.append(ruleset_path)
         self.yaml_paths = yaml_paths
         if yaml_paths:

@@ -290,6 +290,8 @@ class TestToolBenchmarkCounting:
         text = "\x1b[0mTotal detection rules: 4,658\x1b[0m\nDetection rules enabled after channel filter: 2,293\n"
         assert tool_benchmark.rules_loaded("hayabusa", text) == {"loaded": 4658, "after channel filter": 2293}
         assert tool_benchmark.rules_loaded("chainsaw", "[!] Loaded 3,524 detection rules") == {"loaded": 3524}
+        assert tool_benchmark.rules_loaded("zircolite", "  4,319 rules loaded") == {"loaded": 4319}
+        assert tool_benchmark.rules_loaded("zircolite", "  1 rule loaded") == {"loaded": 1}
         assert tool_benchmark.rules_loaded("zircolite", "INFO [+] 4319 rules loaded") == {"loaded": 4319}
 
 

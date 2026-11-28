@@ -159,7 +159,7 @@ with Python, which runs the same code. Install the toolchain first:
 | macOS | `xcode-select --install` |
 | Windows | [Build Tools for Visual Studio](https://visualstudio.microsoft.com/visual-cpp-build-tools/), "Desktop development with C++" |
 
-- The **Performance details** panel shows the kernel used with `--debug` or `--performance-json` (`auto → cython` or
+- The **Summary** panel shows the kernel used by the scan (`auto → cython` or
   `auto → python`, with the reason). `--flatten-backend cython` refuses to run without it.
 - `ZIRCOLITE_REQUIRE_NATIVE=1` makes the install fail instead of falling back. CI, the
   Docker image and the release builds set it.
@@ -273,7 +273,7 @@ python3 zircolite.py --events sample.evtx -r ./sigma/rules/windows/process_creat
 ```
 
 Conversion prints one line per path, such as
-`[✓] Converted 245 rules (3 invalid skipped, 2 failed)`. A file that fails is named, and
+`Converted 245 rules (3 invalid skipped, 2 failed)`. A file that fails is named, and
 the rest of its directory still converts. `-sr`/`--save-ruleset` saves the converted
 ruleset as JSON.
 
@@ -454,8 +454,8 @@ It reads the file's magic bytes, then its structure in a 64 KB sample, then its 
 and reports what it found with a confidence level:
 
 ```
-[+] Auto-detected log type: sysmon_windows (json) - confidence: high
-[+] Auto-detected timestamp field: UtcTime
+Auto-detected log type: sysmon_windows (json) - confidence: high
+Auto-detected timestamp field: UtcTime
 ```
 
 | Log source | Recognised by | Timestamp field |
@@ -626,24 +626,26 @@ per busy worker. A redirected stream receives the results and log messages. With
 The detection table orders rules by severity and match count. On terminals up to 80
 columns wide, ATT&CK technique IDs appear beneath the rule title when available.
 
-The final summary gives the scan status, elapsed time, and up to five matched rules.
-It distinguishes event matches from correlation alerts and lists the reports written.
-For example, a scan of the bundled EVTX sample shows:
+**Summary** shows file and event counts, elapsed time, stage timings, filters, throughput
+and sampled peak memory. **Detections** groups match counts by severity. **Coverage**
+counts the distinct rules that matched, even when a rule fired in several files.
+**Matched** distinguishes event matches from correlation alerts.
+
+For example, the detection rows for the bundled EVTX sample read:
 
 ```text
-Scan complete  ·  1.5s
- MEDIUM  File Download Via Bitsadmin - Sysmon     1 event match
-1/4,529 rules matched (<0.1%)  ·  1 event processed  ·  1 file
-Detections file  detected_events.json
+◎ Detections        1 MED
+◫ Coverage         1/4,529 rules matched (<0.1%)  ░░░░░░░░░░░░░░░░
+∑ Matched          1 event match across 1 rule
+↳ Detections file  detected_events.json
 ```
 
 Partial scans identify rule evaluation failures. A completed scan with zero matches
 says **No detections**. An all-events timeline with an empty rule selection says
-**No rules evaluated**. Timeline details and ATT&CK coverage appear when applicable.
+**No rules evaluated**. Output paths, timeline details and ATT&CK coverage appear when applicable.
 
-Use `-q` to show final results, warnings and errors. Add `--debug` or
-`--performance-json FILE` for stage timings, executor and flattening details,
-filter counts, throughput and sampled peak memory.
+Use `-q` to keep the full summary, warnings and errors while hiding routine progress.
+Use `--performance-json FILE` to save performance measurements.
 
 ### CSV detection output
 
@@ -1062,7 +1064,7 @@ that cache never contains events or run metadata.
 | `--generate-config` | Write a commented run configuration and exit |
 | `-U`, `--update-rules` | Update the rulesets in `rules/` |
 | `-q`, `--quiet` | Final results, warnings and errors |
-| `--debug` | Debug logging, full tracebacks and detailed scan metrics |
+| `--debug` | Debug logging and full tracebacks |
 | `-v`, `--version` | Print the version |
 
 ### Exit codes
