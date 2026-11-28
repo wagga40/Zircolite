@@ -159,7 +159,7 @@ with Python, which runs the same code. Install the toolchain first:
 | macOS | `xcode-select --install` |
 | Windows | [Build Tools for Visual Studio](https://visualstudio.microsoft.com/visual-cpp-build-tools/), "Desktop development with C++" |
 
-- The summary panel's **Flattening** row shows the kernel a run used (`auto → cython` or
+- The **Performance details** panel shows the kernel used with `--debug` or `--performance-json` (`auto → cython` or
   `auto → python`, with the reason). `--flatten-backend cython` refuses to run without it.
 - `ZIRCOLITE_REQUIRE_NATIVE=1` makes the install fail instead of falling back. CI, the
   Docker image and the release builds set it.
@@ -615,24 +615,35 @@ on, skipping columns already indexed, removed, or absent from the data. It combi
 
 ### Terminal
 
-By default the terminal shows a banner, the workload analysis, progress bars, the detection
-table, a summary panel and an ATT&CK tactics heatmap, then the output path as a link. `-q`
-keeps only the summary panel and errors; `--debug` adds debug messages and full tracebacks.
-The log file keeps full detail either way, unless `-n` turns it off.
+Run `python3 zircolite.py --help` for three commands that use the repository's sample
+data. The full option reference follows the examples.
 
-Each step shows its progress while it runs: reading each file, building indexes, saving
-or loading a database, spooling events for a package, building the literal index, the
-rules, then writing the timeline, the template exports and the package. In a parallel run,
-each busy worker gets a row under the main bar with its file and its step, and the main
-bar counts events as the workers read them ([how](Internals.md#processing-modes)).
+During a scan, a live line shows the current file, phase and progress. The percentage
+appears when the total is known. In parallel mode, overall progress sits above one row
+per busy worker. A redirected stream receives the results and log messages. With
+`--timeline -`, the terminal UI goes to stderr and stdout carries JSONL.
 
-- **Detection table.** Severity, rule, matches (events, or `N alerts` for a correlation)
-  and ATT&CK techniques, sorted by severity, then by count. With several files processed one
-  by one, each file gets its own table.
-- **Summary panel.** Duration and throughput, time per stage, the flattening kernel, the
-  executor, file and event counts, sampled peak memory, detections by severity, rule
-  coverage and the top five detections. The [event filter](Advanced.md#early-event-filtering)
-  and the `--after`/`--before` time filter are reported on separate rows.
+The detection table orders rules by severity and match count. On terminals up to 80
+columns wide, ATT&CK technique IDs appear beneath the rule title when available.
+
+The final summary gives the scan status, elapsed time, and up to five matched rules.
+It distinguishes event matches from correlation alerts and lists the reports written.
+For example, a scan of the bundled EVTX sample shows:
+
+```text
+Scan complete  ·  1.5s
+ MEDIUM  File Download Via Bitsadmin - Sysmon     1 event match
+1/4,529 rules matched (<0.1%)  ·  1 event processed  ·  1 file
+Detections file  detected_events.json
+```
+
+Partial scans identify rule evaluation failures. A completed scan with zero matches
+says **No detections**. An all-events timeline with an empty rule selection says
+**No rules evaluated**. Timeline details and ATT&CK coverage appear when applicable.
+
+Use `-q` to show final results, warnings and errors. Add `--debug` or
+`--performance-json FILE` for stage timings, executor and flattening details,
+filter counts, throughput and sampled peak memory.
 
 ### CSV detection output
 
@@ -1050,8 +1061,8 @@ that cache never contains events or run metadata.
 | `-Y`, `--yaml-config` | [Run configuration](#yaml-configuration) file |
 | `--generate-config` | Write a commented run configuration and exit |
 | `-U`, `--update-rules` | Update the rulesets in `rules/` |
-| `-q`, `--quiet` | Only the summary panel and errors |
-| `--debug` | Debug logging and full tracebacks |
+| `-q`, `--quiet` | Final results, warnings and errors |
+| `--debug` | Debug logging, full tracebacks and detailed scan metrics |
 | `-v`, `--version` | Print the version |
 
 ### Exit codes

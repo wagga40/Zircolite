@@ -379,8 +379,7 @@ The parallel path also:
 
 Per-file runs free each database after its file; parallel runs hold one per worker. To use
 less memory, keep working databases on disk (`--working-db disk`), run fewer workers, and
-skip irrelevant files and events with the filters below. Memory is sampled, so the summary's
-peak can miss a short spike.
+skip irrelevant files and events with the filters below. Memory is sampled, so the peak shown in [Performance details](Usage.md#terminal) can miss a short spike.
 
 ## Filtering
 
@@ -394,18 +393,17 @@ based on their **Channel** and **EventID**.
 When rules load, each channel the ruleset names gets the set of EventIDs its rules can
 match. An event is dropped when no rule claims its channel, or when its EventID is outside
 that channel's set. An event with no usable Channel, or no usable EventID on a channel some
-rule claims, is **kept**. Zircolite reports the result at load time and in the summary:
+rule claims, is **kept**. Zircolite reports the filter at load time and shows the counts in **Performance details**:
 
 ```
 [+] Event filter enabled: 36 channels, 34 EventID-bounded (214 channel/eventID pairs)
 [+]   any EventID allowed on: Security, Windows PowerShell
 
-📊 Events   1,234,567  (412,003 filtered out — 75.0% match rate)
+Log source   412,003 events filtered out (75.0% of events passed the filters)
 ```
 
 The second line names the channels where some rule accepts any EventID, so nothing is
-dropped there. "Match rate" is the share of events read that passed the event and time
-filters, not the rule matches.
+dropped there. The percentage is the share of events read that passed the event and time filters.
 
 The filter is off:
 

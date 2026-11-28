@@ -2,6 +2,8 @@
 
 import multiprocessing
 
+from rich.console import Console
+
 from zircolite.progress import PHASES, Steps, WorkerBoard, show_board, worker_progress
 
 
@@ -102,3 +104,31 @@ class TestSteps:
         finally:
             steps.clear()
         assert steps._progress is None
+
+
+def test_step_line_preserves_counts_when_the_bar_has_no_total():
+    display = Console(width=60, color_system=None)
+    with Steps(disable=False) as steps:
+        steps("reading", events=7, item="workstation.evtx")
+        with display.capture() as output:
+            display.print(steps._progress.get_renderable())
+        assert "workstation.evtx" in output.get() and "7 events" in output.get()
+        assert "%" not in output.get()
+        steps("rules", 2, 3, item="workstation.evtx")
+        with display.capture() as output:
+            display.print(steps._progress.get_renderable())
+        assert "workstation.evtx" in output.get() and "2/3 rules" in output.get()
+
+
+def test_long_name_leaves_room_for_rule_count(monkeypatch):
+    import zircolite.progress as progress
+
+    display = Console(width=60, height=24, color_system=None)
+    monkeypatch.setattr(progress, "console", display)
+    with Steps(disable=False) as steps:
+        steps("rules", 100, 1000, item="Microsoft-Windows-TerminalServices-RemoteConnectionManager%4Operational.evtx")
+        with display.capture() as output:
+            display.print(steps._progress.get_renderable())
+    line = output.get().strip()
+    assert len(line.splitlines()) == 1
+    assert "100/1,000 rules" in line and "10%" in line and ".evtx" in line

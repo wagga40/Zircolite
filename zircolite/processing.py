@@ -51,7 +51,6 @@ from .console import (
     is_quiet,
     literal,
     make_file_link,
-    print_no_detections,
     print_section,
     sort_key_severity,
 )
@@ -155,6 +154,9 @@ class ProcessingContext:
     export_spool: ExportSpool | None = None
     export_parts: list = field(default_factory=list, init=False)
     export_errors: list = field(default_factory=list, init=False)
+    detections_written: bool = field(default=False, init=False)
+    detections_failed: bool = field(default=False, init=False)
+    written_reports: list[tuple[str, str]] = field(default_factory=list, init=False)
     performance_files: list = field(default_factory=list)
     parent_metrics: FileMetrics = field(default_factory=FileMetrics, repr=False)
     # Cached formatted time strings (computed in __post_init__)
@@ -462,6 +464,8 @@ def _execute_with_parts(ctx: "ProcessingContext", core: ZircoliteCore, sources: 
             if part is not None:
                 part.discard()
         raise
+    if core.output_failed:
+        ctx.detections_failed = True
     _collect_timeline_part(ctx, *_finish_timeline_part(timeline_part, sources, core.metrics))
     _collect_export_part(ctx, *_finish_export_part(export_part, sources))
 
@@ -507,6 +511,7 @@ def _keepflat_context(ctx: 'ProcessingContext', *, thread_safe: bool = False):
         yield _ThreadSafeWriter(fh) if thread_safe else fh
     finally:
         fh.close()
+    ctx.written_reports.append(("Flattened events", filename))
 
 
 # ============================================================================
@@ -538,6 +543,7 @@ class _CsvResultSpool:
     def finish(self):
         with self.ctx.parent_metrics.stage("output"):
             self._finish()
+            self.ctx.detections_written = True
 
     def _finish(self):
         try:
@@ -586,7 +592,7 @@ def process_unified_streaming(
     ranges = None
     if len(file_list) > 1 and ctx.timeline_spool is not None and ctx.timeline_spool.scope == "all":
         ranges = _SourceRanges()
-    with Steps() as steps:
+    with Steps(source=file_list[0].name if len(file_list) == 1 else None) as steps:
         zircolite_core.progress = steps
         with _keepflat_context(ctx) as kf:
             result = zircolite_core.run_streaming(
@@ -608,6 +614,7 @@ def process_unified_streaming(
 
         if ctx.dbfile:
             zircolite_core.save_db_to_disk(ctx.dbfile)
+            ctx.written_reports.append(("Database", ctx.dbfile))
             ctx.logger.info(f"[+] Saved unified database to: {make_file_link(ctx.dbfile)}")
             ctx.memory_tracker.sample()
 
@@ -641,6 +648,7 @@ def process_unified_streaming(
             last_ruleset=True,
             disable_progress=is_quiet(),
         )
+        ctx.detections_written = not ctx.no_output
         _collect_package_part(ctx, *_finish_package_part(package_part))
         ctx.memory_tracker.sample()
 
@@ -744,6 +752,7 @@ def process_perfile_streaming(
                 if is_shutdown_requested():
                     break
                 file_name = Path(log_file).name
+                steps.source = file_name
                 file_link = make_file_link(str(log_file), file_name)
                 if len(file_list) > 1:
                     ctx.logger.info(
@@ -780,6 +789,7 @@ def process_perfile_streaming(
                 if ctx.dbfile:
                     file_db_name = str(db_paths[file_idx])
                     zircolite_core.save_db_to_disk(file_db_name)
+                    ctx.written_reports.append(("Database", file_db_name))
                     ctx.logger.info(
                         f"[+] Saved database for {file_link} to: {make_file_link(file_db_name)}"
                     )
@@ -854,7 +864,10 @@ def process_perfile_streaming(
                     with open(ctx.outfile, 'a', encoding='utf-8', newline='') as fh:
                         fh.write(']')
                 except OSError as exc:
-                    ctx.logger.debug(f"Could not finalize JSON output: {exc}")
+                    ctx.detections_failed = True
+                    ctx.logger.error(f"Could not finalize JSON output: {literal(exc)}")
+                else:
+                    ctx.detections_written = True
         finally:
             with ctx.parent_metrics.stage("finalization"):
                 zircolite_core.close()
@@ -951,6 +964,7 @@ def process_db_input(
     try:
         for file_idx, db_path in enumerate(db_files):
             file_name = db_path.name
+            steps.source = file_name
             file_link = make_file_link(str(db_path), file_name)
             if len(db_files) > 1:
                 ctx.logger.info(
@@ -1077,7 +1091,10 @@ def process_db_input(
                     fh.write(']')
             except OSError as exc:
                 # Never let this replace the exception that unwound the loop
+                ctx.detections_failed = True
                 ctx.logger.error(f"[red]    [-] Could not finalize output: {literal(exc)}[/]")
+            else:
+                ctx.detections_written = True
 
     if not processed_any:
         # Every database was unreadable or skipped: nothing was analysed, so the
@@ -1495,6 +1512,7 @@ class _IncrementalResultWriter:
             finally:
                 self._fh.close()
                 self._fh = None
+            self._ctx.detections_written = True
 
 
 def _write_csv_results(
@@ -1550,6 +1568,7 @@ def _write_csv_results(
                         **clean_row,
                     }
                 )
+    ctx.detections_written = True
 
 
 def _slicing_allowed(ctx: ProcessingContext, input_type: str) -> bool:
@@ -1944,8 +1963,6 @@ def process_parallel_streaming(
             console.print()
             console.print(build_detection_table(aggregated_results))
             console.print()
-    elif not is_quiet():
-        print_no_detections()
 
     # File tree
     if len(file_list) > 1 and file_stats and not is_quiet():

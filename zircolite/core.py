@@ -17,7 +17,7 @@ import sqlite3
 import tempfile
 import time as _time_module
 from collections.abc import Callable, Sequence
-from contextlib import closing, nullcontext, suppress
+from contextlib import closing, suppress
 from functools import lru_cache
 from pathlib import Path
 from sqlite3 import Error
@@ -26,17 +26,7 @@ from typing import TYPE_CHECKING, Any, Optional
 import orjson as json
 import regex as regex_engine
 from pyroaring import BitMap64
-from rich.console import Group
-from rich.live import Live
 from rich.panel import Panel
-from rich.progress import (
-    BarColumn,
-    MofNCompleteColumn,
-    Progress,
-    SpinnerColumn,
-    TextColumn,
-    TimeElapsedColumn,
-)
 from rich.syntax import Syntax
 
 from .config import ProcessingConfig
@@ -45,7 +35,6 @@ from .console import (
     console,
     is_quiet,
     literal,
-    make_detection_counter,
     sort_key_severity,
 )
 from .correlations import (
@@ -282,6 +271,7 @@ class ZircoliteCore:
         "logger",
         "metrics",
         "no_output",
+        "output_failed",
         "profile_rules",
         "progress",
         "remove_index",
@@ -363,6 +353,7 @@ class ZircoliteCore:
         self._has_correlation_plans = False
         # Per execute_ruleset call: correlation title -> diagnostic counts
         self._correlation_diagnostics: dict[str, dict[str, int]] = {}
+        self.output_failed = False
         self.no_output = proc.no_output
         self.time_after = proc.time_after
         self.time_before = proc.time_before
@@ -1499,6 +1490,7 @@ class ZircoliteCore:
                 # Serialize first: on failure the comma bookkeeping must stay untouched
                 json_bytes = json.dumps(rule_results, option=json.OPT_INDENT_2)
             except Exception as e:
+                self.output_failed = True
                 self.logger.error(f"[error]    [-] Error serializing some results: {literal(e)}[/]")
                 return csv_writer, needs_comma_prefix
             try:
@@ -1513,6 +1505,7 @@ class ZircoliteCore:
                     self.first_json_output = False
                 file_handle.write(json_bytes.decode('utf-8'))
             except Exception as e:
+                self.output_failed = True
                 self.logger.error(f"[error]    [-] Error saving some results: {literal(e)}[/]")
         return csv_writer, needs_comma_prefix
 
@@ -1580,7 +1573,7 @@ class ZircoliteCore:
         _disable = disable_progress if disable_progress is not None else self.disable_progress
         report = self.progress
         if report is None and not _disable and progress_callback is None:
-            report = Steps()
+            report = Steps(source=source_label)
         try:
             self._execute_ruleset(out_file, write_mode, keep_results, last_ruleset, source_label, show_table,
                                   _disable, progress_callback, result_sink, stream_results, report)
@@ -1753,71 +1746,39 @@ class ZircoliteCore:
                     full_results_append(rule_results)
                 return rule_results
 
-            if report is not None:
-                report.clear()
-            # One loop, three ways of showing it: an external callback, no
-            # display at all, or a Rich Live progress bar with a running
-            # detection counter. Only the reporting differs, so only the
-            # reporting is branched on.
-            detection_counts = {
-                "critical": 0, "high": 0, "medium": 0, "low": 0, "informational": 0
-            }
-            progress = None
-            task_id = None
-            live_display: Any = nullcontext(None)
-
             if progress_callback is not None:
                 progress_callback(0, total_rules)
-            elif not _disable:
-                progress = Progress(
-                    SpinnerColumn(),
-                    TextColumn("[progress.description]{task.description}"),
-                    BarColumn(bar_width=40),
-                    MofNCompleteColumn(),
-                    TextColumn("\u2022"),
-                    TimeElapsedColumn(),
-                )
-                task_id = progress.add_task("Executing rules", total=total_rules)
-                live_display = Live(
-                    console=console, refresh_per_second=10, transient=True
-                )
+            elif report is not None and not _disable:
+                report("rules", 0, total_rules, item=source_label)
+            for i, rule in enumerate(self.ruleset):
+                rule_results = None
+                if may_run[i]:
+                    if is_shutdown_requested():
+                        break
+                    self.rule_index = i
+                    rule_results = run_rule(rule)
 
-            with live_display as live:
-                for i, rule in enumerate(self.ruleset):
-                    rule_results = None
-                    if may_run[i]:
-                        if is_shutdown_requested():
-                            break
-                        self.rule_index = i
-                        rule_results = run_rule(rule)
+                try:
+                    if progress_callback is not None:
+                        progress_callback(i + 1, total_rules)
+                    elif report is not None and not _disable:
+                        report("rules", i + 1, total_rules, item=source_label)
 
-                    try:
-                        if progress_callback is not None:
-                            progress_callback(i + 1, total_rules)
-                        elif progress is not None and task_id is not None:
-                            progress.advance(task_id)
+                    if rule_results is not None:
+                        if not no_output:
+                            with self.metrics.stage("output"):
+                                csv_writer, needs_comma_prefix = self._write_result_to_output(
+                                    rule_results, file_handle, csv_writer, needs_comma_prefix
+                                )
+                        if result_sink is not None:
+                            with self.metrics.stage("output"):
+                                result_sink(rule_results)
+                finally:
+                    if rule_results is not None and isinstance(rule_results.get("matches"), RowSpool):
+                        rule_results["matches"].close()
 
-                        if rule_results is not None:
-                            if progress is not None:
-                                det_level = rule_results.get("rule_level", "unknown").lower()
-                                if det_level in detection_counts:
-                                    detection_counts[det_level] += rule_results.get("count", 0)
-                            if not no_output:
-                                with self.metrics.stage("output"):
-                                    csv_writer, needs_comma_prefix = self._write_result_to_output(
-                                        rule_results, file_handle, csv_writer, needs_comma_prefix
-                                    )
-                            if result_sink is not None:
-                                with self.metrics.stage("output"):
-                                    result_sink(rule_results)
-                    finally:
-                        if rule_results is not None and isinstance(rule_results.get("matches"), RowSpool):
-                            rule_results["matches"].close()
-
-                    if live is not None and progress is not None:
-                        live.update(
-                            Group(progress, make_detection_counter(detection_counts))
-                        )
+            if report is not None:
+                report.clear()
 
             # Sort results by level priority, then by count (descending)
             all_rule_results.sort(key=sort_key_severity)

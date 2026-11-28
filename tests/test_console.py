@@ -388,6 +388,16 @@ class TestBuildDetectionTable:
         assert "HIGH" in out.upper()
         assert "T1059.001" in out
 
+    @pytest.mark.parametrize("width", [60, 80, 120])
+    def test_rule_titles_and_techniques_fit_the_terminal(self, width):
+        results = [{"title": "PowerShell or Whoami", "count": 2, "tags": ["attack.t1059.001"]}]
+        lines = self._render(build_detection_table(results, width=width), width).splitlines()
+        assert any("PowerShell or Whoami" in line for line in lines)
+        header = next(line for line in lines if "Severity" in line)
+        assert ("ATT&CK" in header) == (width > 80)
+        title = next(i for i, line in enumerate(lines) if "PowerShell or Whoami" in line)
+        assert "T1059.001" in lines[title if width > 80 else title + 1]
+
     def test_title_is_rendered_when_given(self):
         results = [
             {"rule_level": "medium", "title": "Rule A", "count": 3, "tags": []},
@@ -403,7 +413,7 @@ class TestBuildDetectionTable:
              "tags": ["attack.t1059.001", "attack.t1055", "attack.t1003",
                       "attack.t1078", "attack.t1021"]},
         ]
-        table = build_detection_table(results)
+        table = build_detection_table(results, width=120)
 
         # Read the cell, not the rendering: the ATT&CK column is fixed-width
         # and Rich ellipsises the marker away at any console size.
@@ -415,7 +425,7 @@ class TestBuildDetectionTable:
             {"rule_level": "low", "title": "Few", "count": 1,
              "tags": ["attack.t1059.001", "attack.t1055"]},
         ]
-        table = build_detection_table(results)
+        table = build_detection_table(results, width=120)
 
         assert next(iter(table.columns[3].cells)) == "T1059.001, T1055"
 

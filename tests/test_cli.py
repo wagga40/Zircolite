@@ -865,6 +865,46 @@ class TestTimelineOptions:
             zircolite_script.main()
         return exc.value.code
 
+    @pytest.mark.parametrize(("rules", "status", "verdict"), [
+        (NO_MATCH_RULESET, "complete", "No detections"),
+        (json.dumps([{"title": "Broken", "rule": ["SELECT * FROM logs WHERE ("]}]),
+         "partial", "Could not evaluate 1 rule"),
+    ])
+    def test_empty_results_distinguish_complete_from_failed_rules(self, tmp_path, capsys, rules, status, verdict):
+        argv = self._argv(tmp_path, "--quiet")
+        Path(argv[argv.index("-r") + 1]).write_text(rules)
+        with patch("sys.argv", argv):
+            zircolite_script.main()
+        summary = capsys.readouterr().out.split("Summary")[-1]
+        assert f"Scan {status}" in summary and verdict in summary
+        assert ("No detections" in summary) == (status == "complete")
+
+    def test_partially_loaded_rulesets_cannot_claim_clean_coverage(self, tmp_path, capsys):
+        broken = tmp_path / "unreadable.json"
+        broken.write_text("invalid json")
+        argv = self._argv(tmp_path, "--quiet", "-r", str(broken))
+        with patch("sys.argv", argv):
+            zircolite_script.main()
+        summary = capsys.readouterr().out.split("Summary")[-1]
+        assert "Scan partial" in summary and "ruleset" in summary
+
+    def test_detections_report_finalization_failure_is_visible(self, tmp_path, monkeypatch, capsys):
+        argv = self._argv(tmp_path, "--quiet", "--no-auto-mode")
+        output = Path(argv[argv.index("-o") + 1])
+        real_open = open
+
+        def refuse_final_bracket(path, mode="r", *args, **kwargs):
+            if mode == "a" and Path(path) == output:
+                raise OSError("disk full")
+            return real_open(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr("zircolite.processing.open", refuse_final_bracket, raising=False)
+        with patch("sys.argv", argv), pytest.raises(SystemExit) as exc:
+            zircolite_script.main()
+        assert exc.value.code == 1
+        summary = capsys.readouterr().out.split("Summary")[-1]
+        assert "Scan failed" in summary and "Detections file" not in summary
+
     def test_the_timeline_is_written_and_summarised(self, tmp_path):
         timeline = tmp_path / "timeline.jsonl"
 
@@ -958,7 +998,7 @@ class TestTimelineOptions:
             assert "UnknownProvider" in rows[1]["EventTitle"]
         assert "No rules were evaluated" not in (tmp_path / "test.log").read_text()
 
-    def test_all_events_scope_allows_a_valid_explicitly_empty_rule_selection(self, tmp_path):
+    def test_all_events_scope_allows_a_valid_explicitly_empty_rule_selection(self, tmp_path, capsys):
         timeline = tmp_path / "timeline.jsonl"
         argv = self._argv(tmp_path, "--timeline", str(timeline), "--timeline-scope", "all",
                           "--rulefilter", "Whoami")
@@ -969,6 +1009,8 @@ class TestTimelineOptions:
         [row] = [json.loads(line) for line in timeline.read_text().splitlines()]
         assert (row["RowType"], row["MatchCount"], row["Matches"]) == ("event", 0, [])
         assert "No rules were evaluated" in (tmp_path / "test.log").read_text()
+        summary = capsys.readouterr().out.split("Summary")[-1]
+        assert "No rules evaluated" in summary and "No detections" not in summary
 
     @pytest.mark.parametrize(("broken_name", "with_valid_rules"), [
         ("broken.json", False), ("broken.json", True), ("empty-directory", True),
@@ -1003,6 +1045,7 @@ class TestTimelineOptions:
             zircolite_script.main()
 
         summary = capsys.readouterr().out.split("Summary")[-1]
+        assert "Scan partial" in summary
         assert "2 source rows, 2 with direct matches" in summary
         assert "2 direct matches, 0 correlation rows" in summary
         assert "0 unlinked results, 0 unresolved evidence" in summary
@@ -1119,8 +1162,9 @@ class TestTimelineOptions:
         # One file was done when Ctrl+C came: its row is there, the other file's is not
         [row] = [json.loads(line) for line in timeline.read_text().splitlines()]
         assert row["Details"].startswith("CommandLine: whoami ")
+        summary = capsys.readouterr().out.split("Summary")[-1]
+        assert "Scan interrupted" in summary
         if scope == "all":
-            summary = capsys.readouterr().out.split("Summary")[-1]
             missed_index = 1 - int(row["Details"][-1])
             assert "Partial (interrupted)" in summary
             assert f"events{missed_index}.json" in summary
@@ -2529,7 +2573,11 @@ class TestCLISubprocessExecution:
 
         assert result.returncode == 0
         assert 'usage:' in result.stdout.lower() or 'Usage:' in result.stdout
-        assert '--evtx' in result.stdout or '-e' in result.stdout
+        first_screen = result.stdout.splitlines()[:14]
+        examples = [line.strip() for line in first_screen if 'python3 zircolite.py -e' in line]
+        assert len(examples) == 3
+        assert 'tests/fixtures/' in examples[0] and '-r ' in examples[1] and '--timeline' in examples[2]
+        assert '--evtx' in result.stdout and '--working-db-dir' in result.stdout
 
     def test_version_output(self, tmp_path):
         """Test -v displays version."""
@@ -4570,6 +4618,21 @@ class TestSummaryCountsDistinctRules:
         ])
         assert len(collapsed) == 1
         assert collapsed[0]["count"] == 3
+
+    def test_summary_leads_with_findings_and_preserves_match_units(self, capsys):
+        from zircolite.utils import MemoryTracker
+
+        zircolite_script.print_stats(
+            MemoryTracker(logger=logging.getLogger("test")), time.time(),
+            all_results=[
+                {"title": "Common", "rule_level": "medium", "count": 12},
+                {"title": "Rare", "rule_level": "critical", "count": 1, "result_type": "correlation"},
+            ], files_processed=1, total_events=15, total_rules=3, outfile="report.json",
+        )
+        out = capsys.readouterr().out
+        assert out.index("Scan complete") < out.index("Rare") < out.index("Common") < out.index("report.json")
+        assert "1 correlation alert" in out and "12 event matches" in out
+        assert "Throughput" not in out and "Peak Memory" not in out
 
     def test_coverage_cannot_exceed_one_hundred_percent(self, capsys):
         from zircolite.utils import MemoryTracker

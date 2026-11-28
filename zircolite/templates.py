@@ -184,6 +184,7 @@ class TemplateEngine:
         self.template_output = cfg.template_output
         self.time_field = cfg.time_field
         self.append = cfg.append
+        self.written_outputs: list[str] = []
         self.sources = dict(sources or {})
 
     def _source(self, filename: str) -> str:
@@ -267,6 +268,7 @@ class TemplateEngine:
     def run(self, data: list[dict[str, Any]], *,
             spooled: Callable[[str, str, bool], None] | None = None) -> bool:
         """Run template generation for all configured templates. True if all wrote."""
+        self.written_outputs.clear()
         succeeded = True
         for template_spec, output_spec in zip(
             self.template, self.template_output, strict=True
@@ -275,8 +277,10 @@ class TemplateEngine:
             self.logger.info(
                 f'[+] Applying template "{literal(template_spec[0])}", {mode_label} to : {literal(output_spec[0])}'
             )
-            if not self.generate_from_template(
+            if self.generate_from_template(
                 template_spec[0], output_spec[0], data, spooled=spooled
             ):
+                self.written_outputs.append(output_spec[0])
+            else:
                 succeeded = False
         return succeeded

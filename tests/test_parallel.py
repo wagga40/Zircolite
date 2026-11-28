@@ -976,13 +976,13 @@ class TestMemoryAwareParallelProcessorProcessFiles:
         assert len(results) == 2
 
     def test_long_names_keep_both_ends(self):
-        from zircolite.parallel import _truncate_filename
+        from zircolite.progress import shorten_filename
 
         name = "Archive-ForwardedEvents-2021-06-04-09-12-10-163.evtx"
-        short = _truncate_filename(name)
+        short = shorten_filename(name, 40)
         assert len(short) == 40
         assert short.startswith("Archive-Forwarded") and short.endswith("09-12-10-163.evtx")
-        assert _truncate_filename("short.evtx") == "short.evtx"
+        assert shorten_filename("short.evtx", 40) == "short.evtx"
 
     def test_board_rows_follow_the_workers(self, test_logger, tmp_path):
         """A worker's slot shows while its file runs and is free again once it returns."""

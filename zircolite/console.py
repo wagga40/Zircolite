@@ -513,7 +513,7 @@ def build_attack_summary(results: list[dict[str, Any]]) -> Panel | None:
 # DETECTION RESULTS TABLE
 # ============================================================================
 
-def build_detection_table(results: list[dict[str, Any]], title: str | None = None) -> Table:
+def build_detection_table(results: list[dict[str, Any]], title: str | None = None, *, width: int | None = None) -> Table:
     """
     Build a Rich Table showing detection results with severity, rule name,
     match count, and ATT&CK technique IDs. A correlation rule matches alerts
@@ -526,18 +526,20 @@ def build_detection_table(results: list[dict[str, Any]], title: str | None = Non
     Returns:
         Rich Table renderable
     """
+    compact = (console.width if width is None else width) <= 80
     table = Table(
         show_header=True,
         header_style="bold",
         border_style="dim",
         padding=(0, 1),
-        title=f"[bold cyan]{title}[/]" if title else None,
+        title=f"[bold cyan]{literal(title)}[/]" if title else None,
         expand=True,
     )
-    table.add_column("Severity", justify="center", width=14, no_wrap=True)
+    table.add_column("Severity", justify="center", width=9 if compact else 14, no_wrap=True)
     table.add_column("Rule", no_wrap=False, ratio=1)
-    table.add_column("Matches", justify="right", style="magenta", width=14)
-    table.add_column("ATT&CK", style="dim", width=22, no_wrap=True)
+    table.add_column("Matches", justify="right", style="magenta", width=None if compact else 14)
+    if not compact:
+        table.add_column("ATT&CK", style="dim", width=22, no_wrap=True)
 
     for result in results:
         level = result.get("rule_level", "unknown")
@@ -556,7 +558,13 @@ def build_detection_table(results: list[dict[str, Any]], title: str | None = Non
             attack_str = ", ".join(attack_ids)
 
         count_text = f"{count:,} alerts" if result.get("result_type") == "correlation" else f"{count:,}"
-        table.add_row(level_text, rule_title, count_text, attack_str)
+        rule_title = literal(rule_title)
+        if compact:
+            if attack_str:
+                rule_title += f"\n[dim]{attack_str}[/]"
+            table.add_row(level_text, rule_title, count_text)
+        else:
+            table.add_row(level_text, rule_title, count_text, attack_str)
 
     return table
 

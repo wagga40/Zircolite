@@ -245,9 +245,9 @@ summaries.
   existing one, or an append, is written in place, keeping hard links, permissions and
   named pipes.
 
-**Progress.** Every step before and after the rule loop reports `(step, done, total)` to
+**Progress.** Ingestion, rule evaluation and output steps report `(step, done, total)` to
 a `Reporter` (`progress.py`). In the main process that is `Steps`, one transient line with
-a bar and an estimate once the step knows its size. Reading counts records against the EVTX
+a count and a percentage once the step knows its size. Reading counts records against the EVTX
 chunk headers, or the offset in the file on disk; a member read from inside a zip has no
 offset and shows a spinner. A parallel worker writes the same reports into its slot of a
 `WorkerBoard` (shared memory for process workers), which the main process draws ten times a

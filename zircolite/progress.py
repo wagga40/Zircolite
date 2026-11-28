@@ -10,18 +10,16 @@ share the board through shared memory instead of sending messages.
 from collections.abc import MutableSequence, Sequence
 from typing import Any, Protocol, Self
 
+from rich.cells import cell_len, set_cell_size
 from rich.progress import (
     BarColumn,
     Progress,
     SpinnerColumn,
-    Task,
     TaskProgressColumn,
     TextColumn,
     TimeElapsedColumn,
-    TimeRemainingColumn,
 )
 from rich.table import Column
-from rich.text import Text
 
 from .console import console, is_quiet, literal
 
@@ -46,18 +44,19 @@ _CODES = {phase: code for code, phase in enumerate(PHASES)}
 _FIELDS = 5  # file index + 1 (0 when idle), phase code, done, total, events
 
 
+def shorten_filename(name: str, width: int) -> str:
+    """Rotated log names often differ only at the end. Keep both ends in view."""
+    if cell_len(name) <= width:
+        return name
+    tail = (width - 1) // 2
+    return set_cell_size(name, width - 1 - tail) + "…" + set_cell_size(name[::-1], tail)[::-1]
+
+
 class Reporter(Protocol):
     def __call__(self, phase: str, done: int = 0, total: int = 0, *,
                  events: int | None = None, item: str | None = None) -> None: ...
 
     def clear(self) -> None: ...
-
-
-class _Remaining(TimeRemainingColumn):
-    """Nothing, rather than ``-:--:--``, until there is an estimate."""
-
-    def render(self, task: Task) -> Text:
-        return Text("") if task.total is None or task.time_remaining is None else super().render(task)
 
 
 def _unknown_size(progress: Progress, task_id: Any) -> None:
@@ -77,15 +76,15 @@ def _update(progress: Progress, task_id: Any, total: int, **values: Any) -> None
 
 
 def step_progress(*, disable: bool = False) -> Progress:
-    """A transient progress line for one step at a time: a bar and an estimate once its size is known."""
+    """One transient line per active step. The bar uses the space left by its labels."""
     return Progress(
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
-        BarColumn(bar_width=40),
+        BarColumn(bar_width=None, table_column=Column(ratio=1)),
         TaskProgressColumn(),
         TextColumn("{task.fields[detail]}"),
         TimeElapsedColumn(),
-        _Remaining(),
+        expand=True,
         console=console,
         transient=True,
         disable=disable,
@@ -95,14 +94,13 @@ def step_progress(*, disable: bool = False) -> Progress:
 class Steps:
     """The main process's progress line, shown while a step runs.
 
-    The line is started on the first report and stopped by ``clear``, which
-    the rule loop calls before drawing its own display; log lines print above
-    it meanwhile. A new step restarts the clock; a new item in the same step,
-    the next file of a unified run, only renames it.
+    The first report starts the line and clear() takes it down before results
+    are printed. Each new phase restarts the clock.
     """
 
-    def __init__(self, *, disable: bool | None = None) -> None:
-        self.disable = is_quiet() if disable is None else disable
+    def __init__(self, *, source: str | None = None, disable: bool | None = None) -> None:
+        self.source = source
+        self.disable = (is_quiet() or not console.is_terminal) if disable is None else disable
         self._progress: Progress | None = None
         self._task: Any = None
         self._phase = ""
@@ -111,8 +109,15 @@ class Steps:
                  events: int | None = None, item: str | None = None) -> None:
         if self.disable:
             return
-        description = PHASE_LABELS.get(phase, phase) + (f" [cyan]{literal(item)}[/]" if item else "")
-        detail = "" if events is None else f"[magenta]{events:,}[/] events"
+        item = item or self.source
+        description = PHASE_LABELS.get(phase, phase)
+        detail = "" if events is None else f"{events:,} events"
+        if phase == "rules" and total:
+            detail = f"{done:,}/{total:,} rules"
+        if item:
+            # Leave room for the spinner, percent, elapsed time and column gaps.
+            width = max(8, console.width - cell_len(description) - len(detail) - 19)
+            description += f" [cyan]{literal(shorten_filename(item, width))}[/]"
         if self._progress is None:
             self._progress = step_progress()
             self._progress.start()
@@ -207,9 +212,10 @@ def worker_progress(*, name_width: int = 20, disable: bool = False) -> Progress:
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}", table_column=Column(width=name_width, no_wrap=True)),
         TextColumn("[cyan]{task.fields[phase]}[/]", table_column=Column(width=_ROW_LABEL_WIDTH, no_wrap=True)),
-        BarColumn(bar_width=30),
+        BarColumn(bar_width=None, table_column=Column(ratio=1)),
         TaskProgressColumn(),
         TextColumn("{task.fields[detail]}"),
+        expand=True,
         console=console,
         transient=True,
         disable=disable,

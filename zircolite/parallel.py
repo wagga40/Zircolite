@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import psutil
+from rich.cells import cell_len
 from rich.console import Group
 from rich.live import Live
 from rich.progress import (
@@ -36,33 +37,19 @@ from rich.progress import (
     TextColumn,
     TimeElapsedColumn,
 )
+from rich.table import Column
 
 from .console import console, literal
 from .detector import EVTX_MAGIC
 from .evtx_slices import CHUNK_MAGIC, CHUNK_SIZE, HEADER_SIZE, MAX_CHUNK_RECORDS
-from .progress import WorkerBoard, show_board, worker_progress
+from .progress import WorkerBoard, shorten_filename, show_board, worker_progress
 from .shutdown import is_shutdown_requested
 from .utils import cgroup_memory, estimate_input_size, visible_memory
 
 # How often the workers' board is read (matches Live refresh_per_second=10)
 _BOARD_POLL_SECONDS = 0.1
 
-# Max length for file name in per-file progress bar (truncate with ellipsis)
-_FILE_PROGRESS_NAME_MAX_LEN = 40
-
 PROCESS_MIN_TOTAL_MIB = 32
-
-
-def _truncate_filename(name: str) -> str:
-    """Shorten a file name for a progress row, cutting from the middle.
-
-    Rotated logs share long prefixes and differ near the end, so both ends stay.
-    """
-    max_len = _FILE_PROGRESS_NAME_MAX_LEN
-    if len(name) <= max_len:
-        return name
-    tail = (max_len - 1) // 2
-    return name[: max_len - 1 - tail] + "…" + name[-tail:]
 
 
 def _file_size(path: Path) -> int:
@@ -580,7 +567,9 @@ class MemoryAwareParallelProcessor:
         self.stats = ParallelStats()
         # The board names a file by its place in the list as given, before sorting.
         # A slice of a file (evtx_slices.EvtxSlice) names itself with its position.
-        shown = [_truncate_filename(getattr(path, "name", None) or Path(path).name) for path in file_list]
+        disable_progress = disable_progress or not console.is_terminal
+        name_width = max(12, console.width - 38)
+        shown = [shorten_filename(getattr(path, "name", None) or Path(path).name, name_width) for path in file_list]
         names = [literal(name) for name in shown]
         position = {str(path): index for index, path in enumerate(file_list)}
         finished: set[int] = set()
@@ -612,7 +601,7 @@ class MemoryAwareParallelProcessor:
         progress_main = Progress(
             SpinnerColumn(),
             TextColumn("[progress.description]{task.description}"),
-            BarColumn(bar_width=40),
+            BarColumn(bar_width=None, table_column=Column(ratio=1)),
             MofNCompleteColumn(),
             TextColumn("•"),
             TextColumn("[magenta]{task.fields[events]:,}[/] events"),
@@ -620,12 +609,13 @@ class MemoryAwareParallelProcessor:
             TextColumn("[yellow]{task.fields[workers]}[/] workers"),
             TextColumn("•"),
             TimeElapsedColumn(),
+            expand=True,
             console=console,
             transient=True,
             disable=disable_progress,
         )
 
-        progress_files = worker_progress(name_width=max(map(len, shown)), disable=disable_progress)
+        progress_files = worker_progress(name_width=max(map(cell_len, shown)), disable=disable_progress)
 
         def run_parallel_loop() -> None:
             nonlocal first_file_calibrated, inflight_bytes

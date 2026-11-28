@@ -25,26 +25,26 @@ from pathlib import Path
 from typing import Any
 
 # External libs - Rich for styled terminal output
+from rich.console import Group
 from rich.logging import RichHandler
 from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 
 # Rich argparse for colored --help output
 try:
-    from rich_argparse import RichHelpFormatter
+    from rich_argparse import RawDescriptionRichHelpFormatter
     _HAS_RICH_ARGPARSE = True
 except ImportError:
-    RichHelpFormatter = None  # type: ignore[assignment,misc]
+    RawDescriptionRichHelpFormatter = None  # type: ignore[assignment,misc]
     _HAS_RICH_ARGPARSE = False
 
 # Import from package
 from zircolite import (
-    LEVEL_PRIORITY,
     # YAML configuration
     ConfigLoader,
     DetectionResult,
-    DetectionStats,
     # Log type detection
     LogTypeDetector,
     MemoryTracker,
@@ -90,7 +90,12 @@ from zircolite.assets import (
 )
 from zircolite.config import RULE_LEVELS
 from zircolite.config_loader import TIMELINE_SCOPES
-from zircolite.console import literal, send_console_to_stderr
+from zircolite.console import (
+    literal,
+    make_severity_badge,
+    send_console_to_stderr,
+    sort_key_severity,
+)
 from zircolite.correlations import TIMESTAMP_FORMATS
 from zircolite.exports import ExportError, ExportSpool, write_spooled
 
@@ -154,10 +159,17 @@ ARCHIVE_PASSWORD_ENV = "ZIRCOLITE_ARCHIVE_PASSWORD"  # noqa: S105 -- a variable 
 
 def parse_arguments() -> argparse.Namespace:
     """Parse command line arguments."""
-    if _HAS_RICH_ARGPARSE:
-        parser = argparse.ArgumentParser(formatter_class=RichHelpFormatter)
-    else:
-        parser = argparse.ArgumentParser()
+    command = Path(sys.executable).name if getattr(sys, "frozen", False) else "python3 zircolite.py"
+    examples = (
+        "Examples (from the source checkout)\n"
+        f"  {command} -e tests/fixtures/sample_bitsadmin.evtx\n"
+        f"  {command} -e tests/fixtures -r rules/rules_windows_sysmon.json\n"
+        f"  {command} -e tests/fixtures/sample_bitsadmin.evtx --timeline"
+    )
+    parser = argparse.ArgumentParser(
+        usage="%(prog)s [-e PATH] [options]", description=examples,
+        formatter_class=RawDescriptionRichHelpFormatter if _HAS_RICH_ARGPARSE else argparse.RawDescriptionHelpFormatter,
+    )
 
     # Input files and filtering/selection options
     logs_input_args = parser.add_argument_group('📁 INPUT FILES AND FILTERING')
@@ -238,8 +250,8 @@ def parse_arguments() -> argparse.Namespace:
     config_formats_args = parser.add_argument_group('⚙️  ADVANCED CONFIGURATION')
     config_formats_args.add_argument("-c", "--config", help="JSON or YAML file containing field mappings and exclusions", type=str, default="config/config.yaml", action=_StoreGiven)
     config_formats_args.add_argument("-LE", "--logs-encoding", help="Encoding of the source files, for the formats read as text: Sysmon for Linux, Auditd, EVTXtract and CSV (XML uses the encoding declared in the document, JSON is read as UTF-8)", type=str)
-    config_formats_args.add_argument("-q", "--quiet", help="Quiet mode: suppress banner, progress, and info messages. Only the summary panel and errors are shown.", action='store_true')
-    config_formats_args.add_argument("--debug", help="Enable debug logging", action='store_true')
+    config_formats_args.add_argument("-q", "--quiet", help="Show the final results, warnings and errors. Suppress the banner and progress.", action='store_true')
+    config_formats_args.add_argument("--debug", help="Enable debug logging and show detailed scan metrics", action='store_true')
     config_formats_args.add_argument("-n", "--nolog", "--no-log", help="Don't create the log file or the detections output file (files requested explicitly with --template, --dbfile, --keepflat, --package or --timeline are still written)", action='store_true')
     config_formats_args.add_argument("-U", "--update-rules", help="Update rulesets in the 'rules' directory", action='store_true')
     config_formats_args.add_argument("-v", "--version", help="Display Zircolite version", action='store_true')
@@ -783,6 +795,7 @@ def _write_package(ctx: ProcessingContext, args: argparse.Namespace) -> bool:
         ctx.logger.error(f"[red]    [-] Cannot create the package: {literal(exc)}[/]")
         return False
     ctx.logger.info(f"[+] Package written to: {make_file_link(str(target))}")
+    ctx.written_reports.append(("Package", str(target)))
     return True
 
 
@@ -994,7 +1007,7 @@ def handle_templating(
                                             sources=getattr(ctx, "template_sources", None))
         succeeded = template_generator.run(
             results, spooled=_spooled_exports(ctx) if ctx.export_spool is not None else None)
-
+        ctx.written_reports.extend(("Export", path) for path in template_generator.written_outputs)
 
     if ctx.package:
         # A package the user asked for and did not get is a failed run
@@ -1025,45 +1038,14 @@ def collapse_results_by_rule(all_results: list[Any]) -> list[dict[str, Any]]:
     return list(collapsed.values())
 
 
-def print_stats(
-    memory_tracker: MemoryTracker,
-    start_time: float,
-    all_results: list[Any] | None = None,
-    files_processed: int = 0,
-    total_events: int = 0,
-    workers_used: int = 1,
-    filtered_events: int = 0,
-    time_filtered_events: int = 0,
-    event_filter_active: bool = False,
-    total_rules: int = 0,
-    outfile: str | None = None,
-    performance: dict | None = None,
-    timeline: tuple[str, TimelineStats, bool] | None = None,
-    timeline_scope: str = DEFAULTS["timeline_scope"],
-    timeline_incomplete_sources: list[str] | None = None,
-) -> None:
-    """Print final execution statistics with a Rich summary dashboard.
-
-    ``timeline`` is the destination, what was written and whether duplicates
-    were kept.
-    """
+def _performance_table(memory_tracker: MemoryTracker, processing_time: float, total_events: int,
+                       workers_used: int, performance: dict | None, filtered_events: int,
+                       time_filtered_events: int, event_filter_active: bool) -> Table:
+    summary_table = Table.grid(padding=(0, 1))
+    summary_table.add_column(style="dim")
+    summary_table.add_column()
     memory_tracker.sample()
     peak_memory, _ = memory_tracker.get_stats()
-    processing_time = performance["wall_seconds"] if performance else time.time() - start_time
-
-    # Build summary table
-    summary_table = Table(show_header=False, box=None, padding=(0, 2), expand=True)
-    summary_table.add_column("Metric", style="dim", width=16)
-    summary_table.add_column("Value", style="bold", ratio=1)
-
-    # ── Duration with phase breakdown ──
-    if processing_time >= 60:
-        time_str = f"{int(processing_time // 60)}m {int(processing_time % 60)}s"
-    else:
-        time_str = f"{processing_time:.1f}s"
-    summary_table.add_row("⏱  Duration", f"[yellow]{time_str}[/]")
-
-    # Phase timing breakdown
     if performance:
         summary_table.add_row("", "[dim]Stage times (summed across workers; stages can overlap):[/]" if workers_used > 1 else "[dim]Stage times:[/]")
         for name, seconds in performance["stage_seconds"].items():
@@ -1088,38 +1070,6 @@ def print_stats(
             summary_table.add_row("", "[dim]" + "; ".join(reasons) + "[/]")
         summary_table.add_row("Executor", performance["settings"]["executor_selected"])
 
-    # ── Files ──
-    if files_processed > 0:
-        summary_table.add_row("📁 Files", f"[cyan]{files_processed:,}[/]")
-
-    # ── Events with filter efficiency ──
-    # Report whenever a filter was active, not only when it dropped something:
-    # a silent line makes "dropped nothing" look like "never ran".
-    if total_events > 0:
-        events_text = f"[magenta]{total_events:,}[/]"
-        if event_filter_active:
-            total_scanned = total_events + filtered_events + time_filtered_events
-            match_rate = (total_events / total_scanned * 100) if total_scanned > 0 else 0
-            if filtered_events > 0:
-                events_text += (
-                    f" [dim]({filtered_events:,} filtered out — "
-                    f"{match_rate:.1f}% match rate)[/]"
-                )
-            else:
-                events_text += " [dim](0 filtered out — every event matched a rule's log source)[/]"
-        elif filtered_events > 0:
-            total_scanned = total_events + filtered_events + time_filtered_events
-            match_rate = (total_events / total_scanned * 100) if total_scanned > 0 else 0
-            events_text += f" [dim]({filtered_events:,} filtered out — {match_rate:.1f}% match rate)[/]"
-        summary_table.add_row("📊 Events", events_text)
-
-    # ── Time range ──
-    if time_filtered_events > 0:
-        summary_table.add_row(
-            "🕐 Time range", f"[dim]{time_filtered_events:,} events outside --after/--before[/]"
-        )
-
-    # ── Throughput ──
     if processing_time > 0 and total_events > 0:
         throughput = total_events / processing_time
         summary_table.add_row("⚡ Throughput", f"[green]{throughput:,.0f}[/] events/s")
@@ -1135,90 +1085,96 @@ def print_stats(
         scope = " (process tree)" if memory_tracker.complete_scope else " (incomplete process tree)"
         summary_table.add_row(memory_label, f"[cyan]{mem_str}[/]" + (scope if performance else ""))
 
-    # ── Detection summary ──
-    if all_results:
-        all_results = collapse_results_by_rule(all_results)
-        det_stats = DetectionStats()
-        for result in all_results:
-            level = result.get("rule_level", "unknown")
+    if event_filter_active or filtered_events:
+        scanned = total_events + filtered_events + time_filtered_events
+        fraction = f" ({total_events / scanned:.1%} of events passed the filters)" if scanned else ""
+        summary_table.add_row("Log source", f"{filtered_events:,} events filtered out{fraction}")
+    if time_filtered_events:
+        summary_table.add_row("Time range", f"{time_filtered_events:,} events outside --after/--before")
+    return summary_table
+
+
+def print_stats(
+    memory_tracker: MemoryTracker,
+    start_time: float,
+    all_results: list[Any] | None = None,
+    files_processed: int = 0,
+    total_events: int = 0,
+    workers_used: int = 1,
+    filtered_events: int = 0,
+    time_filtered_events: int = 0,
+    event_filter_active: bool = False,
+    total_rules: int = 0,
+    outfile: str | None = None,
+    performance: dict | None = None,
+    timeline: tuple[str, TimelineStats, bool] | None = None,
+    timeline_scope: str = DEFAULTS["timeline_scope"],
+    timeline_incomplete_sources: list[str] | None = None,
+    detailed: bool = False,
+    reports: list[tuple[str, str]] | None = None,
+    ruleset_load_failed: bool = False,
+) -> None:
+    """Print final execution statistics with a Rich summary dashboard.
+
+    ``timeline`` is the destination, what was written and whether duplicates
+    were kept.
+    """
+    processing_time = performance["wall_seconds"] if performance else time.time() - start_time
+    duration = (f"{int(processing_time // 60)}m {int(processing_time % 60)}s"
+                if processing_time >= 60 else f"{processing_time:.1f}s")
+    status = performance["status"] if performance else "complete"
+    color = {"complete": "green", "partial": "yellow", "interrupted": "yellow", "failed": "red"}[status]
+    body: list = [Text.assemble((f"Scan {status}", f"bold {color}"), (f"  ·  {duration}", "dim"))]
+    if ruleset_load_failed:
+        body.append("[yellow]Could not load all requested rulesets[/]")
+    failed_rules = sorted({title for record in (performance or {}).get("files", ())
+                           for title in record.get("rule_errors", {})})
+    if failed_rules:
+        rule_names = ", ".join(literal(title) for title in failed_rules[:3])
+        more = " …" if len(failed_rules) > 3 else ""
+        body.append(f"[yellow]Could not evaluate {len(failed_rules):,} rule(s): {rule_names}{more}[/]")
+
+    results = sorted(collapse_results_by_rule(all_results or []), key=sort_key_severity)
+    if len(results) > 5:
+        body.append("[dim]Top 5 matched rules[/]")
+    if results:
+        findings = Table.grid(padding=(0, 1), expand=True)
+        findings.add_column(no_wrap=True)
+        findings.add_column(ratio=1)
+        findings.add_column(justify="right")
+        for result in results[:5]:
             count = result.get("count", 0)
-            det_stats.add_detection(level, count, alerts=result.get("result_type") == "correlation")
-
-        detection_parts = []
-        if det_stats.critical > 0:
-            detection_parts.append(f"[bold red]{det_stats.critical} CRIT[/]")
-        if det_stats.high > 0:
-            detection_parts.append(f"[bold magenta]{det_stats.high} HIGH[/]")
-        if det_stats.medium > 0:
-            detection_parts.append(f"[bold yellow]{det_stats.medium} MED[/]")
-        if det_stats.low > 0:
-            detection_parts.append(f"[green]{det_stats.low} LOW[/]")
-        if det_stats.informational > 0:
-            detection_parts.append(f"[dim]{det_stats.informational} INFO[/]")
-
-        if detection_parts:
-            summary_table.add_row("🎯 Detections", " │ ".join(detection_parts))
-        else:
-            summary_table.add_row("🎯 Detections", "[dim]None[/]")
-
-        # Rule coverage bar
-        if total_rules > 0:
-            matched_rules = det_stats.total_rules_matched
-            coverage_pct = matched_rules / total_rules * 100
-            bar_w = 16
-            # Clamped: a stale total would otherwise render a bar wider than
-            # its column rather than simply reading oddly.
-            filled = min(bar_w, max(0, int(bar_w * matched_rules / total_rules)))
-            cov_bar = "\u2588" * filled + "\u2591" * (bar_w - filled)
-            summary_table.add_row(
-                "\U0001f4cf Coverage",
-                f"[cyan]{matched_rules}[/]/[cyan]{total_rules}[/] rules matched ({coverage_pct:.1f}%)  [dim]{cov_bar}[/]"
-            )
-
-        # Total matched events, and correlation alerts, which are not events
-        if det_stats.total_events or det_stats.total_alerts:
-            matched = []
-            if det_stats.total_events:
-                matched.append(f"[magenta]{det_stats.total_events:,}[/] events")
-            if det_stats.total_alerts:
-                matched.append(f"[magenta]{det_stats.total_alerts:,}[/] correlation alerts")
-            summary_table.add_row(
-                "🔍 Matched",
-                f"{' and '.join(matched)} across [cyan]{det_stats.total_rules_matched}[/] rules"
-            )
-
-        # Top-N detections by severity (most critical first)
-        sorted_results = sorted(
-            all_results,
-            key=lambda r: (LEVEL_PRIORITY.get(r.get("rule_level", "unknown").lower(), 5), -r.get("count", 0))
-        )
-        top_n = sorted_results[:5]
-        if top_n:
-            _level_abbrev = {
-                "critical": "CRIT", "high": "HIGH", "medium": " MED",
-                "low": " LOW", "informational": "INFO",
-            }
-            _level_style = {
-                "critical": "bold white on red", "high": "bold white on magenta",
-                "medium": "bold black on yellow", "low": "bold white on green",
-                "informational": "white on bright_black",
-            }
-            top_lines = []
-            for r in top_n:
-                level = r.get("rule_level", "unknown")
-                style = _level_style.get(level.lower(), "cyan")
-                title = r.get("title", "Unknown")
-                count = r.get("count", 0)
-                abbrev = _level_abbrev.get(level.lower(), level.upper()[:4])
-                if len(title) > 50:
-                    title = title[:47] + "..."
-                top_lines.append(f"[{style}]{abbrev}[/] {title} [dim]({count:,})[/]")
-            summary_table.add_row("\U0001f4cb Top Hits", top_lines[0])
-            for line in top_lines[1:]:
-                summary_table.add_row("", line)
+            if result.get("result_type") == "correlation":
+                unit = "correlation alert" if count == 1 else "correlation alerts"
+            else:
+                unit = "event match" if count == 1 else "event matches"
+            findings.add_row(make_severity_badge(result.get("rule_level", "unknown")),
+                             literal(result.get("title", "Unknown")), f"{count:,} {unit}")
+        body.append(findings)
+    elif not total_rules and timeline_scope == "all" and timeline is not None:
+        body.append("No rules evaluated")
+    elif status == "complete":
+        body.append("No detections")
     else:
-        summary_table.add_row("\U0001f3af Detections", "[dim]None[/]")
+        body.append("No matches reported before the scan ended")
 
+    counts = []
+    if total_rules:
+        ratio = len(results) / total_rules
+        percentage = "<0.1%" if 0 < ratio < 0.001 else f"{ratio:.1%}"
+        counts.append(f"{len(results):,}/{total_rules:,} rules matched ({percentage})")
+    counts.append(f"{total_events:,} {'event' if total_events == 1 else 'events'} processed")
+    files = "file" if files_processed == 1 else "files"
+    counts.append(f"{files_processed:,} {files}" + (" selected" if status != "complete" else ""))
+    body.append(Text("  ·  ".join(counts), style="dim"))
+
+    summary_table = Table.grid(padding=(0, 1), expand=True)
+    summary_table.add_column(style="dim")
+    summary_table.add_column(ratio=1, overflow="fold")
+    if outfile:
+        summary_table.add_row("Detections file", make_file_link(outfile))
+    for label, path in reports or ():
+        summary_table.add_row(label, make_file_link(path))
     if timeline is not None:
         destination, written, kept = timeline
         where = "stdout" if destination == "-" else make_file_link(destination)
@@ -1231,8 +1187,6 @@ def print_stats(
             summary_table.add_row("Timeline links",
                                   f"{written.unlinked:,} unlinked results, {written.unresolved:,} unresolved evidence references")
             summary_table.add_row("Timeline times", f"{written.unparsed:,} without a parseable time, listed last")
-            if total_rules == 0:
-                summary_table.add_row("", "No rules were evaluated.")
             if performance and performance["status"] in ("interrupted", "partial"):
                 reason = "interrupted" if performance["status"] == "interrupted" else "incomplete inputs or rule evaluation"
                 summary_table.add_row("Timeline status", f"[yellow]Partial ({reason})[/]")
@@ -1248,31 +1202,16 @@ def print_stats(
             summary_table.add_row("🕒 Timeline",
                                   f"[magenta]{written.rows:,}[/] rows → {where} [dim]({'; '.join(notes)})[/]")
 
-    # Section separator before summary
+    body.append(summary_table)
     print_section("Results")
+    console.print(Panel(Group(*body), title="[bold]Summary[/]", border_style=color, padding=(0, 1)))
 
-    # Print summary panel
-    console.print()
-    panel = Panel(
-        summary_table,
-        title="[bold]\u2728 Summary[/]",
-        border_style="cyan",
-        padding=(1, 2),
-        expand=True,
-    )
-
-    console.print(panel)
-
-    # ATT&CK Coverage panel - always full width, stacked below summary
-    if all_results:
-        attack_panel = build_attack_summary(all_results)
-        if attack_panel:
-            console.print(attack_panel)
-
-    # Output file location - prominent and always visible
-    if outfile:
-        console.print()
-        console.print(f"    [bold green]\u2192[/] Output: {make_file_link(outfile)}")
+    if attack_panel := build_attack_summary(results):
+        console.print(attack_panel)
+    if detailed:
+        details = _performance_table(memory_tracker, processing_time, total_events, workers_used, performance,
+                                     filtered_events, time_filtered_events, event_filter_active)
+        console.print(Panel(details, title="Performance details", border_style="dim", padding=(0, 1)))
 
 ################################################################
 # PROCESSING DISPATCH
@@ -2178,7 +2117,14 @@ def _main(memory_tracker, start_time) -> None:
         finalization_seconds += time.perf_counter() - finalization_start
         memory_tracker.stop()
         timeline_failed = timeline_spool is not None and timeline_stats is None
-        status = "interrupted" if is_shutdown_requested() else "failed" if strict_error is not None or processing_failed or not templating_ok or timeline_failed else "partial" if any(record["status"] in ("partial", "failed", "running") for record in ctx.performance_files) else "complete"
+        if is_shutdown_requested():
+            status = "interrupted"
+        elif strict_error is not None or processing_failed or not templating_ok or timeline_failed or ctx.detections_failed:
+            status = "failed"
+        elif rulesets_manager.ruleset_load_failed or any(record["status"] != "complete" for record in ctx.performance_files):
+            status = "partial"
+        else:
+            status = "complete"
         stages = aggregate_stages([*ctx.performance_files, ctx.parent_metrics.data])
         stages["setup"] += setup_seconds
         stages["finalization"] += finalization_seconds
@@ -2201,9 +2147,12 @@ def _main(memory_tracker, start_time) -> None:
         if args.performance_json:
             try:
                 write_performance_report(args.performance_json, performance)
+                ctx.written_reports.append(("Performance", args.performance_json))
             except (OSError, ValueError, TypeError) as exc:
                 logger.error(f"Could not write performance report: {literal(exc)}")
                 report_failed = True
+                if status != "interrupted":
+                    performance["status"] = "failed"
 
     if strict_error is not None:
         quit_on_error(
@@ -2216,11 +2165,9 @@ def _main(memory_tracker, start_time) -> None:
     interrupted = is_shutdown_requested()
     if interrupted:
         logger.info("[yellow][!] Shutdown complete.[/]")
-        if not (all_timeline and timeline_stats is not None):
-            sys.exit(130)
 
     # Print final stats with summary dashboard (always shown, even in quiet mode)
-    files_processed = len(log_list) if log_list else 1
+    files_processed = len(log_list or [])
     print_stats(
         memory_tracker,
         start_time,
@@ -2232,8 +2179,9 @@ def _main(memory_tracker, start_time) -> None:
         time_filtered_events=ctx.total_time_filtered_events,
         event_filter_active=ctx.event_filter is not None and ctx.event_filter.is_enabled,
         total_rules=len(ctx.rulesets) if ctx.rulesets else 0,
-        outfile=ctx.outfile if not ctx.no_output else None,
-        performance=performance,
+        outfile=ctx.outfile if ctx.detections_written and not ctx.detections_failed else None,
+        performance=performance, reports=ctx.written_reports, ruleset_load_failed=rulesets_manager.ruleset_load_failed,
+        detailed=bool(args.debug or args.performance_json),
         timeline=(args.timeline, timeline_stats, args.keep_duplicates) if timeline_stats is not None else None,
         timeline_scope=args.timeline_scope,
         timeline_incomplete_sources=(
@@ -2247,5 +2195,5 @@ def _main(memory_tracker, start_time) -> None:
 
     # A template that did not write is a failed run: whatever consumes that file
     # would otherwise read a stale one, or nothing, and call it success
-    if not templating_ok or report_failed or timeline_failed:
+    if not templating_ok or report_failed or timeline_failed or ctx.detections_failed:
         sys.exit(1)

@@ -671,35 +671,25 @@ class TestThreadSafeWriterConcurrency:
 class TestKeepflatContext:
     """Tests for _keepflat_context and _ThreadSafeWriter."""
 
-    def _make_ctx(self, tmp_path, keepflat=True):
-        logger = MagicMock()
-
-        class FakeCtx:
-            pass
-
-        ctx = FakeCtx()
-        ctx.keepflat = keepflat
-        ctx.logger = logger
-        return ctx
-
-    def test_yields_none_when_disabled(self, tmp_path):
-        ctx = self._make_ctx(tmp_path, keepflat=False)
+    def test_yields_none_when_disabled(self, make_processing_context):
+        ctx = make_processing_context(keepflat=False)
         with _keepflat_context(ctx) as kf:
             assert kf is None
 
-    def test_yields_file_handle_when_enabled(self, tmp_path, monkeypatch):
+    def test_yields_file_handle_when_enabled(self, tmp_path, monkeypatch, make_processing_context):
         monkeypatch.chdir(tmp_path)
-        ctx = self._make_ctx(tmp_path, keepflat=True)
+        ctx = make_processing_context(keepflat=True)
         with _keepflat_context(ctx) as kf:
             assert kf is not None
             kf.write(b'hello\n')
         flat_files = list(tmp_path.glob("flattened_events_*.json"))
         assert len(flat_files) == 1
         assert flat_files[0].read_bytes() == b'hello\n'
+        assert ctx.written_reports == [("Flattened events", flat_files[0].name)]
 
-    def test_thread_safe_wrapper(self, tmp_path, monkeypatch):
+    def test_thread_safe_wrapper(self, tmp_path, monkeypatch, make_processing_context):
         monkeypatch.chdir(tmp_path)
-        ctx = self._make_ctx(tmp_path, keepflat=True)
+        ctx = make_processing_context(keepflat=True)
         with _keepflat_context(ctx, thread_safe=True) as kf:
             assert isinstance(kf, _ThreadSafeWriter)
             kf.write(b'line1\n')
@@ -708,9 +698,9 @@ class TestKeepflatContext:
         assert len(flat_files) == 1
         assert flat_files[0].read_bytes() == b'line1\nline2\n'
 
-    def test_file_closed_after_context(self, tmp_path, monkeypatch):
+    def test_file_closed_after_context(self, tmp_path, monkeypatch, make_processing_context):
         monkeypatch.chdir(tmp_path)
-        ctx = self._make_ctx(tmp_path, keepflat=True)
+        ctx = make_processing_context(keepflat=True)
         handle = None
         with _keepflat_context(ctx) as kf:
             handle = kf
