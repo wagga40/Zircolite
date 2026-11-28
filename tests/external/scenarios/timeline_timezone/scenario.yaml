@@ -12,6 +12,8 @@ command:
   - "/data/output/zircolite.log"
   - "--timeline"
   - "/data/output/timeline.csv"
+  - "--timeline-scope"
+  - "detections"
   - "--timezone"
   - "Europe/Paris"
 expected_exit_code: 0

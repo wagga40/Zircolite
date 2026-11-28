@@ -482,7 +482,7 @@ build, and the only part of `gui/` that ships.
 `--timeline` renders and sorts rows in each working database's process. The main process
 merges the sorted runs into the final CSV or JSONL file. [Output formats and examples](Usage.md#timeline).
 
-With `--timeline-scope all`, `AllEventsPart` in `timeline_events.py` captures the original
+With the default scope, `all`, `AllEventsPart` in `timeline_events.py` captures the original
 event columns, then indexes reported hits by row ID and rule position in a per-part SQLite
 file. It walks the source records and the ordered hit index together to render one row per
 record. Unified ingestion records the last row ID of each file so equal filenames from
@@ -490,7 +490,7 @@ different directories keep distinct source references. Correlations resolve evid
 their working database. The merge orders equal timestamps by row type, source and ordinal
 and emits every collected occurrence.
 
-The default detection scope uses the following pipeline.
+`--timeline-scope detections` uses the following pipeline.
 
 - **Parts.** A `TimelinePart` joins the result sinks of one working database, beside the
   package's (`_execute_with_parts` in `processing.py`, and the worker for parallel runs).

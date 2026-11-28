@@ -70,11 +70,11 @@ python3 zircolite.py --events logs/ --ruleset ./sigma/rules/windows/process_crea
 # Every event and detection, for the Zircolite Viewer
 python3 zircolite.py --events logs/ --package
 
-# The detections as a timeline, for Timeline Explorer or a spreadsheet
+# Every ingested event in time order, for Timeline Explorer or a spreadsheet
 python3 zircolite.py --events logs/ --timeline
 
-# The full sequence of events, including activity around the detections
-python3 zircolite.py --events logs/ --timeline case.csv --timeline-scope all
+# One row per detection
+python3 zircolite.py --events logs/ --timeline detections.csv --timeline-scope detections
 ```
 
 With a binary, run `./Zircolite`; from source, prefix with `pdm run` (or `uv run`) unless

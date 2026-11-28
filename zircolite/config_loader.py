@@ -35,7 +35,7 @@ DEFAULT_BEFORE = "9999-12-12T23:59:59"
 DEFAULT_MEMORY_LIMIT_PERCENT = 85.0
 DEFAULT_PACKAGE_DIR = ""
 TIMELINE_SCOPES = ("detections", "all")
-DEFAULT_TIMELINE_SCOPE = "detections"
+DEFAULT_TIMELINE_SCOPE = "all"
 DEFAULT_TIMELINE_PROFILE = "standard"
 DEFAULT_TIMELINE_CONFIG = "config/timeline.yaml"
 DEFAULT_TIMEZONE = "UTC"
@@ -624,10 +624,10 @@ output:
   # A chronological .csv, .jsonl or .ndjson
   # file, or "-" for JSONL on stdout. Off when null.
   timeline: null  # Example: timeline.csv
-  timeline_scope: {DEFAULT_TIMELINE_SCOPE}  # detections, or all for every ingested record plus correlation alerts
+  timeline_scope: {DEFAULT_TIMELINE_SCOPE}  # all for every ingested record plus correlation alerts, or detections
   timeline_profile: {DEFAULT_TIMELINE_PROFILE}  # minimal, standard, full, or a profile of timeline_config
   timeline_config: {DEFAULT_TIMELINE_CONFIG}  # Profiles, column fields and Details settings
-  # Keep the rows that repeat a detection from another copy of the same log
+  # In detections scope, keep repeated rows from another copy of the same log
   keep_duplicates: false
   # Time zone of the timestamps: UTC, local, a quoted offset such as "+02:00",
   # or a name such as Europe/Paris. Rows are ordered by instant whatever it is.

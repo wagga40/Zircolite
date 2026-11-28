@@ -409,8 +409,8 @@ filters, not the rule matches.
 
 The filter is off:
 
-- with `--no-event-filter`, `event_filter.enabled: false` or `--package` (a package keeps
-  every event);
+- with `--no-event-filter`, `event_filter.enabled: false`, `--package` or an all-events
+  timeline (the default scope of `--timeline`);
 - for Sysmon for Linux and Auditd, which carry no Channel or EventID, unless
   `event_filter.filter_all_sources` is set;
 - while a correlation rule is loaded, since absence conditions and observation windows need
@@ -498,7 +498,8 @@ python3 zircolite.py --events logs/ --rule-status stable test \
   not widen the [event filter](#early-event-filtering).
 - A correlation is selected on its own status, tags and level. Its plan carries the
   conditions of the rules it refers to, so leaving those out does not change its alerts.
-- A selection that leaves no rule stops with exit code 1 and names the options used. A
+- An all-events timeline can still list the source records when selection removes every
+  loaded rule. Other runs stop with exit code 1 and name the options used. A
   tag that no loaded rule carries is reported, and an empty tag or `-R` filter is refused.
 - `--save-ruleset` writes every converted rule; status and tags stay in the file, so the
   selection applies again when it is loaded. `--test-rules` runs only the selected rules.
@@ -523,6 +524,36 @@ Pair one `--templateOutput` with each `--template` to write several at once. The
 write `timesketch-<RAND>.json` and `navigator-<RAND>.json` (or the name given to
 `--navigator-output`), so repeated exports never overwrite each other. Like `-c` and `-r`, they prefer a template of that name
 in the working directory's `templates/`.
+
+### Importing a Zircolite timeline into Timesketch
+
+This command produces the full investigative timeline and a detection feed for Timesketch.
+
+```shell
+python3 zircolite.py -e logs/ --timeline case.csv \
+    -t templates/exportForTimesketch.tmpl -T detections.jsonl
+```
+
+| File | What it contains | How to import it |
+|------|------------------|------------------|
+| `case.csv` | Every ingested record, including unmatched events, plus correlation alerts. One event that matches two rules has one row with `MatchCount` set to 2. | In Timesketch's header mapping, choose `Timestamp` for `datetime`, `EventTitle` for `message`, and the constant `Event time` for `timestamp_desc`. The standard profile also includes `Details`, `EventRef` and `EvidenceRefs`. |
+| `detections.jsonl` | One row per reported rule match or correlation alert. Two rules matching an event produce two rows. | The shipped template supplies `message` from the rule title, `datetime` from the configured `--timefield`, and `timestamp_desc` as `Event time`. |
+
+Timesketch requires an ISO 8601 event time. The native timeline retains unparseable
+timestamps at the end and reports their count. Review those rows before import.
+The `--timesketch` shortcut writes JSON lines with a `.json` suffix. Using `-T` as above
+gives the file the `.jsonl` extension the importer accepts.
+[Timesketch's import guide](https://timesketch.org/guides/user/import-from-json-csv/)
+
+`--timeline-scope` and `--timezone` apply to the native timeline file. Templates receive
+rule results and their matches. To compare Windows records across runs, use the original
+host, channel, event record ID and time. A template's `row_id`, when present, is local to
+the working database and can change when an all-events timeline disables early filtering.
+
+If the input already has a field named `message` or `datetime`, the shipped Timesketch
+template can emit that key twice. JSON readers that take the last value will use the raw
+source field, which can replace the rule title or the ISO event time. The CSV header mapping
+above lets you select these fields explicitly.
 
 ### Available templates
 

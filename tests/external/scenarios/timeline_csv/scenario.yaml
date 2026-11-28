@@ -1,4 +1,4 @@
-# --timeline writes every detection as one CSV row, in time order
+# The detections scope writes one CSV row per detection, in time order
 tags: [json, output]
 command:
   - "-e"
@@ -12,6 +12,8 @@ command:
   - "/data/output/zircolite.log"
   - "--timeline"
   - "/data/output/timeline.csv"
+  - "--timeline-scope"
+  - "detections"
 expected_exit_code: 0
 compare_files:
   - actual: /data/output/timeline.csv

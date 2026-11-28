@@ -919,11 +919,15 @@ class TestTimelineOptions:
 
         assert self._exit_code(self._argv(tmp_path, "-Y", str(settings))) == 1
 
-    @pytest.mark.parametrize("scope_flags,expected", [((), 2), (("--timeline-scope", "detections"), 0)])
-    def test_all_events_scope_uses_yaml_and_cli_precedence(self, tmp_path, scope_flags, expected):
+    @pytest.mark.parametrize("yaml_scope,scope_flags,expected", [
+        ("", (), 2), ("detections", (), 0), ("detections", ("--timeline-scope", "all"), 2),
+        ("all", ("--timeline-scope", "detections"), 0),
+    ])
+    def test_all_events_scope_uses_yaml_and_cli_precedence(self, tmp_path, yaml_scope, scope_flags, expected):
         timeline = tmp_path / "timeline.jsonl"
         settings = tmp_path / "run.yaml"
-        settings.write_text(f"output:\n  timeline: {timeline}\n  timeline_scope: all\n")
+        setting = f"  timeline_scope: {yaml_scope}\n" if yaml_scope else ""
+        settings.write_text(f"output:\n  timeline: {timeline}\n{setting}")
         argv = self._argv(tmp_path, "-Y", str(settings), *scope_flags, "--after", "2024-01-01T00:00:00")
         (tmp_path / "ruleset.json").write_text(json.dumps([{
             **self.RULES[0], "rule": ["SELECT * FROM logs WHERE Channel = 'Security' AND EventID = '999'"],
@@ -1092,8 +1096,8 @@ class TestTimelineOptions:
 
         assert self._exit_code(argv) == 2
 
-    @pytest.mark.parametrize("scope_flags", [(), ("--timeline-scope", "all")])
-    def test_an_interrupted_run_writes_the_rows_found(self, tmp_path, capsys, scope_flags):
+    @pytest.mark.parametrize("scope", ["detections", "all"])
+    def test_an_interrupted_run_writes_the_rows_found(self, tmp_path, capsys, scope):
         from zircolite.core import ZircoliteCore
         from zircolite.shutdown import request_shutdown, reset_shutdown_state
 
@@ -1104,7 +1108,8 @@ class TestTimelineOptions:
             execute(self, *args, **kwargs)
             request_shutdown()
 
-        argv = self._argv(tmp_path, "--timeline", str(timeline), *scope_flags, "--no-parallel", "--no-auto-mode", files=2)
+        argv = self._argv(tmp_path, "--timeline", str(timeline), "--timeline-scope", scope,
+                          "--no-parallel", "--no-auto-mode", files=2)
         try:
             with patch.object(ZircoliteCore, "execute_ruleset", first_file_then_interrupt):
                 assert self._exit_code(argv) == 130
@@ -1114,7 +1119,7 @@ class TestTimelineOptions:
         # One file was done when Ctrl+C came: its row is there, the other file's is not
         [row] = [json.loads(line) for line in timeline.read_text().splitlines()]
         assert row["Details"].startswith("CommandLine: whoami ")
-        if scope_flags:
+        if scope == "all":
             summary = capsys.readouterr().out.split("Summary")[-1]
             missed_index = 1 - int(row["Details"][-1])
             assert "Partial (interrupted)" in summary
@@ -1125,7 +1130,7 @@ class TestTimelineOptions:
 
         timeline = tmp_path / "timeline.csv"
         with patch.object(TimelinePart, "sink", lambda self, result: setattr(self, "_error", "disk full")):
-            assert self._exit_code(self._argv(tmp_path, "--timeline", str(timeline))) == 1
+            assert self._exit_code(self._argv(tmp_path, "--timeline", str(timeline), "--timeline-scope", "detections")) == 1
 
         assert not timeline.exists()
 

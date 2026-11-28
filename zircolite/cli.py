@@ -226,12 +226,12 @@ def parse_arguments() -> argparse.Namespace:
     output_formats_args.add_argument("-L", "--limit", "--limit-results", help=f"Discard rules matching more events than this (alerts, for a correlation rule), per input database: per file in per-file mode, across the whole corpus when the run uses one database (--unified-db, or auto mode choosing it) (default: {DEFAULTS['limit']}, i.e. no limit)", type=int, default=None)
 
     timeline_args = parser.add_argument_group('🕒 TIMELINE')
-    timeline_args.add_argument("--timeline", nargs="?", const=DEFAULT_TIMELINE, default=None, metavar="FILE", help=f"Write a chronological timeline: CSV, JSONL for a .jsonl or .ndjson name, or JSONL on stdout for '-' (default name: {DEFAULT_TIMELINE})")
+    timeline_args.add_argument("--timeline", nargs="?", const=DEFAULT_TIMELINE, default=None, metavar="FILE", help=f"Write every ingested event and correlation alert in time order by default: CSV, JSONL for a .jsonl or .ndjson name, or JSONL on stdout for '-' (default name: {DEFAULT_TIMELINE})")
     timeline_args.add_argument("--timeline-scope", choices=TIMELINE_SCOPES, default=None,
                                help=f"Timeline rows: detections, or all ingested records plus correlation alerts (default: {DEFAULTS['timeline_scope']})")
     timeline_args.add_argument("--timeline-profile", default=None, metavar="NAME", help=f"Timeline columns: minimal, standard, full, or a profile of --timeline-config (default: {DEFAULTS['timeline_profile']})")
     timeline_args.add_argument("--timeline-config", default=None, metavar="FILE", help=f"Timeline profiles, column fields and Details settings (default: {DEFAULTS['timeline_config']})")
-    timeline_args.add_argument("--keep-duplicates", action="store_true", help="Keep the timeline rows that repeat a detection from another copy of the same log")
+    timeline_args.add_argument("--keep-duplicates", action="store_true", help="Keep repeated detection rows with --timeline-scope detections. The all-events timeline keeps every collected copy.")
     timeline_args.add_argument("--timezone", default=None, metavar="TZ", help=f"Time zone of the timeline's timestamps: UTC, local, an offset such as +02:00, or a name such as Europe/Paris (default: {DEFAULTS['timezone']})")
 
     # Advanced configuration options
@@ -1039,7 +1039,7 @@ def print_stats(
     outfile: str | None = None,
     performance: dict | None = None,
     timeline: tuple[str, TimelineStats, bool] | None = None,
-    timeline_scope: str = "detections",
+    timeline_scope: str = DEFAULTS["timeline_scope"],
     timeline_incomplete_sources: list[str] | None = None,
 ) -> None:
     """Print final execution statistics with a Rich summary dashboard.

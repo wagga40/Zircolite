@@ -365,7 +365,7 @@ class TestTimelineParity:
         run_dir.mkdir()
         path = run_dir / name
         run_zircolite(run_dir, source, [*flags] if "-D" in flags else ["-j", *flags], ruleset=self.RULESET,
-                      extra=["--timeline", str(path), *extra], read=lambda _: None)
+                      extra=["--timeline", str(path), "--timeline-scope", "detections", *extra], read=lambda _: None)
         return path
 
     def _every_layout(self, tmp_path, name, extra=()):
@@ -431,7 +431,9 @@ class TestTimelineParity:
 
         assert result.returncode == 0, result.stderr
         rows = [json.loads(line) for line in result.stdout.splitlines()]
-        assert len(rows) == 6
+        assert len(rows) == 8
+        assert all(row["RowType"] == "event" for row in rows)
+        assert sum(row["MatchCount"] for row in rows) == 10
         assert "Summary" in result.stderr
 
 

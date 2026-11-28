@@ -650,16 +650,33 @@ with nested values as JSON text. `--csv` accepts a single ruleset.
 
 ### Timeline
 
-`--timeline` writes one row per detection by default. Add `--timeline-scope all` for a chronological record of all ingested activity across the selected files.
+`--timeline` writes one chronological row per ingested event, including events with zero rule matches. Each correlation alert gets its own row. To keep the previous one-row-per-detection export or its CSV schema, use `--timeline-scope detections` (YAML `output.timeline_scope: detections`).
 
 ```shell
 python3 zircolite.py -e logs/ --timeline                    # timeline.csv
 python3 zircolite.py -e logs/ --timeline case.jsonl --timeline-profile full
-python3 zircolite.py -e logs/ --timeline case.csv --timeline-scope all
+python3 zircolite.py -e logs/ --timeline detections.csv --timeline-scope detections
 python3 zircolite.py -e logs/ --timeline - | jq 'select(.Level == "high")'
 ```
 
-#### Detection timeline (default)
+#### All-events timeline
+
+The default scope, `all`, includes each successfully ingested record, even from a channel outside the selected rules. File selection and ingestion time bounds still apply. For a saved database, the timeline covers the rows already in its `logs` table. Two collected copies of the same record each get a row and a source reference, including copies with identical filenames in different directories.
+
+| Column | How to read it |
+|--------|----------------|
+| `RowType` | Filter to `event` to count physical source records. A `correlation` row records a rule alert at the time it fired. |
+| `EventTitle`, `Details` | The kind of activity and its relevant fields. For example, a PowerShell script-block record shows its script text even with zero detections. A custom layout can set its own `title`; other events use the available provider, channel, ID or type. |
+| `MatchCount`, `Level` | The number of distinct direct rule matches reported for an event, and the highest severity among them. Zero means no direct match was reported under the selected rules and limits. An informational match counts as one. |
+| `RuleTitle`, `RuleID`, `Matches` | The matching rules, highest severity first. JSONL includes structured rule metadata in `Matches`. |
+| `SourceFile`, `OriginalLogfile`, `EventRef` | In standard and full profiles, these identify the input, the recorded filename when available, and the event within this export. For database input, `SourceFile` identifies the database. |
+| `EvidenceRefs`, `EventCount`, `GroupKeys`, `WindowStart`, `WindowEnd` | In standard and full profiles, a correlation gives the contributing event references in evidence order, the number of supporting events, the group and the rule window. Evidence membership is independent of an event's direct match count. |
+
+For example, to investigate a PowerShell detection, find its host and timestamp in the CSV, filter to that host, then read the nearby `event` rows in time order. Leave zero-match rows visible to see surrounding logons, process starts and script blocks. Use `--timeline-profile full` with JSONL when you need every populated flattened field. Records with missing or malformed times appear last. The console reports event, match and correlation counts so they can be reconciled separately.
+
+To import all events into Timesketch, map the native CSV headers during import. For the separate detection feed, use the shipped template. [Timesketch import instructions](Advanced.md#importing-a-zircolite-timeline-into-timesketch)
+
+#### Detection timeline
 
 ![A live Security.evtx and its shadow copy each give detection rows; each part sorts its rows, the main process merges them in time order and drops the rows that repeat a record for the same rule; --timezone changes only how the timestamps are written](pics/timeline-merge.svg)
 
@@ -707,21 +724,6 @@ correlation alert's `Details` gives its event count, its group and its metric.
 `RecordID` read from (auditd's `type` stands in for `EventID`), and the `Details` settings.
 To change them or add a profile, point `--timeline-config` at a copy. A profile can also show
 any event field as a column of its own, named `%Field%`.
-
-#### All-events timeline
-
-Use `--timeline-scope all` (YAML `output.timeline_scope: all`) to include each successfully ingested record, even from a channel outside the selected rules. File selection and ingestion time bounds still apply. For a saved database, the timeline covers the rows already in its `logs` table. Two collected copies of the same record each get a row and a source reference. This also applies when the two filenames are identical in different directories.
-
-| Column | How to read it |
-|--------|----------------|
-| `RowType` | Filter to `event` to count physical source records. A `correlation` row records a rule alert at the time it fired. |
-| `EventTitle`, `Details` | The kind of activity and its relevant fields. For example, a PowerShell script-block record shows its script text even with zero detections. A custom layout can set its own `title`; other events use the available provider, channel, ID or type. |
-| `MatchCount`, `Level` | The number of distinct direct rule matches reported for an event, and the highest severity among them. Zero means no direct match was reported under the selected rules and limits. An informational match counts as one. |
-| `RuleTitle`, `RuleID`, `Matches` | The matching rules, highest severity first. JSONL includes structured rule metadata in `Matches`. |
-| `SourceFile`, `OriginalLogfile`, `EventRef` | In standard and full profiles, these identify the input, the recorded filename when available, and the event within this export. For database input, `SourceFile` identifies the database. |
-| `EvidenceRefs`, `EventCount`, `GroupKeys`, `WindowStart`, `WindowEnd` | In standard and full profiles, a correlation gives the contributing event references in evidence order, the number of supporting events, the group and the rule window. Evidence membership is independent of an event's direct match count. |
-
-For example, to investigate a PowerShell detection, find its host and timestamp in the CSV, filter to that host, then read the nearby `event` rows in time order. Leave zero-match rows visible to see surrounding logons, process starts and script blocks. Use `--timeline-profile full` with JSONL when you need every populated flattened field. Records with missing or malformed times appear last. The console reports event, match and correlation counts so they can be reconciled separately.
 
 ### Rule performance profiling
 
@@ -979,11 +981,11 @@ Directories are searched for these extensions plain and as `.gz`, `.bz2`, `.zip`
 
 | Option | Description |
 |--------|-------------|
-| `--timeline` | Write the detections as a [timeline](#timeline): CSV, JSON lines for `.jsonl` and `.ndjson`, JSON lines on stdout for `-` (default name `timeline.csv`) |
-| `--timeline-scope` | `detections` (default) or `all` to include every ingested record and its matches |
+| `--timeline` | Write a [timeline](#timeline) as CSV, JSON lines for `.jsonl` and `.ndjson`, or JSON lines on stdout for `-` (default name `timeline.csv`) |
+| `--timeline-scope` | `all` (default) includes every ingested record and correlation alert. Use `detections` for one row per detection. |
 | `--timeline-profile` | Columns: `minimal`, `standard` (default), `full`, or a profile of the timeline configuration |
 | `--timeline-config` | Timeline configuration (default `config/timeline.yaml`) |
-| `--keep-duplicates` | Keep the rows that repeat a detection from another copy of the same log |
+| `--keep-duplicates` | Keep duplicate detection rows in `detections` scope. The default scope keeps every collected copy. |
 | `--timezone` | Time zone of the timestamps: `UTC` (default), `local`, an offset such as `+02:00`, or a name such as `Europe/Paris` |
 
 Typed without `--timeline`, the other timeline options stop the run. In a run configuration they are
@@ -1057,6 +1059,6 @@ that cache never contains events or run metadata.
 | Code | Meaning |
 |------|---------|
 | `0` | The run completed, with or without detections. Files read only in part are named on the console |
-| `1` | The run did not happen or did not finish: no matching file, no rule loaded or left by the rule selection, a `--strict` parse error, an unreadable `--timefield` value or time bound, an inverted time range, a `--limit` of `0` or below `-1`, a missing template, a per-file database name (`save_a.json.db`) that already exists, a failing `--test-rules` case, a failed package, report or timeline, an invalid timeline configuration, or a configuration that cannot be honoured |
+| `1` | The run did not happen or did not finish: no matching file, no rule loaded, a selection that leaves zero rules outside an all-events timeline, a `--strict` parse error, an unreadable `--timefield` value or time bound, an inverted time range, a `--limit` of `0` or below `-1`, a missing template, a per-file database name (`save_a.json.db`) that already exists, a failing `--test-rules` case, a failed package, report or timeline, an invalid timeline configuration, or a configuration that cannot be honoured |
 | `2` | The command line cannot run as given: an unknown or conflicting flag, no events path, `--csv` with several rulesets, a `--csv-delimiter` longer than one character, `--all-transforms` with `--transform-category`, an output that is also an input or another output, `--dbfile` on an existing path or with parallel files, an unknown pipeline, a tag that is empty, holds a comma or starts or ends with a dot, an empty `--rulefilter`, a timeline option without `--timeline`, a timeline neither CSV nor JSON lines or with an unknown profile or time zone, `--timeline` with `--test-rules`, or a `--generate-config` that could not be written |
 | `130` | Interrupted with `Ctrl+C` |

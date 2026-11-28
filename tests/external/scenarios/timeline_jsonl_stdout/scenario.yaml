@@ -1,4 +1,4 @@
-# --timeline - streams JSON lines on stdout; everything else goes to stderr
+# The default timeline streams all four source records, including the unmatched service event
 tags: [json, output]
 command:
   - "-e"
@@ -10,4 +10,4 @@ command:
   - "--timeline"
   - "-"
 expected_exit_code: 0
-stdout_jsonl: 3
+stdout_jsonl: 4

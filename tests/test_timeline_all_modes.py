@@ -11,6 +11,26 @@ ROOT = Path(__file__).resolve().parents[1]
 CASE = ROOT / "tests/fixtures/timeline_all"
 
 
+@pytest.mark.requires_sigma
+def test_default_timeline_includes_unmatched_events_alongside_the_timesketch_template(tmp_path):
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "zircolite.py"), "-j", "-n", "--unified-db",
+         "-e", str(CASE / "inputs"), "-r", str(CASE / "rules.yml"), "--timeline", "-", "--timesketch"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    rows = [json.loads(line) for line in result.stdout.splitlines()]
+    assert len(rows) == 6
+    assert sorted(r["MatchCount"] for r in rows if r["RowType"] == "event") == [0, 0, 0, 0, 2]
+    alert, = [r for r in rows if r["RowType"] == "correlation"]
+    assert len(alert["EvidenceRefs"]) == 2
+
+    output, = tmp_path.glob("timesketch-*")
+    exported = [json.loads(line) for line in output.read_text().splitlines()]
+    assert sorted(r["message"] for r in exported) == ["PowerShell start", "Process start", "Repeated failed logons"]
+    assert all(r["datetime"] and r["timestamp_desc"] == "Event time" for r in exported)
+
+
 def timeline(tmp_path, *options, inputs=CASE / "inputs", rules=CASE / "rules.yml"):
     result = subprocess.run(
         [sys.executable, str(ROOT / "zircolite.py"), "-e", str(inputs), "-r", str(rules),
