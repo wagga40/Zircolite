@@ -692,6 +692,8 @@ class QueryScan:
     # Only a direct SELECT * can be skipped solely because its input is empty.
     # An aggregate projection can still emit one row, including COUNT(*) = 0.
     row_preserving: bool = False
+    # Each row is selected on its own merits (see ``is_per_row``).
+    per_row: bool = False
 
 
 _UNSCANNABLE = QueryScan(None, None, frozenset(), ())
@@ -726,13 +728,13 @@ def scan_query(sql: str, *, tokenize: Tokenizer | None = None) -> QueryScan:
         ),
         None,
     )
+    words = [text.upper() for kind, text in tokens if kind == "word"]
 
     def bounds(reader: _FieldReader) -> frozenset | None:
         # One try per reader on purpose: they recurse identically, so a shared
         # one would let the channel reader's blow-up decide the eventID answer.
         if where is None:
             return None
-        words = [text.upper() for kind, text in tokens if kind == "word"]
         if any(word in words for word in
                 (*_COMPOUND_KEYWORDS, "WITH", "JOIN", "BETWEEN")):
             return None
@@ -783,18 +785,20 @@ def scan_query(sql: str, *, tokenize: Tokenizer | None = None) -> QueryScan:
             return None
         return None if value is None else frozenset(value)
 
+    row_preserving = (
+        _peek_word(tokens, 0) == "SELECT"
+        and _peek(tokens, 1) == ("punct", "*")
+        and _peek_word(tokens, 2) == "FROM"
+        and _peek(tokens, 3)[1].lower() == "logs"
+        and _peek_word(tokens, 4) == "WHERE"
+    )
     scan = QueryScan(
         channels=bounds(_FieldReader("channel", _as_text)),
         eventids=bounds(_FieldReader("eventid", _as_int)),
         columns=_column_names(tokens),
         regex_patterns=_regex_patterns(tokens),
-        row_preserving=(
-            _peek_word(tokens, 0) == "SELECT"
-            and _peek(tokens, 1) == ("punct", "*")
-            and _peek_word(tokens, 2) == "FROM"
-            and _peek(tokens, 3)[1].lower() == "logs"
-            and _peek_word(tokens, 4) == "WHERE"
-        ),
+        row_preserving=row_preserving,
+        per_row=row_preserving and words.count("SELECT") == 1 and _CROSS_ROW_WORDS.isdisjoint(words),
     )
     _SCANS[sql] = scan
     return scan
@@ -805,7 +809,6 @@ def clear_scan_cache() -> None:
     _SCANS.clear()
     _NORMALIZED.clear()
     _CENSUS_BOUNDS.clear()
-    _PER_ROW.clear()
 
 
 def _constraints(queries: list[str], field: str) -> set | None:
@@ -867,7 +870,6 @@ def census_bounds(sql: str) -> tuple[frozenset | None, frozenset | None] | None:
 # Words that make a statement's answer depend on rows other than the one tested.
 _CROSS_ROW_WORDS = frozenset({"GROUP", "HAVING", "LIMIT", "OFFSET", "DISTINCT", "OVER", "WINDOW",
                               "ORDER", "WITH", "JOIN", "UNION", "INTERSECT", "EXCEPT"})
-_PER_ROW: dict[str, bool] = {}
 
 
 def is_per_row(sql: str) -> bool:
@@ -878,20 +880,11 @@ def is_per_row(sql: str) -> bool:
     lexer cannot read. Split the table in two and a per-row statement returns
     exactly the rows it returned on the whole, which ``row_preserving`` (a
     statement's input being empty) does not promise.
+
+    Part of the statement's scan, so a run that asks it of every rule before
+    cutting files into slices reads no SQL a second time.
     """
-    try:
-        return _PER_ROW[sql]
-    except KeyError:
-        pass
-    answer = False
-    if scan_query(sql).row_preserving:
-        try:
-            words = [text.upper() for kind, text in _typed_tokens(sql) if kind == "word"]
-        except _Unsupported:
-            words = None
-        answer = words is not None and words.count("SELECT") == 1 and _CROSS_ROW_WORDS.isdisjoint(words)
-    _PER_ROW[sql] = answer
-    return answer
+    return scan_query(sql).per_row
 
 
 class CensusIndex:

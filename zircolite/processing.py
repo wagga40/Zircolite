@@ -56,8 +56,8 @@ from .console import (
     print_section,
     sort_key_severity,
 )
-from .core import ZircoliteCore
-from .evtx_slices import SLICE_RECORDS, EvtxSlice, plan_files, slot_counts
+from .core import ZircoliteCore, regex_timeout_warning
+from .evtx_slices import SLICE_CHUNKS, SLICE_RECORDS, EvtxSlice, plan_files, slot_counts
 from .exports import ExportError, ExportPart, ExportPartRecord, ExportSpool
 from .extractor import EvtxExtractor
 from .formats import format_by_name
@@ -219,9 +219,38 @@ def create_zircolite_core(
     return ZircoliteCore(ctx.config, proc_config, logger=ctx.logger)
 
 
+class _WorkerWarnings(logging.Handler):
+    """What a worker would have told the user, kept for the main process to print.
+
+    Workers share one terminal, so their loggers write nowhere. A warning
+    still says that a rule or a field did not do what was asked of it, and
+    travels back with the database's result. A summary the main process draws
+    up for the whole run (``core.SUMMARY``) is left to it.
+    """
+
+    LIMIT = 20
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.messages: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.levelno != logging.WARNING or getattr(record, "summary", False):
+            return
+        message = record.getMessage()
+        if message not in self.messages and len(self.messages) < self.LIMIT:
+            self.messages.append(message)
+
+
+def _worker_warnings(core: ZircoliteCore) -> _WorkerWarnings | None:
+    return next((handler for handler in core.logger.handlers if isinstance(handler, _WorkerWarnings)), None)
+
+
 def create_worker_core(ctx: ProcessingContext, worker_id: int) -> ZircoliteCore:
-    """Create a ``ZircoliteCore`` with a silent logger for parallel workers."""
+    """Create a ``ZircoliteCore`` for a parallel worker: its logger prints nothing and keeps its warnings."""
     silent_logger = create_silent_logger(f"zircolite_worker_{worker_id}")
+    silent_logger.setLevel(logging.WARNING)
+    silent_logger.addHandler(_WorkerWarnings())
     proc_config = ProcessingConfig(
         time_after=ctx.time_after_str,
         time_before=ctx.time_before_str,
@@ -1173,6 +1202,11 @@ def process_single_file_worker(
 
         core = thread_local.core
         core.metrics = metrics
+        warnings = _worker_warnings(core)
+        if warnings is not None:
+            warnings.messages.clear()
+        # A worker's core counts for every database it has read.
+        timeouts_before = dict(core.regex_timeouts)
         if progress_board is not None and progress_files is not None:
             worker = progress_slot if progress_slot is not None else thread_local.worker_id
             slot = progress_board.slot(worker, progress_files.get(str(log_file), -1))
@@ -1232,7 +1266,9 @@ def process_single_file_worker(
         core.load_ruleset_from_var(ctx.rulesets)
         core.full_results = []
 
-        progress_callback = None if slot is None else (lambda done, total: slot("rules", done, total))
+        # One write to the board per rule would be much of what a small database costs.
+        progress_callback = None if slot is None else (
+            lambda done, total: slot("rules", done, total) if not done % 32 or done == total else None)
         spool_output = spool_dir is not None
         file_results = []
         result_path = None
@@ -1316,6 +1352,10 @@ def process_single_file_worker(
             # the end of its run is discarded; carry it out for aggregation.
             "rules_in_error": dict(core.rules_in_error),
             "rounded_integer_fields": sorted(core.rounded_integer_fields),
+            "regex_timeouts": {title: count - timeouts_before.get(title, 0)
+                               for title, count in core.regex_timeouts.items()
+                               if count > timeouts_before.get(title, 0)},
+            "warnings": list(warnings.messages) if warnings is not None else [],
             "performance": core.metrics.data,
             "package_part": package_record,
             "package_error": package_error or finish_error,
@@ -1620,20 +1660,26 @@ def _work_items(ctx: ProcessingContext, input_type: str, file_list: list[Path],
     file, which takes seconds on a large corpus that is not cached, so
     ``report`` shows the bytes scanned so far.
     """
-    records = SLICE_RECORDS
+    records, chunks = SLICE_RECORDS, SLICE_CHUNKS
     if not _slicing_possible(ctx, input_type):
         return list(file_list)
-    slots = slot_counts(file_list, records)
+    slots = slot_counts(file_list, records, chunks)
     if not any(slots) or not _rules_per_row(ctx):
         return list(file_list)
     if report is not None:
         report("slicing")
     progress = None if report is None else partial(_planning_progress, report, len(file_list))
     items: list[Any] = []
-    plans = plan_files(file_list, records=records, progress=progress, slots=slots)
+    plans = plan_files(file_list, records=records, progress=progress, slots=slots, chunks=chunks)
     for path, slices in zip(file_list, plans, strict=True):
         items.extend(slices or [path])
     return items
+
+
+def plan_work_items(ctx: ProcessingContext, input_type: str, file_list: list[Path]) -> list[Any]:
+    """What a parallel run hands its workers for ``file_list``, showing the planning step if it reads headers."""
+    with Steps() as steps:
+        return _work_items(ctx, input_type, file_list, steps)
 
 
 def _merge_slices(group: list[dict | None], spool_dir: str | None) -> dict[str, Any]:
@@ -1664,8 +1710,13 @@ def process_parallel_streaming(
     extractor: EvtxExtractor | None,
     args: argparse.Namespace,
     recommended_workers: int | None = None,
+    work_list: list[Any] | None = None,
 ) -> tuple[Any, ...]:
-    """Process files in parallel using memory-aware parallel processor."""
+    """Process files in parallel using memory-aware parallel processor.
+
+    ``work_list`` is what ``plan_work_items`` gave for these files, when the
+    caller already asked: a single file is worth workers only once it is cut.
+    """
     _validate_output_path(ctx, file_list)
 
     executor_kind = getattr(args, "executor", None) or "thread"
@@ -1682,12 +1733,11 @@ def process_parallel_streaming(
         executor=executor_kind,
     )
 
-    if len(file_list) < 2:
-        return process_perfile_streaming(ctx, file_list, input_type, extractor, args)
-
     # What the workers process: files, and slices of the biggest EVTX files.
-    with Steps() as steps:
-        work_list = _work_items(ctx, input_type, file_list, steps)
+    if work_list is None:
+        work_list = plan_work_items(ctx, input_type, file_list)
+    if len(work_list) < 2:
+        return process_perfile_streaming(ctx, file_list, input_type, extractor, args)
 
     if ctx.package_spool is not None:
         # Set before the payload is captured below: process workers get a copy.
@@ -1948,10 +1998,21 @@ def process_parallel_streaming(
 
     rules_in_error: dict = {}
     rounded_fields: set[str] = set()
+    regex_timeouts: dict[str, int] = {}
+    # What workers warned about, with the number of databases that did.
+    worker_warnings: dict[str, int] = {}
     for file_data in results_list:
         if isinstance(file_data, dict):
             rules_in_error.update(file_data.get("rules_in_error") or {})
             rounded_fields.update(file_data.get("rounded_integer_fields") or ())
+            for title, count in (file_data.get("regex_timeouts") or {}).items():
+                regex_timeouts[title] = regex_timeouts.get(title, 0) + count
+            for message in file_data.get("warnings") or ():
+                worker_warnings[message] = worker_warnings.get(message, 0) + 1
+    for message, count in worker_warnings.items():
+        ctx.logger.warning(message if count == 1 else f"{message} [dim]({count} databases)[/]")
+    if regex_timeouts:
+        ctx.logger.warning(regex_timeout_warning(regex_timeouts))
     if rounded_fields:
         ctx.logger.warning(rounded_integer_warning(rounded_fields))
     if rules_in_error:

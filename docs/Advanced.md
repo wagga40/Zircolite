@@ -324,7 +324,7 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    A([Per-file run of<br/>several files]) --> B{{"Under 1 GB free?"}}
+    A([Per-file run of several files,<br/>or of one EVTX file in slices]) --> B{{"Under 1 GB free?"}}
     B -->|no| W{{"2+ workers affordable?"}}
     W -->|yes| L{{"Largest file's estimate over<br/>60% of usable RAM?"}}
     L -->|no| Y[Parallel]
@@ -338,10 +338,16 @@ flowchart LR
     class N no
 ```
 
-In a parallel run, an EVTX file of 131,072 records or more is cut into slices of about
-65,536 records, each a working database, so one big file no longer keeps a single worker
-busy after the others finish. The detections still list each rule once per file. This
-happens when the ruleset and outputs allow it ([slices](Internals.md#slices-of-large-evtx-files)).
+In a parallel run, a large EVTX file is cut into slices of about 65,536 records or 128 MiB,
+whichever a slice reaches first, each a working database, so one big file no longer keeps a
+single worker busy after the others finish. The detections still list each rule once per
+file. This happens when the ruleset and outputs allow it
+([slices](Internals.md#slices-of-large-evtx-files)).
+
+**One large file** is read the same way: a single EVTX file holding two slices or more goes
+to worker processes rather than through one core. Its row IDs are then unique and increasing
+rather than consecutive, as for any sliced file, and its memory follows the worker count
+([Memory usage](#memory-usage)). `--no-parallel` reads it whole, in one database.
 
 **Overriding it:**
 
@@ -358,9 +364,10 @@ the run stays per-file; when auto mode picks unified, add `--no-auto-mode`.
 
 ### Parallel processing
 
-`--executor auto` runs files in separate processes when there are at least two, they hold
-32 MiB or more in total, and CPU and RAM allow two process workers or more; otherwise it uses
-threads, as does `--no-auto-mode`. Processes are much faster on large inputs, because
+`--executor auto` runs files in separate processes when there are at least two, or one EVTX
+file in two slices or more, they hold 32 MiB or more in total, and CPU and RAM allow two
+process workers or more; otherwise it uses threads, as does `--no-auto-mode`. Processes are
+much faster on large inputs, because
 ingestion and rule matching are Python-heavy, but each one loads the ruleset and costs an
 interpreter's memory (128 MB plus its file's estimate). `--executor process` keeps a run of
 several files per-file and parallel even where auto mode would unify it. `--no-parallel`,
@@ -378,9 +385,20 @@ The parallel path also:
 
 ### Memory usage
 
-Per-file runs free each database after its file; parallel runs hold one per worker. To use
-less memory, keep working databases on disk (`--working-db disk`), run fewer workers, and
-skip irrelevant files and events with the filters below. Memory is sampled, so the peak shown in [Summary](Usage.md#terminal) can miss a short spike.
+Per-file runs free each database after its file; parallel runs hold one per worker, beside
+about 130 MiB of interpreter and ruleset each. To use less memory, keep working databases on
+disk (`--working-db disk`), run fewer workers (`--parallel-workers`), and skip irrelevant
+files and events with the filters below. Memory is sampled, so the peak shown in
+[Summary](Usage.md#terminal) can miss a short spike.
+
+**Forwarded events.** On logs collected by Windows Event Forwarding with rendered text,
+about half of every working database is the `Message` each event carries, a rendering of
+fields the event already has. Few rules read `Message`: two of the default ruleset, both
+for MSSQL events of the Application channel, and at most five of any other shipped Windows
+ruleset. Where neither the rendered text nor those rules matter, add `RenderingInfo` to
+`exclusions` in the [field configuration](Usage.md#field-mappings-exclusions-and-aliases).
+The whole rendered block is then dropped at ingestion, `Message` and the rendered level,
+task, opcode and keyword names, from detections, timelines and packages as well.
 
 ## Filtering
 

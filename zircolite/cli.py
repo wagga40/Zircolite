@@ -108,6 +108,7 @@ from zircolite.processing import (
     check_output_paths,
     create_extractor,
     expand_db_path,
+    plan_work_items,
     process_db_input,
     process_parallel_streaming,
     process_perfile_streaming,
@@ -1471,6 +1472,18 @@ def _run_processing(
     ]
     force_sequential = bool(sequential_reasons)
 
+    # A single file is worth workers only if it holds slices for them, and
+    # only processes read slices side by side: threads would queue on the GIL.
+    work_list: list[Any] | None = None
+    requested_executor = getattr(args, "executor", "thread")
+    if (len(file_list) == 1 and not args.unified_db and not getattr(args, "no_parallel", False)
+            and not force_sequential
+            and (requested_executor == "process" or (requested_executor == "auto" and not args.no_auto_mode))):
+        planned = plan_work_items(ctx, input_type, file_list)
+        if len(planned) > 1:
+            work_list = planned
+    sliced: dict[str, Any] = {} if work_list is None else {"work_items": work_list}
+
     # A correlation only sees the events of its database, and per-file and
     # parallel modes give every file a database of its own.
     unified_for_correlations = False
@@ -1498,7 +1511,7 @@ def _run_processing(
     if not args.no_auto_mode and not args.unified_db:
         recommended_mode, reason, stats = analyze_files_and_recommend_mode(
             file_list, getattr(args, "executor", "thread"),
-            auto_mode=True, max_workers=getattr(args, "parallel_workers", None),
+            auto_mode=True, max_workers=getattr(args, "parallel_workers", None), **sliced,
         )
         forced_workers = getattr(args, 'parallel_workers', None)
         print_mode_recommendation(
@@ -1511,7 +1524,7 @@ def _run_processing(
             if stats.get('parallel_recommended', False):
                 use_parallel = True
                 parallel_workers = stats.get('parallel_workers', 1)
-            elif forced_workers and forced_workers > 1 and len(file_list) > 1:
+            elif forced_workers and forced_workers > 1 and (len(file_list) > 1 or work_list):
                 use_parallel = True
                 parallel_workers = forced_workers
     elif args.unified_db:
@@ -1522,10 +1535,10 @@ def _run_processing(
         logger.info(f"[+] [cyan]Database mode:[/] [green]UNIFIED[/] ({reason})")
         logger.info("")
     else:
-        if not getattr(args, 'no_parallel', False) and not force_sequential and len(file_list) > 1:
+        if not getattr(args, 'no_parallel', False) and not force_sequential and (len(file_list) > 1 or work_list):
             _, _, stats = analyze_files_and_recommend_mode(
                 file_list, getattr(args, "executor", "thread"),
-                auto_mode=False, max_workers=getattr(args, "parallel_workers", None),
+                auto_mode=False, max_workers=getattr(args, "parallel_workers", None), **sliced,
             )
             forced_workers = getattr(args, 'parallel_workers', None)
             if stats.get('parallel_recommended', False):
@@ -1551,9 +1564,13 @@ def _run_processing(
         logger.info("")
 
     # Streaming processing (single-pass pipeline)
-    if (getattr(args, 'executor', 'thread') == 'process' and len(file_list) > 1
+    if (getattr(args, 'executor', 'thread') == 'process' and (len(file_list) > 1 or work_list)
             and not args.unified_db and not args.no_parallel and not force_sequential):
         use_parallel = True
+    if work_list is not None and not (use_parallel and stats.get("executor") == "process"):
+        # No process pool for its slices: the file is read whole.
+        work_list = None
+        use_parallel = False
     if use_parallel:
         # The workload analysis sized its worker count for this executor.
         args.executor, executor_reason = stats["executor"], stats["executor_reason"]
@@ -1571,9 +1588,9 @@ def _run_processing(
         sys.exit(2)
 
     ctx.parent_metrics.data["seconds"]["setup"] += time.perf_counter() - phase_setup_end
-    if use_parallel and not args.unified_db and len(file_list) > 1:
+    if use_parallel and not args.unified_db and (len(file_list) > 1 or work_list):
         zircolite_core, all_results = process_parallel_streaming(
-            ctx, file_list, input_type, extractor, args, parallel_workers
+            ctx, file_list, input_type, extractor, args, parallel_workers, work_list=work_list
         )
     elif args.unified_db:
         zircolite_core, all_results = process_unified_streaming(

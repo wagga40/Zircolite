@@ -220,7 +220,7 @@ def _analyse(queries: tuple[str, ...]) -> None:
 def _scan_entry(scan: QueryScan) -> list[Any]:
     return [None if scan.channels is None else sorted(scan.channels),
             None if scan.eventids is None else sorted(scan.eventids),
-            sorted(scan.columns), list(scan.regex_patterns), scan.row_preserving]
+            sorted(scan.columns), list(scan.regex_patterns), scan.row_preserving, scan.per_row]
 
 
 def _lines(index: dict[str, str], recovered: dict[str, tuple[bytes, bytes]]) -> Iterator[bytes]:
@@ -287,16 +287,16 @@ def _strings(values: Any) -> frozenset[str]:
 
 
 def _decode_scan(entry: Any) -> QueryScan:
-    channels, eventids, columns, patterns, row_preserving = entry
+    channels, eventids, columns, patterns, row_preserving, per_row = entry
     if eventids is not None and (not isinstance(eventids, list) or not all(type(value) is int for value in eventids)):
         raise ValueError("bad eventids")
     if not isinstance(patterns, list) or not all(isinstance(value, str) for value in patterns):
         raise ValueError("bad patterns")
-    if not isinstance(row_preserving, bool):
+    if not isinstance(row_preserving, bool) or not isinstance(per_row, bool):
         raise ValueError("bad row_preserving")
     return QueryScan(None if channels is None else _strings(channels),
                      None if eventids is None else frozenset(eventids),
-                     _strings(columns), tuple(patterns), row_preserving)
+                     _strings(columns), tuple(patterns), row_preserving, per_row)
 
 
 def _decode_metadata(meta: bytes) -> tuple[str | None, QueryScan, QueryScan, QueryScan | None]:

@@ -24,6 +24,7 @@ from zircolite.evtx_slices import (
     plan_files,
     plan_slices,
     slice_header,
+    slot_counts,
 )
 from zircolite.package_spool import rule_index
 from zircolite.processing import ProcessingContext, process_parallel_streaming
@@ -236,6 +237,37 @@ class TestPlan:
         assert plan_files([short, roomy], records=records) == [[], []]
         assert set(scanned) == {"roomy.evtx"}
 
+    def test_a_slice_closes_on_its_size_before_its_record_count(self, tmp_path):
+        """Bulky records fill a database long before 65,536 of them are read."""
+        path = _evtx(tmp_path / "bulky.evtx", [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5)])
+        slices = plan_slices(path, records=100, chunks=2)
+        assert [s.chunks for s in slices] == [(0, 1), (2, 3), (4,)]
+        assert [(s.row_id_base, s.records) for s in slices] == [(0, 2), (2, 2), (4, 1)]
+
+    def test_whichever_bound_comes_first_closes_the_slice(self, tmp_path):
+        path = _evtx(tmp_path / "mixed.evtx", [(1, 4), (5, 5), (6, 6), (7, 7), (8, 11), (12, 12)])
+        assert [s.chunks for s in plan_slices(path, records=4, chunks=2)] == [(0,), (1, 2), (3, 4), (5,)]
+        # Past the records every chunk holds, the size bound changes nothing.
+        assert plan_slices(path, records=4, chunks=6) == plan_slices(path, records=4)
+
+    def test_a_file_under_two_slices_of_either_kind_is_read_whole(self, tmp_path):
+        path = _evtx(tmp_path / "three.evtx", [(1, 1), (2, 2), (3, 3)])
+        assert plan_slices(path, records=100, chunks=2) == []
+        assert [s.chunks for s in plan_slices(path, records=100, chunks=1)] == [(0,), (1,), (2,)]
+
+    def test_a_file_without_one_trustworthy_chunk_header_is_read_whole(self, tmp_path):
+        """Nothing says where the parser starts, however many chunks there are."""
+        path = _evtx(tmp_path / "untrusted.evtx", ["insane"] * 5)
+        assert plan_slices(path, records=100, chunks=2) == []
+        assert plan_slices(path, records=2, chunks=2) == []
+
+    def test_a_file_big_enough_for_two_slices_by_size_is_scanned(self, tmp_path):
+        short = _evtx(tmp_path / "short.evtx", [(1, 2), (3, 4), (5, 6)])
+        roomy = _evtx(tmp_path / "roomy.evtx", [(1, 2), (3, 4), (5, 6), (7, 8)])
+        records = 10 * MAX_CHUNK_RECORDS
+        assert slot_counts([short, roomy], records) == [0, 0]
+        assert slot_counts([short, roomy], records, chunks=2) == [0, 4]
+
     def test_a_stop_leaves_every_file_whole(self, tmp_path, monkeypatch):
         from zircolite import evtx_slices
 
@@ -371,7 +403,8 @@ RULES = [
 ]
 
 
-def _run(tmp_path, field_mappings_file, test_logger, default_args_config, files, executor, name, *, all_events=False):
+def _run(tmp_path, field_mappings_file, test_logger, default_args_config, files, executor, name, *, all_events=False,
+         work_list=None):
     outfile = tmp_path / f"{name}.json"
     ctx = ProcessingContext(
         config=field_mappings_file, logger=test_logger, no_output=False,
@@ -389,7 +422,8 @@ def _run(tmp_path, field_mappings_file, test_logger, default_args_config, files,
         columns = all_scope_columns(presentation.profiles["standard"], "standard", "jsonl")
         ctx.timeline_spool = TimelineSpool(str(tmp_path), columns, presentation, fmt="jsonl", scope="all",
                                          rule_keys=rule_index(RULES))
-    process_parallel_streaming(ctx, files, "evtx", None, default_args_config, recommended_workers=2)
+    extra = {} if work_list is None else {"work_list": work_list}
+    process_parallel_streaming(ctx, files, "evtx", None, default_args_config, recommended_workers=2, **extra)
     if all_events:
         assert not ctx.timeline_errors
         stats = build_timeline(ctx.timeline_spool, ctx.timeline_parts, str(tmp_path / f"{name}.jsonl"))
@@ -439,6 +473,50 @@ def test_a_sliced_file_reports_as_one(tmp_path, monkeypatch, field_mappings_file
         assert all({k: v for k, v in match.items() if k != "row_id"}
                    == {k: v for k, v in result["matches"][0].items() if k != "row_id"}
                    for match in result["matches"])
+
+
+@pytest.mark.parametrize("executor", ["thread", "process"])
+def test_a_single_file_is_sliced_like_one_of_many(tmp_path, monkeypatch, field_mappings_file, test_logger,
+                                                  default_args_config, executor):
+    """One input is no reason to read a big file on one core."""
+    big = _evtx(tmp_path / "big.evtx", [None] * 7)
+    monkeypatch.setattr(processing, "plan_files", lambda paths, **_: [[] for _ in paths])
+    whole = _run(tmp_path, field_mappings_file, test_logger, default_args_config, [big], executor, "whole")
+    planned = []
+
+    def recording_plan(paths, **options):
+        planned.extend(plan_files(paths, **options))
+        return planned[-len(paths):]
+
+    monkeypatch.setattr(processing, "plan_files", recording_plan)
+    monkeypatch.setattr(processing, "SLICE_RECORDS", 2)
+    sliced = _run(tmp_path, field_mappings_file, test_logger, default_args_config, [big], executor, "sliced")
+    assert planned and len(planned[0]) > 1, "the single file must be cut"
+
+    def entries(results):
+        return Counter((r["title"], r["matches"][0]["OriginalLogfile"], r["count"]) for r in results)
+
+    assert entries(sliced) == entries(whole) == Counter({("Every event", "big.evtx", 7): 1,
+                                                         ("Bitsadmin", "big.evtx", 7): 1})
+    for result in sliced:
+        row_ids = [match["row_id"] for match in result["matches"]]
+        assert row_ids == sorted(set(row_ids)) and len(row_ids) == result["count"]
+
+
+def test_a_work_list_the_caller_planned_is_not_planned_again(tmp_path, monkeypatch, field_mappings_file,
+                                                             test_logger, default_args_config):
+    big = _evtx(tmp_path / "big.evtx", [None] * 7)
+    work_list = plan_slices(big, records=2)
+    assert len(work_list) > 1
+
+    def never(paths, **_):
+        raise AssertionError("the chunk headers were read a second time")
+
+    monkeypatch.setattr(processing, "plan_files", never)
+    monkeypatch.setattr(processing, "slot_counts", never)
+    results = _run(tmp_path, field_mappings_file, test_logger, default_args_config, [big], "thread", "given",
+                   work_list=work_list)
+    assert sorted((r["title"], r["count"]) for r in results) == [("Bitsadmin", 7), ("Every event", 7)]
 
 
 def test_the_run_says_how_many_workers_and_slices_it_starts(tmp_path, monkeypatch, field_mappings_file,

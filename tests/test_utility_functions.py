@@ -430,6 +430,38 @@ class TestAnalyzeFilesAndRecommendMode:
         assert mode == "per-file"
         assert "Single file" in reason
 
+    def test_one_file_in_slices_is_sized_by_its_slices(self, tmp_path):
+        """A single large EVTX file is worth workers once it is cut into slices."""
+        from unittest.mock import MagicMock, patch
+
+        from zircolite.evtx_slices import EvtxSlice
+        from zircolite.utils import analyze_files_and_recommend_mode
+
+        path = tmp_path / "big.evtx"
+        with path.open("wb") as handle:
+            handle.write(b"ElfFile\x00")
+            handle.truncate(4096 + 4096 * 65536)
+        slices = [EvtxSlice(str(path), index, 4, tuple(range(index * 1024, (index + 1) * 1024)), 65536, index * 65536)
+                  for index in range(4)]
+        vm = MagicMock()
+        vm.available = 16 * 1024**3
+        vm.total = 32 * 1024**3
+        with patch("zircolite.utils.psutil.virtual_memory", return_value=vm), \
+             patch("zircolite.utils.os.cpu_count", return_value=8):
+            alone = analyze_files_and_recommend_mode([path], "auto")
+            mode, reason, stats = analyze_files_and_recommend_mode([path], "auto", work_items=slices)
+        assert alone[0] == "per-file" and not alone[2]["parallel_recommended"]
+        assert alone[2]["executor"] == "thread"
+        assert mode == "per-file" and "4 slices" in reason
+        assert stats["file_count"] == 1 and stats["total_size"] == path.stat().st_size
+        assert stats["executor"] == "process"
+        assert stats["parallel_recommended"] and stats["parallel_workers"] == 4
+        # One worker reads no slices side by side, and the panel must not say it does.
+        with patch("zircolite.utils.psutil.virtual_memory", return_value=vm), \
+             patch("zircolite.utils.os.cpu_count", return_value=8):
+            _, reason, stats = analyze_files_and_recommend_mode([path], "auto", max_workers=1, work_items=slices)
+        assert reason == "Single file detected" and stats["executor"] == "thread"
+
     def test_psutil_failure_fallback(self, tmp_path):
         """Cover lines 362-366: psutil failure fallback."""
         from unittest.mock import patch

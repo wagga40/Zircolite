@@ -3440,6 +3440,74 @@ class TestCLIAutoMode:
         assert output_file.exists()
 
 
+class TestSingleLargeEvtx:
+    """One EVTX file holding two slices or more is read by worker processes."""
+
+    FIXTURE = Path(__file__).parent / "fixtures" / "sample_bitsadmin.evtx"
+
+    def _run(self, tmp_path, monkeypatch, *flags, worth_processes=False):
+        from zircolite import parallel, processing
+        from zircolite.evtx_slices import CHUNK_SIZE, HEADER_SIZE, slice_header
+
+        if worth_processes:
+            # The fixture is far under the 32 MiB that auto asks of a process pool.
+            monkeypatch.setattr(parallel, "PROCESS_MIN_TOTAL_MIB", 0)
+            memory = type("Memory", (), {"available": 16 * 1024**3, "total": 32 * 1024**3})()
+            monkeypatch.setattr("zircolite.utils.psutil.virtual_memory", lambda: memory)
+            monkeypatch.setattr("zircolite.utils.os.cpu_count", lambda: 4)
+
+        data = self.FIXTURE.read_bytes()
+        big = tmp_path / "big.evtx"
+        big.write_bytes(slice_header(data[:HEADER_SIZE], 7) + data[HEADER_SIZE:HEADER_SIZE + CHUNK_SIZE] * 7)
+        ruleset = tmp_path / "ruleset.json"
+        ruleset.write_text(json.dumps([{"title": "Every event", "id": "all", "level": "low", "tags": [],
+                                        "rule": ["SELECT * FROM logs WHERE 1 = 1"]}]))
+        output = tmp_path / "output.json"
+        monkeypatch.setattr(processing, "SLICE_RECORDS", 2)
+        with patch('sys.argv', ['zircolite.py', '-e', str(big), '-r', str(ruleset), '-o', str(output),
+                                '--no-event-filter', *flags, *get_log_arg(tmp_path)]):
+            zircolite_script.main()
+        results = json.loads(output.read_text())
+        return results, (tmp_path / "test.log").read_text(encoding="utf-8")
+
+    def test_its_slices_go_to_process_workers(self, tmp_path, monkeypatch):
+        results, log = self._run(tmp_path, monkeypatch, "--executor", "process", "-w", "2")
+        assert "1 EVTX file(s) cut into 4 slices" in log
+        assert [(result["title"], result["count"]) for result in results] == [("Every event", 7)]
+        row_ids = [match["row_id"] for match in results[0]["matches"]]
+        assert row_ids == sorted(set(row_ids)) and len(row_ids) == 7
+
+    def test_auto_chooses_processes_for_them_by_itself(self, tmp_path, monkeypatch):
+        results, log = self._run(tmp_path, monkeypatch, worth_processes=True)
+        assert "1 EVTX file(s) cut into 4 slices" in log
+        assert "Executor: process" in log
+        assert [(result["title"], result["count"]) for result in results] == [("Every event", 7)]
+
+    @pytest.mark.parametrize("flags", [
+        ("--executor", "process", "--no-parallel"),
+        ("--executor", "thread", "-w", "2"),
+        ("--executor", "process", "-w", "2", "--strict"),
+        ("--executor", "process", "-w", "2", "--profile-rules"),
+        ("--executor", "process", "-w", "2", "--unified-db"),
+        ("--executor", "process", "-w", "2", "--limit", "100"),
+        ("--executor", "process", "-w", "2", "--dbfile", "saved.db"),
+        # Left to itself, auto finds too little here to start processes for.
+        (),
+    ])
+    def test_it_is_read_whole_where_slices_would_show_or_gain_nothing(self, tmp_path, monkeypatch, flags):
+        flags = tuple(str(tmp_path / flag) if flag == "saved.db" else flag for flag in flags)
+        results, log = self._run(tmp_path, monkeypatch, *flags)
+        assert "cut into" not in log
+        assert [(result["title"], result["count"]) for result in results] == [("Every event", 7)]
+        assert [match["row_id"] for match in results[0]["matches"]] == list(range(1, 8))
+
+    @pytest.mark.parametrize("flags", [("--no-auto-mode",), ("-w", "1")])
+    def test_auto_reads_it_whole_without_a_process_pool(self, tmp_path, monkeypatch, flags):
+        results, log = self._run(tmp_path, monkeypatch, *flags, worth_processes=True)
+        assert "cut into" not in log and "read as" not in log
+        assert [match["row_id"] for match in results[0]["matches"]] == list(range(1, 8))
+
+
 class TestAnalyzeFilesAndRecommendMode:
     """Tests for the analyze_files_and_recommend_mode function."""
 

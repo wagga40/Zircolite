@@ -18,16 +18,52 @@ from .utils import (
 _MAX_PATH_TRIE_ENTRIES = 10000
 
 
+def join_unnamed_event_data(event_dict: Any) -> None:
+    """Store an event's unnamed ``<Data>`` values as one string, in place.
+
+    Application-log sources such as MsiInstaller, MSSQL or classic
+    PowerShell write their payload as unnamed ``<Data>`` elements, which
+    pyevtx-rs reads as ``{"#text": [...]}`` and the XML reader as a list.
+    Flattened as they are, either would become the repr of a Python list,
+    with every backslash doubled, which rules on ``Data`` cannot match
+    reliably. The values are joined with newlines instead: every such rule
+    tests ``Data|contains``, which then holds when any one value does.
+    Message gets the same text unless the event has one of its own, for the
+    rules that read it there.
+    """
+    event = event_dict.get("Event") if isinstance(event_dict, dict) else None
+    section = event.get("EventData") if isinstance(event, dict) else None
+    if not isinstance(section, dict):
+        return
+    data = section.get("Data")
+    if isinstance(data, dict) and data.keys() == {"#text"}:
+        data = data["#text"]
+        values = data if isinstance(data, list) else [data]
+    elif isinstance(data, list):
+        values = data
+    else:
+        return
+    joined = "\n".join("" if value is None else str(value) for value in values)
+    section["Data"] = joined
+    section.setdefault("Message", joined)
+
+
 def flatten_event(self, event_dict: dict, filename: str) -> dict | None:
     """
     Flatten a single event dictionary and track discovered fields.
     Returns flattened dict or None if filtered out.
     """
+    join_unnamed_event_data(event_dict)
     # Add metadata
     event_dict["OriginalLogfile"] = filename
 
     # Cache references for hot loop (local vars are faster than attribute access)
     useless_values = self.useless_values
+    # Looking a value up in the set hashes it, and a rendered message runs to
+    # kilobytes. With the default configuration only null is useless, which a
+    # plain leaf can tell without hashing anything.
+    useless_null = None in useless_values
+    useless_others = len(useless_values) > useless_null
     aliases_get = self.aliases.get
     field_split_list = self.field_split_list
     field_split_list_get = field_split_list.get
@@ -54,46 +90,18 @@ def flatten_event(self, event_dict: dict, filename: str) -> dict | None:
     split_fields: dict[str, str] = {}
 
     def process_leaf(cached: Any, last_part: str, obj: Any) -> None:
-        if cached is _sentinel:
-            return
+        """A field with an alias, a split rule or a transform; the walk below stores every other."""
         raw_field_name, mapped_key = cached
         value: Any
         if isinstance(obj, list):
             value = str(obj)
         elif obj is True or obj is False:
-            # SQLite has no boolean type and Sigma rules compare against the
-            # lowercase JSON spelling, so storing 1/0 makes them unmatchable.
             value = "true" if obj else "false"
         else:
             value = obj
         if value in useless_values:
             return
         key = mapped_key
-
-        # Ultra-fast path: the vast majority of leaves have no alias, split
-        # rule, or active transform. They only need a value assignment plus a
-        # one-time column-type record, so they skip the lookups below.
-        if key not in special_fields and raw_field_name not in special_fields:
-            is_int = isinstance(value, int)
-            if is_int and not -(1 << 63) <= value < (1 << 63):
-                # Past SQLite's INTEGER range; stored as REAL, like orjson reads it
-                self.rounded_integer_fields.add(key)
-                value = float(value)
-                is_int = False
-            json_line[key] = value
-            if key not in seen_leaf_keys:
-                key_lower = key.lower()
-                if key_lower not in discovered_fields:
-                    discovered_fields[key_lower] = key
-                    # NUMERIC keeps floats numeric without forcing later
-                    # 64-bit integers through REAL's lossy float conversion.
-                    field_types[key] = (
-                        "INTEGER COLLATE NOCASE" if is_int else
-                        "NUMERIC COLLATE NOCASE" if isinstance(value, float) else
-                        "TEXT COLLATE NOCASE"
-                    )
-                seen_leaf_keys.add(key)
-            return
 
         alias_key = aliases_get(key)
         alias_raw = aliases_get(raw_field_name)
@@ -187,9 +195,12 @@ def flatten_event(self, event_dict: dict, filename: str) -> dict | None:
                 seen_leaf_keys.add(k)
 
     # Descend through the event tree beside the path trie. A trie node maps
-    # each key to [dotted path, resolved leaf, nested node], filled the first
-    # time the key is met there, so a field seen before costs dict lookups
-    # rather than a new path string and a cache lookup keyed by it.
+    # each key to [dotted path, resolved leaf, nested node, plain column],
+    # filled the first time the key is met there, so a field seen before costs
+    # dict lookups rather than a new path string and a cache lookup keyed by it.
+    # The plain column is the leaf's name when nothing but storing its value is
+    # asked of it: no alias, split rule or transform. Nearly every leaf is one,
+    # and is stored here rather than through a call.
     # Only dicts are ever pushed, so every popped node is one.
     stack: list[tuple[dict[str, Any], dict, str]] = [(event_dict, trie, "")]
     while stack:
@@ -197,7 +208,7 @@ def flatten_event(self, event_dict: dict, filename: str) -> dict | None:
         for k, v in obj.items():
             entry = node.get(k)
             if entry is None:
-                entry = [f"{raw_path}.{k}" if raw_path else k, None, None]
+                entry = [f"{raw_path}.{k}" if raw_path else k, None, None, None]
                 node[k] = entry
                 self._path_trie_entries += 1
             if isinstance(v, dict):
@@ -205,11 +216,50 @@ def flatten_event(self, event_dict: dict, filename: str) -> dict | None:
                 if child is None:
                     child = entry[2] = {}
                 stack.append((v, child, entry[0]))
+                continue
+            cached = entry[1]
+            if cached is None:
+                cached = entry[1] = resolve_path(entry[0], k)
+                if cached is not _sentinel and cached[1] not in special_fields and cached[0] not in special_fields:
+                    entry[3] = cached[1]
+            key = entry[3]
+            if key is None:
+                if cached is not _sentinel:
+                    process_leaf(cached, k, v)
+                continue
+            value: Any
+            if isinstance(v, list):
+                value = str(v)
+            elif v is True or v is False:
+                # SQLite has no boolean type and Sigma rules compare against the
+                # lowercase JSON spelling, so storing 1/0 makes them unmatchable.
+                value = "true" if v else "false"
             else:
-                cached = entry[1]
-                if cached is None:
-                    cached = entry[1] = resolve_path(entry[0], k)
-                process_leaf(cached, k, v)
+                value = v
+            if value is None:
+                if useless_null:
+                    continue
+            elif useless_others and value in useless_values:
+                continue
+            is_int = isinstance(value, int)
+            if is_int and not -(1 << 63) <= value < (1 << 63):
+                # Past SQLite's INTEGER range; stored as REAL, like orjson reads it
+                self.rounded_integer_fields.add(key)
+                value = float(value)
+                is_int = False
+            json_line[key] = value
+            if key not in seen_leaf_keys:
+                key_lower = key.lower()
+                if key_lower not in discovered_fields:
+                    discovered_fields[key_lower] = key
+                    # NUMERIC keeps floats numeric without forcing later
+                    # 64-bit integers through REAL's lossy float conversion.
+                    field_types[key] = (
+                        "INTEGER COLLATE NOCASE" if is_int else
+                        "NUMERIC COLLATE NOCASE" if isinstance(value, float) else
+                        "TEXT COLLATE NOCASE"
+                    )
+                seen_leaf_keys.add(key)
 
     if split_fields:
         # A pair inside a field value must not stand in for a field the event

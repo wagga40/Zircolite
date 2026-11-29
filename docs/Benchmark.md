@@ -72,6 +72,40 @@ The machine was shared with other work. Runs alternated between the two settings
 started only once other processes had used less than half a core for three seconds, but
 some still overlapped other work. CPU time is the figure to read.
 
+## Large EVTX files
+
+A [slice](Internals.md#slices-of-large-evtx-files) closes at 128 MiB of file as well as at
+65,536 records, and a file read alone is cut into slices like one of many. Commit `b9cf527`
+against the changes that brought both, on the two corpora above and on 450 EVTX files of
+16 MiB each:
+
+| Median of five, same harness | Before | After |
+|---|---:|---:|
+| One channel | 5.1 s, 1.6 GiB | 4.5 s, 1.6 GiB |
+| Eleven channels | 19.8 s, 6.0 GiB | 18.2 s, 2.7 GiB |
+| CPU time, eleven channels | 158.7 s | 147.4 s |
+| 450 files, median of two | 35.9 s, 1.9 GiB | 22.1 s, 2.0 GiB |
+| CPU time, 450 files | 300.4 s | 181.9 s |
+
+Each cell gives wall time and the peak memory of the process tree. On eleven channels the
+size bound turns 33 working databases into 107, and the heaviest shrink from 330 to
+110 MiB. The 450 files gain from what a worker keeps of the
+[prefilter](Internals.md#rule-execution) between two databases.
+
+A file read alone used one core for everything but its parsing. In slices it holds one
+database per worker rather than its own whole, so its peak follows the worker count, ten by
+default on this machine:
+
+| Median of three, one file alone | Read whole | In slices | In slices, `-w 4` |
+|---|---:|---:|---:|
+| Sysmon log, 1 GiB | 38.5 s, 1.2 GiB | 7.0 s, 1.9 GiB | 10.7 s, 0.9 GiB |
+| Forwarded events, 2 GiB | 16.8 s, 1.2 GiB | 4.3 s, 2.2 GiB | 5.2 s, 1.0 GiB |
+| Sysmon log, 157 MiB, in 3 slices | 4.1 s, 0.3 GiB | 2.7 s, 0.7 GiB | |
+
+Detections were identical in every run. The machine was shared with other work, as for the
+[prefilter](#evtx-prefilter) figures, and the comparison at the top of this page was
+measured before these changes.
+
 ## Packages and the viewer
 
 `--package` keeps every event for the [Zircolite Viewer](Viewer.md), so the event filter is

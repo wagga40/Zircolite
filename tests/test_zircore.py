@@ -2683,6 +2683,33 @@ class TestSchemaPreflight:
             assert self.run(core, tmp_path) == ([2], set())
             assert {"É", "é"} <= self.columns(core)
 
+    def test_each_database_gets_the_declared_fields_it_lacks(self, tmp_path):
+        """What one database lacked says nothing about the next one of the same core."""
+        with self.core("literal", no_output=True) as core:
+            core.ruleset = [self.rule("SELECT * FROM logs WHERE text LIKE '%needle%'",
+                                      required_fields=["text", "First", "Second"])]
+            seen = []
+            for declaration in ("text TEXT", "text TEXT, First TEXT", "text TEXT"):
+                core.reset_logs_table()
+                core.create_db(declaration)
+                core.insert_data_to_db([{"text": "needle"}])
+                self.run(core, tmp_path)
+                seen.append(sorted(self.columns(core) - {"row_id", "text"}))
+            assert seen == [["First", "Second"]] * 3
+
+    def test_a_new_ruleset_declares_its_own_fields(self, tmp_path):
+        with self.core("literal", no_output=True) as core:
+            seen = []
+            for field in ("First", "Second"):
+                core.reset_logs_table()
+                core.create_db("text TEXT")
+                core.insert_data_to_db([{"text": "needle"}])
+                core.ruleset = [self.rule("SELECT * FROM logs WHERE text LIKE '%needle%'",
+                                          required_fields=["text", field])]
+                self.run(core, tmp_path)
+                seen.append(sorted(self.columns(core) - {"row_id", "text"}))
+            assert seen == [["First"], ["Second"]]
+
     @pytest.mark.parametrize("rows,queries,widened", [(21, 32, False), (1000, 31, False), (1000, 32, True)])
     def test_automatic_mode_preflights_only_where_candidates_are_built(self, tmp_path, rows, queries, widened):
         # The extra field is only declared, as for a |fieldref: the SQL alone

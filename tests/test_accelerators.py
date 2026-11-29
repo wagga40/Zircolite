@@ -30,8 +30,10 @@ from zircolite.prefilter import (
     _plan_for,
     _posting_budget,
     _ValueMatches,
+    clear_prepared_rules,
+    forget_databases,
 )
-from zircolite.sqlscan import normalize_rule_sql, quote_sql_identifiers
+from zircolite.sqlscan import column_refs, normalize_rule_sql, quote_sql_identifiers
 from zircolite.streaming import StreamingEventProcessor, select_flatten_kernel
 from zircolite.utils import open_maybe_compressed, safe_load, safe_load_all
 
@@ -293,6 +295,28 @@ def test_cython_ingestion_matches_python_with_transforms(tmp_path):
             schema = conn.execute("PRAGMA table_info(logs)").fetchall()
         results.append((rows, processor.field_types, schema, stored))
     assert results[0] == results[1]
+
+
+@pytest.mark.parametrize("useless", [[], [None], [""], [None, ""], [0], [None, 0.0, "x"], [False]])
+def test_useless_values_drop_the_same_fields_on_both_backends(tmp_path, useless):
+    """A value is useless when the configured set holds it, whichever way the kernel finds that out."""
+    native("zircolite._flatten_native")
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"exclusions": [], "useless": useless, "mappings": {}, "alias": {"Image": "img"},
+                                  "split": {}, "transforms_enabled": False, "transforms": {}}))
+    values = {"Null": None, "Empty": "", "Zero": 0, "Float": 0.0, "Text": "x", "Other": "kept", "Flag": False,
+              "One": 1, "Image": "", "List": []}
+    flattened = []
+    for backend in ("python", "cython"):
+        processor = StreamingEventProcessor(str(config), argparse.Namespace(),
+                                            ProcessingConfig(flatten_backend=backend))
+        flattened.append(processor._flatten_event({"Event": dict(values)}, "events.json"))
+    assert flattened[0] == flattened[1]
+    expected = {name: ("false" if value is False else "[]" if value == [] else value) for name, value in values.items()}
+    kept = {name: value for name, value in expected.items() if value not in useless}
+    if "Image" in kept:
+        kept["img"] = kept["Image"]
+    assert flattened[0] == {**kept, "OriginalLogfile": "events.json"}
 
 
 def test_path_trie_keeps_paths_apart_on_both_backends(monkeypatch):
@@ -1131,3 +1155,223 @@ def test_throughput_variant_reports_compare_native_results(tmp_path, monkeypatch
     assert {run["matches"] for run in runs} == {2}
     assert len({run["fingerprint"] for run in runs}) == 1
     assert data["source_sha256"] and data["ruleset_sha256"]
+
+
+class _Compiles:
+    """A connection that lists the compile checks sent through it."""
+
+    def __init__(self, conn):
+        self.conn = conn
+        self.explained = []
+
+    def execute(self, sql, *args):
+        if sql.startswith("EXPLAIN"):
+            self.explained.append(sql)
+        return self.conn.execute(sql, *args)
+
+    def __getattr__(self, name):
+        return getattr(self.conn, name)
+
+
+def _table(columns, rows=(("needle",), ("quiet",))):
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    conn.execute(f"CREATE TABLE logs(row_id INTEGER PRIMARY KEY, {columns})")
+    conn.executemany("INSERT INTO logs(text) VALUES (?)", rows)
+    return conn
+
+
+def test_a_compile_check_is_not_repeated_on_the_next_database():
+    queries = ["SELECT * FROM logs WHERE text LIKE '%needle%'",
+               "SELECT * FROM logs WHERE text LIKE '%needle%' AND extra IS NULL"]
+    rules = [{"rule": [query]} for query in queries]
+    seen = []
+    for columns in ("text TEXT, extra TEXT", "text TEXT, extra TEXT, more TEXT", "text TEXT"):
+        with closing(_table(columns)) as conn:
+            recording = _Compiles(conn)
+            with closing(LiteralPrefilter(recording, rules)) as prefilter:
+                seen.append((len(recording.explained), sorted(prefilter.plans)))
+                for query in queries[:1]:
+                    assert conn.execute(prefilter.rewrite(query)).fetchall() == conn.execute(query).fetchall()
+    both = sorted(normalize_rule_sql(query) for query in queries)
+    # A statement naming a column this table lacks is still compiled here, and refused.
+    assert seen == [(2, both), (0, both), (1, [normalize_rule_sql(queries[0])])]
+
+
+def test_a_failed_compile_check_is_made_again_on_the_next_database():
+    too_deep = "SELECT * FROM logs WHERE text LIKE '%needle%'" + "".join(f" AND text != {i}" for i in range(1100))
+    counts = []
+    for _ in range(2):
+        with closing(_table("text TEXT")) as conn:
+            recording = _Compiles(conn)
+            with closing(LiteralPrefilter(recording, [{"rule": [too_deep]}])) as prefilter:
+                assert not prefilter.plans
+            counts.append(len(recording.explained))
+    assert counts == [1, 1]
+
+
+def test_a_table_with_another_collation_is_always_compiled_against():
+    query = "SELECT * FROM logs WHERE text LIKE '%needle%'"
+    counts = []
+    for declaration in ("TEXT", "TEXT COLLATE RTRIM", "TEXT COLLATE RTRIM"):
+        with closing(_table(f"text {declaration}")) as conn:
+            recording = _Compiles(conn)
+            with closing(LiteralPrefilter(recording, [{"rule": [query]}])) as prefilter:
+                assert normalize_rule_sql(query) in prefilter.plans
+            counts.append(len(recording.explained))
+    assert counts == [1, 1, 1]
+
+
+def test_forgetting_prepared_rules_forgets_what_databases_taught():
+    query = "SELECT * FROM logs WHERE text LIKE '%needle%'"
+    counts = []
+    for forget in (False, False, True):
+        if forget:
+            clear_prepared_rules()
+        with closing(_table("text TEXT")) as conn:
+            recording = _Compiles(conn)
+            with closing(LiteralPrefilter(recording, [{"rule": [query]}])):
+                pass
+            counts.append(len(recording.explained))
+    assert counts == [1, 0, 1]
+
+
+def test_an_automaton_is_built_once_for_the_same_literals(monkeypatch):
+    import ahocorasick
+
+    built = []
+    automaton = ahocorasick.Automaton
+
+    def counting():
+        built.append(1)
+        return automaton()
+
+    monkeypatch.setattr("zircolite.prefilter.ahocorasick.Automaton", counting)
+    first = [{"rule": ["SELECT * FROM logs WHERE text LIKE '%needle%' OR other LIKE '%quiet%'"]}]
+    second = [{"rule": ["SELECT * FROM logs WHERE text LIKE '%needle%' OR other LIKE '%loud%'"]}]
+    counts = []
+    for rules in (first, first, second):
+        with closing(_table("text TEXT, other TEXT")) as conn:
+            before = len(built)
+            with closing(LiteralPrefilter(conn, rules)) as prefilter:
+                query = rules[0]["rule"][0]
+                assert conn.execute(prefilter.rewrite(query)).fetchall() == conn.execute(query).fetchall()
+            counts.append(len(built) - before)
+    # One per column, none when both literal sets are known, one for the new set.
+    assert counts == [2, 0, 1]
+
+
+def test_an_injected_automaton_factory_is_never_shared():
+    built = []
+
+    class Counting(ReferenceAutomaton):
+        def __init__(self):
+            super().__init__()
+            built.append(1)
+
+    rules = [{"rule": ["SELECT * FROM logs WHERE text LIKE '%needle%'"]}]
+    for _ in range(2):
+        with closing(_table("text TEXT")) as conn, closing(LiteralPrefilter(conn, rules, automaton_factory=Counting)):
+            pass
+    assert len(built) == 2
+
+
+@pytest.mark.parametrize("ruleset", ["rules_windows_merged.json", "rules_linux.json"])
+def test_what_databases_taught_never_changes_the_plans(ruleset):
+    native("ahocorasick")
+    native("pyroaring")
+    rules = json.loads((ROOT / "rules" / ruleset).read_text(encoding="utf-8"))
+    names = sorted({column for rule in rules for query in rule.get("rule", []) if isinstance(query, str)
+                    for column in column_refs(query)} - {"row_id", "rowid", "oid", "_rowid_"}, key=str.lower)
+    names = list({name.lower(): name for name in names}.values())
+    schemas = [
+        ", ".join(f'"{name}" TEXT COLLATE NOCASE' for name in names),
+        # Numbers where the first schema had text, so equalities bind differently.
+        ", ".join(f'"{name}" {"INTEGER" if i % 3 == 0 else "TEXT COLLATE NOCASE"}' for i, name in enumerate(names)),
+        # Fewer fields, so statements meet columns the table lacks.
+        ", ".join(f'"{name}" TEXT COLLATE NOCASE' for i, name in enumerate(names)
+                  if i % 4 or name.lower() in ("channel", "eventid")),
+    ]
+
+    def build(schema):
+        with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
+            conn.create_function("regexp", 2, lambda pattern, value: 0)
+            conn.execute(f"CREATE TABLE logs(row_id INTEGER PRIMARY KEY, {schema})")
+            with closing(LiteralPrefilter(conn, rules)) as prefilter:
+                return dict(prefilter.plans), sorted(prefilter.postings), dict(prefilter.skipped_columns)
+
+    taught = [build(schema) for schema in schemas] + [build(schema) for schema in schemas]
+    fresh = []
+    for schema in schemas:
+        forget_databases()
+        fresh.append(build(schema))
+    assert taught[:3] == fresh and taught[3:] == fresh
+    assert all(plans for plans, _, _ in fresh)
+
+
+def test_a_rule_without_candidates_sends_sqlite_nothing(tmp_path):
+    native("ahocorasick")
+    native("pyroaring")
+    absent = "SELECT * FROM logs WHERE text LIKE '%absent-needle%'"
+    with closing(ZircoliteCore(CONFIG, ProcessingConfig(rule_prefilter="literal", no_output=True))) as core:
+        core.create_db("text TEXT")
+        core.insert_data_to_db([{"text": "quiet"} for _ in range(30)])
+        core.ruleset = [{"id": "1", "title": "absent", "level": "high", "rule": [absent]}]
+        statements = []
+        core.db_connection.set_trace_callback(statements.append)
+        core.execute_ruleset(str(tmp_path / "unused.json"), keep_results=True, disable_progress=True)
+        core.db_connection.set_trace_callback(None)
+        assert core.metrics.data["prefilter"][0]["applied_queries"] == 1
+        assert core.full_results == []
+    assert "SELECT 1 WHERE 0" not in statements
+
+
+def test_a_broken_regex_is_reported_even_without_candidates(tmp_path):
+    native("ahocorasick")
+    native("pyroaring")
+    broken = r"SELECT * FROM logs WHERE text LIKE '%absent-needle%' AND text REGEXP '\p{L}+'"
+    with closing(ZircoliteCore(CONFIG, ProcessingConfig(rule_prefilter="literal", no_output=True))) as core:
+        core.create_db("text TEXT")
+        core.insert_data_to_db([{"text": "quiet"} for _ in range(30)])
+        core.ruleset = [{"id": "1", "title": "broken", "level": "high", "rule": [broken]}]
+        core.execute_ruleset(str(tmp_path / "unused.json"), keep_results=True, disable_progress=True)
+        assert "broken" in core.rules_in_error
+
+
+def test_only_the_last_database_keeps_its_automata(monkeypatch):
+    """Held any longer, they would add to the peak of a worker reading files of every kind."""
+    import ahocorasick
+
+    from zircolite import prefilter
+
+    built = []
+    automaton = ahocorasick.Automaton
+
+    def counting():
+        built.append(1)
+        return automaton()
+
+    monkeypatch.setattr("zircolite.prefilter.ahocorasick.Automaton", counting)
+    first = [{"rule": ["SELECT * FROM logs WHERE text LIKE '%needle%' OR other LIKE '%quiet%'"]}]
+    second = [{"rule": ["SELECT * FROM logs WHERE text LIKE '%thread%'"]}]
+    counts = []
+    for rules in (first, second, first):
+        with closing(_table("text TEXT, other TEXT")) as conn:
+            before = len(built)
+            with closing(LiteralPrefilter(conn, rules)):
+                pass
+            counts.append(len(built) - before)
+        assert set(prefilter._AUTOMATA) == ({"text", "other"} if rules is first else {"text"})
+    assert counts == [2, 1, 2]
+
+
+def test_only_the_last_database_keeps_its_bound_plans():
+    """A worker reading files of every kind would otherwise end up holding a bound copy of every plan."""
+    from zircolite import prefilter
+
+    first = "SELECT * FROM logs WHERE text LIKE '%needle%' AND other = 'quiet'"
+    second = "SELECT * FROM logs WHERE text LIKE '%thread%'"
+    kept = []
+    for query in (first, second, first):
+        with closing(_table("text TEXT, other TEXT")) as conn, closing(LiteralPrefilter(conn, [{"rule": [query]}])):
+            kept.append({sql for sql, _ in prefilter._BINDINGS})
+    assert kept == [{normalize_rule_sql(first)}, {normalize_rule_sql(second)}, {normalize_rule_sql(first)}]

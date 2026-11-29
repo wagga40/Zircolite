@@ -7,8 +7,9 @@ it record for record as it reads that part of the whole file. A file big
 enough to keep one worker busy long after the others finish is split this way,
 so its slices run in parallel and each working database holds a fraction of it.
 
-Slices are sized by records, never by worker count: a column takes its type
-from the first value it receives, so the cut must not depend on the machine.
+Slices are sized by records and by chunks, never by worker count: a column
+takes its type from the first value it receives, so the cut must not depend on
+the machine.
 """
 
 import io
@@ -34,6 +35,11 @@ MAX_CHUNK_RECORDS = CHUNK_SIZE // 24
 
 # Records per slice. A file holding fewer than two slices' worth is read whole.
 SLICE_RECORDS = 65536
+# Chunks per slice, 128 MiB of file. Forwarded events with their rendered text
+# run to eleven a chunk, and 65,536 of them make a database of 330 MiB, so a
+# slice of bulky records closes on its size first. Dense logs, some 50 records
+# a chunk, reach the record count long before.
+SLICE_CHUNKS = 2048
 
 # Chunk headers one scan task reads: 64 MiB of file.
 SCAN_SEGMENT = 1024
@@ -100,8 +106,9 @@ def _slot_count(path: str | PathLike[str]) -> int | None:
         return None
 
 
-def slot_counts(paths: Sequence[str | PathLike[str]], records: int = SLICE_RECORDS) -> list[int]:
-    """The chunk slots of each of ``paths`` worth scanning for slices of ``records``.
+def slot_counts(paths: Sequence[str | PathLike[str]], records: int = SLICE_RECORDS,
+                chunks: int = SLICE_CHUNKS) -> list[int]:
+    """The chunk slots of each of ``paths`` worth scanning for slices of ``records`` or ``chunks``.
 
     0 for anything but an EVTX file, and for a file whose slots could not
     hold two slices even if every chunk were full: the plan would read it
@@ -110,7 +117,7 @@ def slot_counts(paths: Sequence[str | PathLike[str]], records: int = SLICE_RECOR
     counts = []
     for path in paths:
         count = _slot_count(path) or 0
-        counts.append(count if count * MAX_CHUNK_RECORDS >= 2 * records else 0)
+        counts.append(count if count * MAX_CHUNK_RECORDS >= 2 * records or count >= 2 * chunks else 0)
     return counts
 
 
@@ -165,15 +172,20 @@ def _chunk_list(heads: _Heads) -> list[tuple[int, int, int, bool]] | None:
     return chunks
 
 
-def _plan(path: str | PathLike[str], chunks: list[tuple[int, int, int, bool]], records: int) -> list[EvtxSlice]:
+def _plan(path: str | PathLike[str], chunks: list[tuple[int, int, int, bool]], records: int,
+          size: int = SLICE_CHUNKS) -> list[EvtxSlice]:
     """The slices of a file from its chunks, or ``[]`` when it should be read whole.
 
-    The parser starts at the chunk holding the lowest record number and wraps
-    around the end of the file, which is where a circular log keeps its
+    A slice closes at ``records`` records or ``size`` chunks, whichever comes
+    first. The parser starts at the chunk holding the lowest record number and
+    wraps around the end of the file, which is where a circular log keeps its
     oldest events, so the slices follow that order.
     """
     sane = [chunk for chunk in chunks if chunk[3]]
-    if sum(last - first + 1 for _, first, last, _ in sane) < 2 * records:
+    if not sane:
+        # No header says which chunk the parser starts at.
+        return []
+    if sum(last - first + 1 for _, first, last, _ in sane) < 2 * records and len(chunks) < 2 * size:
         return []
     start = min(sane, key=lambda chunk: chunk[1])[0]
     ordered = chunks[start:] + chunks[:start]
@@ -184,7 +196,7 @@ def _plan(path: str | PathLike[str], chunks: list[tuple[int, int, int, bool]], r
         current.append(chunk)
         if chunk[3]:
             held += chunk[2] - chunk[1] + 1
-        if held >= records:
+        if held >= records or len(current) >= size:
             groups.append(current)
             current, held = [], 0
     if current:
@@ -212,17 +224,17 @@ def _scan_segment(path: str | PathLike[str], first: int, stop: int) -> tuple[_He
 
 def plan_files(paths: Sequence[str | PathLike[str]], records: int = SLICE_RECORDS,
                progress: Callable[[int, int, int], None] | None = None,
-               slots: Sequence[int] | None = None) -> list[list[EvtxSlice]]:
+               slots: Sequence[int] | None = None, chunks: int = SLICE_CHUNKS) -> list[list[EvtxSlice]]:
     """The slices of each of ``paths`` (see ``plan_slices``), reading chunk headers on threads once reads are slow.
 
     ``progress`` receives ``(bytes scanned, bytes to scan, files done)`` on
     the calling thread as reads finish. A file that cannot be read, or whose
     scan a stop interrupts, is read whole. ``slots`` is what ``slot_counts``
-    returns for the same paths and records, when the caller already has it.
+    returns for the same paths, records and chunks, when the caller already has it.
     """
     plans: list[list[EvtxSlice]] = [[] for _ in paths]
     if slots is None:
-        slots = slot_counts(paths, records)
+        slots = slot_counts(paths, records, chunks)
     total = sum(slots) * CHUNK_SIZE
     segments = [(index, first, min(first + SCAN_SEGMENT, count))
                 for index, count in enumerate(slots) if count for first in range(0, count, SCAN_SEGMENT)]
@@ -244,8 +256,8 @@ def plan_files(paths: Sequence[str | PathLike[str]], records: int = SLICE_RECORD
             files += 1
             if index not in failed:
                 ordered = [head for _, piece in sorted(parts[index].items()) for head in piece]
-                chunks = _chunk_list(ordered)
-                plans[index] = _plan(paths[index], chunks, records) if chunks is not None else []
+                listed = _chunk_list(ordered)
+                plans[index] = _plan(paths[index], listed, records, chunks) if listed is not None else []
             del parts[index]
         if progress is not None:
             progress(scanned, total, files)
@@ -270,9 +282,10 @@ def plan_files(paths: Sequence[str | PathLike[str]], records: int = SLICE_RECORD
     return plans
 
 
-def plan_slices(path: str | PathLike[str], records: int = SLICE_RECORDS) -> list[EvtxSlice]:
+def plan_slices(path: str | PathLike[str], records: int = SLICE_RECORDS,
+                chunks: int = SLICE_CHUNKS) -> list[EvtxSlice]:
     """The slices of ``path``, or ``[]`` when it should be read whole."""
-    return plan_files([path], records)[0]
+    return plan_files([path], records, chunks=chunks)[0]
 
 
 def slice_header(header: bytes, chunk_count: int) -> bytes:
