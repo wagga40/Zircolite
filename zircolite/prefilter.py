@@ -8,6 +8,7 @@ unknown predicate cannot accidentally narrow a rule.
 import re
 import sqlite3
 import sys
+import threading
 from collections import OrderedDict, defaultdict
 from contextlib import closing
 from dataclasses import dataclass, replace
@@ -24,6 +25,7 @@ from .sqlscan import (
     _Unsupported,
     admitted_pairs,
     census_collations_supported,
+    column_refs,
     iter_tokens,
     normalize_rule_sql,
     rebalance_sql,
@@ -518,12 +520,83 @@ def _bind_equalities(expression: Any, text_columns: set[str]) -> Any:
     return _combine(kind, tuple(_bind_equalities(node, text_columns) for node in value))
 
 
-def _bind_plan(plan: LiteralPlan, text_columns: set[str], known: dict[str, str]) -> LiteralPlan | None:
-    """``plan`` bound to this table, or None if no column here can bound it."""
+def _equality_columns(expression):
+    kind, value = expression
+    if kind == "equality":
+        yield value[0]
+    elif kind != "literal":
+        for node in value:
+            yield from _equality_columns(node)
+
+
+# A worker meets the same statements on every file or slice it is handed, so
+# what one database taught about a plan is kept for the next. Nothing here
+# holds rows: each entry depends on the SQL text and on the facts in its key.
+#
+# The columns a plan compares with ``=``; only their affinity changes its bounds.
+_EQUALITIES: dict[str, frozenset[str]] = {}
+# (plan SQL, its equality columns holding text) -> (bound plan, leaves, leaf columns).
+_BINDINGS: dict[tuple[str, frozenset[str]], tuple[LiteralPlan, frozenset, frozenset] | None] = {}
+# Every column a statement names, folded as SQLite matches identifiers.
+_REFERENCES: dict[str, frozenset[str]] = {}
+# Plan SQL -> the plan SQLite compiled for it: itself, or its rebalanced form.
+_COMPILED: dict[str, LiteralPlan] = {}
+# Literal set -> automaton, the most recently used last.
+_AUTOMATA: OrderedDict[frozenset[str], Any] = OrderedDict()
+_AUTOMATA_LOCK = threading.Lock()
+# Pattern characters the kept automata may hold between them, about 34 bytes
+# each: the merged Windows ruleset's literals come to 590,000.
+_AUTOMATA_CHARS = 600_000
+
+
+def forget_databases():
+    """Drop what earlier databases taught about the plans."""
+    _EQUALITIES.clear()
+    _BINDINGS.clear()
+    _REFERENCES.clear()
+    _COMPILED.clear()
+    with _AUTOMATA_LOCK:
+        _AUTOMATA.clear()
+
+
+def _binding(plan: LiteralPlan, text_columns: set[str]) -> tuple[LiteralPlan, frozenset, frozenset] | None:
+    """``plan`` bound to these affinities with its leaves and their columns, or None if nothing bounds it."""
+    equalities = _EQUALITIES.get(plan.sql)
+    if equalities is None:
+        equalities = _EQUALITIES[plan.sql] = frozenset(_equality_columns(plan.expression))
+    key = (plan.sql, equalities & text_columns)
+    try:
+        return _BINDINGS[key]
+    except KeyError:
+        pass
     expression = _bind_equalities(plan.expression, text_columns)
-    if expression is None or any(column not in known for column, _ in _leaves(expression)):
-        return None
-    return replace(plan, expression=expression)
+    bound = None
+    if expression is not None:
+        leaves = frozenset(_leaves(expression))
+        bound = (replace(plan, expression=expression), leaves, frozenset(column for column, _ in leaves))
+    _BINDINGS[key] = bound
+    return bound
+
+
+def _shared_automaton(literals: set[str]) -> Any:
+    """The automaton over ``literals``, built once for every database that asks for the same set."""
+    key = frozenset(literals)
+    with _AUTOMATA_LOCK:
+        automaton = _AUTOMATA.get(key)
+        if automaton is not None:
+            _AUTOMATA.move_to_end(key)
+            return automaton
+    automaton = ahocorasick.Automaton()
+    for literal in key:
+        automaton.add_word(literal, literal)
+    automaton.make_automaton()
+    with _AUTOMATA_LOCK:
+        _AUTOMATA[key] = automaton
+        held = sum(sum(map(len, kept)) for kept in _AUTOMATA)
+        while held > _AUTOMATA_CHARS and len(_AUTOMATA) > 1:
+            dropped, _ = _AUTOMATA.popitem(last=False)
+            held -= sum(map(len, dropped))
+    return automaton
 
 
 class _ValueMatches:
@@ -555,25 +628,34 @@ class _ValueMatches:
 
 
 def _evaluate(expression, postings, uncertain=None):
+    """Rows that can satisfy ``expression``, or None for every row.
+
+    The result may be a posting itself: read it, never change it. Most rules
+    of a database have no candidate at all, so an AND stops at its first empty
+    side and nothing is copied until two sets really have to be combined.
+    """
     if expression[0] == "literal":
         found = postings.get(expression[1])
         if found is None:
             return None
         extra = (uncertain or {}).get(expression[1][0])
         return found | extra if extra else found
+    operator, nodes = expression
     result = None
-    for node in expression[1]:
+    for node in nodes:
         other = _evaluate(node, postings, uncertain)
         if other is None:
-            if expression[0] == "or":
+            if operator == "or":
                 return None
             continue
         if result is None:
-            result = other.copy()
-        elif expression[0] == "and":
-            result &= other
-        else:
-            result |= other
+            result = other
+        elif operator == "and":
+            result = result & other
+        elif other:
+            result = result | other
+        if operator == "and" and not result:
+            return result
     return result
 
 
@@ -602,6 +684,7 @@ def clear_prepared_rules():
     prepare_rules.cache_clear()
     _PLANS.clear()
     _PENDING_PLANS.clear()
+    forget_databases()
 
 
 class LiteralPrefilter:
@@ -627,6 +710,7 @@ class LiteralPrefilter:
         self.accelerated = 0
         self.total_rows = 0
         self.automaton_factory = automaton_factory or ahocorasick.Automaton
+        self._shared_automata = automaton_factory is None
         self.bitmap_factory = bitmap_factory or BitMap64
         try:
             if automatic and len(rule_queries(rules)) < AUTO_MIN_QUERIES:
@@ -703,7 +787,8 @@ class LiteralPrefilter:
         text_columns = set()
         with closing(conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='logs'")) as cursor:
             schema = cursor.fetchone()
-        if schema and schema[0] and census_collations_supported(schema[0]):
+        plain_collations = bool(schema and schema[0] and census_collations_supported(schema[0]))
+        if plain_collations:
             text_columns = {
                 name.translate(_ASCII_FOLD) for _, name, typ, *_ in columns
                 if "INT" not in typ.upper() and any(part in typ.upper() for part in ("CHAR", "CLOB", "TEXT"))
@@ -712,6 +797,10 @@ class LiteralPrefilter:
         patterns = defaultdict(set)
         queries = rule_queries(rules)
         normalized = (self.prepared or prepare_rules(queries)).normalized
+        here = frozenset(known)
+        # A compile check made on another database holds on this one only if
+        # no column brings a collation SQLite may not know.
+        compiled_on = here if plain_collations else None
         for query in queries:
             text = normalized.get(query) or normalize_rule_sql(query)
             plan = _plan_for(text)
@@ -719,20 +808,18 @@ class LiteralPrefilter:
                 continue
             # Binding is cheap and compiling the WHERE clause is not, so a plan
             # with nothing to bound it on this table never reaches SQLite.
-            bound = _bind_plan(plan, text_columns, known)
-            if bound is None:
+            bound = _binding(plan, text_columns)
+            if bound is None or not bound[2] <= here:
                 continue
-            runnable = self._runnable_plan(plan, text)
+            runnable = self._runnable_plan(plan, text, compiled_on)
             if runnable is None:
                 continue
             if runnable is not plan:
-                bound = _bind_plan(runnable, text_columns, known)
-                if bound is None:
+                bound = _binding(runnable, text_columns)
+                if bound is None or not bound[2] <= here:
                     continue
-            plan = bound
-            leaves = set(_leaves(plan.expression))
+            plan, leaves, _ = bound
             self.plans[plan.sql] = plan
-            self._partition_rows[plan.sql] = self._rows_within_bounds(plan.sql)
             for column, literal in leaves:
                 patterns[column].add(literal)
         self.eligible_queries = len(self.plans)
@@ -753,11 +840,15 @@ class LiteralPrefilter:
                 self.skipped_columns[column] = "literal pattern budget exceeded"
                 continue
             chars += size
-            automaton = self.automaton_factory()
             for literal in literals:
-                automaton.add_word(literal, literal)
                 self.postings[column, literal] = self.bitmap_factory()
-            automaton.make_automaton()
+            if self._shared_automata:
+                automaton = _shared_automaton(literals)
+            else:
+                automaton = self.automaton_factory()
+                for literal in literals:
+                    automaton.add_word(literal, literal)
+                automaton.make_automaton()
             automata[column] = automaton
             self.uncertain[column] = self.bitmap_factory()
         selected = tuple(automata)
@@ -831,35 +922,53 @@ class LiteralPrefilter:
             if pair and automata and scanned - group_start != self.census[pair]:
                 raise ValueError("indexed group size differs from the event census")
         # Plans with no remaining necessary bound take the ordinary SQLite path.
-        available = {key: self.bitmap_factory() for key in self.postings}
-        self.plans = {sql: plan for sql, plan in self.plans.items()
-                      if _evaluate(plan.expression, available) is not None}
+        # Every leaf has its posting unless a column went over a budget.
+        if self.skipped_columns:
+            available = {key: self.bitmap_factory() for key in self.postings}
+            self.plans = {sql: plan for sql, plan in self.plans.items()
+                          if _evaluate(plan.expression, available) is not None}
         if not self.plans:
             self.reason = next(iter(self.skipped_columns.values()), "no eligible queries")
             self.postings.clear()
             self.uncertain.clear()
 
-    def _runnable_plan(self, plan, text):
+    def _runnable_plan(self, plan, text, columns=None):
         """The plan SQLite will execute for this rule, or None if it cannot run.
 
         Broken rules must still take the ordinary repair/error path. A rule too
         deep to prepare is retried by the rule loop as ``rebalance_sql(text)``,
         so index that form: it is the SQL the loop will pass to rewrite().
+
+        ``columns`` are this table's, when a check passed on another database
+        can stand for one here: a statement compiles the same wherever every
+        column it names exists. A check that failed is always made again.
         """
+        references = None
+        if columns is not None:
+            references = _REFERENCES.get(plan.sql)
+            if references is None:
+                references = _REFERENCES[plan.sql] = frozenset(
+                    name.translate(_ASCII_FOLD) for name in column_refs(plan.sql))
+            if not references <= columns:
+                references = None
+            elif (compiled := _COMPILED.get(plan.sql)) is not None:
+                return compiled
+        runnable = plan
         try:
             self._explain(plan)
-            return plan
         except sqlite3.Error as exc:
             if "expression tree is too large" not in str(exc).lower():
                 return None
-        rebalanced = _plan_for(rebalance_sql(text))
-        if rebalanced is None or rebalanced.sql == plan.sql:
-            return None
-        try:
-            self._explain(rebalanced)
-        except sqlite3.Error:
-            return None
-        return rebalanced
+            runnable = _plan_for(rebalance_sql(text))
+            if runnable is None or runnable.sql == plan.sql:
+                return None
+            try:
+                self._explain(runnable)
+            except sqlite3.Error:
+                return None
+        if references is not None:
+            _COMPILED[plan.sql] = runnable
+        return runnable
 
     def _explain(self, plan):
         # Result columns cannot fail where the WHERE clause succeeds, and
@@ -870,9 +979,16 @@ class LiteralPrefilter:
         self.connection.execute("EXPLAIN SELECT 1 FROM logs WHERE" + plan.sql[plan.where_start:]).close()  # noqa: S608 -- the rule's own WHERE clause
 
     def _rows_within_bounds(self, sql):
-        """Rows the statement's Channel/EventID bounds select, per the census."""
-        admitted = None if self.census is None else admitted_pairs(sql, self.census)
-        return self.total_rows if admitted is None else sum(self.census[pair] for pair in admitted)
+        """Rows the statement's Channel/EventID bounds select, per the census.
+
+        Asked only for a rule that has candidates, which most rules of a database do not.
+        """
+        rows = self._partition_rows.get(sql)
+        if rows is None:
+            admitted = None if self.census is None else admitted_pairs(sql, self.census)
+            rows = self.total_rows if admitted is None else sum(self.census[pair] for pair in admitted)
+            self._partition_rows[sql] = rows
+        return rows
 
     def rewrite(self, sql):
         plan = self.plans.get(sql.strip().removesuffix(";").rstrip())
@@ -890,7 +1006,7 @@ class LiteralPrefilter:
             # of the rule phase on many small files.
             self.accelerated += 1
             return NO_ROWS
-        if len(candidates) >= BROAD_FRACTION * self._partition_rows.get(plan.sql, self.total_rows):
+        if len(candidates) >= BROAD_FRACTION * self._rows_within_bounds(plan.sql):
             self.broad_bypasses += 1
             return sql
         self.accelerated += 1

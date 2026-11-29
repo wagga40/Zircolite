@@ -56,7 +56,7 @@ from .fulltext import (
     source_values,
 )
 from .performance import FileMetrics, timed_stage
-from .prefilter import AUTO_MIN_QUERIES, AUTO_MIN_ROWS, prepare_rules, rule_queries
+from .prefilter import AUTO_MIN_QUERIES, AUTO_MIN_ROWS, NO_ROWS, prepare_rules, rule_queries
 from .progress import BoardSlot, Reporter, Steps
 from .results import RowSpool, write_result_json
 from .rule_selection import title_filtered
@@ -238,6 +238,7 @@ class ZircoliteCore:
         "_csv_fieldnames",
         "_csv_header_written",
         "_cursor",
+        "_declarations",
         "_disk_working",
         "_escape_cache",
         "_fulltext_revision",
@@ -381,6 +382,8 @@ class ZircoliteCore:
         self._auto_index_applied = False
         self.strict_evtx = proc.strict_evtx
         self.evtx_threads = proc.evtx_threads
+        # Fields the admitted rules of the loaded ruleset declare (see _declared_fields)
+        self._declarations: tuple[tuple[int, int], dict[bytes, Any]] = ((0, 0), {})
         # Rules whose SQL cannot run at all, by title: reported once, then counted
         # in the summary so a broken rule is never mistaken for a quiet one
         self.rules_in_error: dict[str, str] = {}
@@ -906,8 +909,42 @@ class ZircoliteCore:
             columns.add(name.translate(_ASCII_LOWER))
         return True
 
+    def _declared_fields(self, rules: Sequence[dict[str, Any]], key: bytes | None) -> dict[str, str] | bool | None:
+        """Fields ``rules`` declare, by folded name, whatever the database holds.
+
+        False when a rule keeps the ordinary repair order, None when the rules
+        have to be read against the database (keyword rules). ``key`` names
+        these rules among the loaded ones, so a worker reads them once for all
+        the databases that admit the same rules.
+        """
+        ruleset = (id(self.ruleset), len(self.ruleset))
+        if self._declarations[0] != ruleset or len(self._declarations[1]) > 64:
+            self._declarations = (ruleset, {})
+        known = self._declarations[1]
+        if key is not None and key in known:
+            return known[key]
+        declared: dict[str, str] | bool | None = {}
+        dynamic = False
+        for rule in rules:
+            required = rule.get("required_fields")
+            if rule.get("correlation_plan") is not None or not isinstance(required, (list, tuple)):
+                declared = False
+                break
+            if rule.get("fulltext"):
+                dynamic = True
+                continue
+            if isinstance(declared, dict):
+                for name in required:
+                    if isinstance(name, str):
+                        declared.setdefault(name.translate(_ASCII_LOWER), name)
+        if dynamic and declared is not False:
+            declared = None
+        if key is not None:
+            known[key] = declared
+        return declared
+
     def _preflight_rule_fields(
-        self, rules: Sequence[dict[str, Any]], census: dict[tuple, int] | None
+        self, rules: Sequence[dict[str, Any]], census: dict[tuple, int] | None, admitted: bytes | None = None
     ) -> None:
         """Expose backend-declared missing fields before compiling candidates.
 
@@ -934,6 +971,21 @@ class ZircoliteCore:
                 return
         missing: dict[str, str] = {}
         columns = self._logs_columns()
+        declared = self._declared_fields(rules, admitted)
+        if declared is False:
+            # A legacy rule may need the remaining column slots first, and a
+            # correlation plan widens the table itself.
+            return
+        if isinstance(declared, dict):
+            for folded, name in declared.items():
+                if folded not in columns and folded != FIELD:
+                    # Bare, these names already mean SQLite's implicit row ID
+                    # or a boolean. A column of the same name would change
+                    # what a query that runs today compares.
+                    if folded in {"rowid", "oid", "_rowid_", "true", "false"}:
+                        return
+                    missing[folded] = name
+            rules = ()
         for rule in rules:
             if rule.get("correlation_plan") is not None:
                 return
@@ -1030,7 +1082,6 @@ class ZircoliteCore:
         while True:
             cursor = None
             try:
-                cursor = self.db_connection.cursor()
                 effective_query = query
                 if self._prefilter is not None:
                     try:
@@ -1041,6 +1092,11 @@ class ZircoliteCore:
                         self._prefilter.plans.clear()
                         self._prefilter.postings.clear()
                         self._prefilter.uncertain.clear()
+                if effective_query is NO_ROWS:
+                    # No event holds what the rule needs. Most rules of a
+                    # database end here, so SQLite is not asked to say so.
+                    return
+                cursor = self.db_connection.cursor()
                 try:
                     cursor.execute(effective_query)
                 except sqlite3.Error:
@@ -1709,7 +1765,7 @@ class ZircoliteCore:
                     if report is not None:
                         report("prefilter")
                     admitted_rules = [rule for rule, run in zip(self.ruleset, may_run, strict=True) if run]
-                    self._preflight_rule_fields(admitted_rules, census)
+                    self._preflight_rule_fields(admitted_rules, census, bytes(may_run))
                     self._prefilter = LiteralPrefilter(
                         self.db_connection, admitted_rules,
                         automatic=self.rule_prefilter == "auto", prepared=self._prepared, census=census,
@@ -1790,7 +1846,10 @@ class ZircoliteCore:
                 try:
                     if progress_callback is not None:
                         progress_callback(i + 1, total_rules)
-                    elif report is not None and not _disable:
+                    elif (report is not None and not _disable
+                          and (rule_results is not None or not (i + 1) % 32 or i + 1 == total_rules)):
+                        # A report redraws a line or writes shared memory: one
+                        # per rule would be much of what a small database costs.
                         report("rules", i + 1, total_rules, item=source_label)
 
                     if rule_results is not None:

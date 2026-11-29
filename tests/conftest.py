@@ -656,6 +656,17 @@ def no_host_cgroup(monkeypatch):
     monkeypatch.setattr(utils, "CGROUP_MEMBERSHIP", Path("/nonexistent/zircolite-tests/cgroup"))
 
 
+@pytest.fixture(autouse=True)
+def no_database_memory():
+    """Start every test as a process that has seen no database yet.
+
+    The literal prefilter keeps compile checks, bound plans and automata for
+    the next database of the process; a test must not inherit another's.
+    """
+    from zircolite.prefilter import forget_databases
+    forget_databases()
+
+
 @pytest.fixture
 def cgroup_tree(tmp_path, monkeypatch):
     """A cgroup v2 hierarchy under tmp_path that places this process at /parent/child."""

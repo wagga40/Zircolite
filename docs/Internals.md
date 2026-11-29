@@ -187,13 +187,26 @@ detections are identical with the filter on or off.
   ambiguous EventIDs, more than 128 sources per field set and an absent index use the
   full scan.
 - Candidates reach SQLite as `logs.row_id IN (SELECT value FROM json_each('[...]'))` ahead
-  of the original predicate. A rule with no candidates runs `SELECT 1 WHERE 0`. A candidate
-  set holding at least half the rows the rule's bounds select is bypassed.
+  of the original predicate. A rule with no candidates is not sent to SQLite at all. A
+  candidate set holding at least half the rows the rule's bounds select is bypassed.
 - Construction is capped (one million pattern characters; sixteen row IDs per event, and
   never fewer than two million); a column over budget becomes unbounded. It needs SQLite's
   JSON1, and stays off without it.
 - Each field automaton caches up to 512 recent values of at most 1,024 characters, within
   an 8 MiB budget shared by the indexed fields, for one index build only.
+- A process keeps what a database taught it about the statements for the next one, since a
+  worker meets the same rules on every file or slice:
+  - the compile check of a statement, reused wherever the table has every column the
+    statement names and only `BINARY` or `NOCASE` collations. A check that failed is made
+    again;
+  - a plan's bounds for each combination of text and non-text equality columns;
+  - the automaton of a set of literals, up to 600,000 pattern characters in all (about
+    20 MiB);
+  - the fields a set of admitted rules declares, for the schema preflight.
+
+  None of it holds rows. Building the filter and walking the rules of a database where
+  nothing matches went from 138 to 52 ms with the default ruleset (1,448 admitted rules,
+  153 columns).
 
 ## Processing modes
 
