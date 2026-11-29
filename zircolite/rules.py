@@ -861,6 +861,7 @@ class RulesetHandler:
         rulesets: list[list[dict[str, Any]]] = [[] for _ in paths]
         referenced_only = [0] * len(paths)
         failed = [0] * len(paths)
+        failed_titles: list[list[str]] = [[] for _ in paths]
 
         # Process rules with Rich progress bar
         progress = Progress(
@@ -903,6 +904,7 @@ class RulesetHandler:
                     converted_rule = self.convert_sigma_rules(sqlite_backend, rule)
                 if converted_rule is None:
                     failed[index] += 1
+                    failed_titles[index].append(str(getattr(rule, "title", None) or rule_path or "untitled rule"))
                 else:
                     rulesets[index].append(converted_rule)
                 progress.update(task_id, advance=1)
@@ -923,6 +925,14 @@ class RulesetHandler:
             if detail_parts:
                 summary_parts.append(f" [dim]({', '.join(detail_parts)})[/]")
             self.logger.info("".join(summary_parts))
+            if failed_titles[index]:
+                # A warning, so that --quiet does not hide rules that will not run.
+                names = failed_titles[index]
+                shown = ", ".join(names[:3]) + (" ..." if len(names) > 3 else "")
+                self.logger.warning(
+                    f"[yellow]   [!] {len(names)} rule(s) could not be converted and will not run: "
+                    f"{literal(shown)} (use --debug for the error)[/]"
+                )
 
             if self.saveRuleset:
                 temp_ruleset_name = self.rand_ruleset_name(str(path))

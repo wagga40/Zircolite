@@ -302,9 +302,9 @@ python3 zircolite.py --events sample.evtx -r ./sigma/rules/windows/process_creat
 
 Conversion prints one line per path, such as
 `Converted 245 rules (3 invalid skipped, 2 failed)`. A file that cannot be read as Sigma
-is named; a rule that fails to convert is counted, and named in the log file under
-`--debug`. The rest of the directory still converts. `-sr`/`--save-ruleset` saves the
-converted ruleset as JSON.
+is named, and so are the rules that could not be converted, in a warning that `-q` keeps
+(`--debug` writes the error to the log file). The rest of the directory still converts.
+`-sr`/`--save-ruleset` saves the converted ruleset as JSON.
 
 ### Pipelines
 

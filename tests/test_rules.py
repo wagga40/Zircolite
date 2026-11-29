@@ -670,6 +670,39 @@ level: high
         info_calls = " ".join(str(c) for c in mock_info.call_args_list)
         assert "failed" in info_calls
 
+    def test_rules_that_fail_conversion_are_named_in_a_warning(self, tmp_path, test_logger):
+        sigma_dir = tmp_path / "sigma"
+        sigma_dir.mkdir()
+        (sigma_dir / "good.yml").write_text("""
+title: Good
+id: a1b2c3d4-e5f6-4a5b-8c9d-000000000100
+logsource: { product: windows, service: sysmon }
+detection:
+    selection: { EventID: 1 }
+    condition: selection
+level: high
+""")
+        for i in range(4):
+            (sigma_dir / f"broken{i}.yml").write_text(f"""
+title: Broken {i}
+id: a1b2c3d4-e5f6-4a5b-8c9d-00000000020{i}
+logsource: {{ product: windows, service: sysmon }}
+detection:
+    selection: {{ EventID: {i + 1} }}
+    condition: selection and missing
+level: high
+""")
+
+        with patch.object(test_logger, "warning") as warning:
+            handler = RulesetHandler(ruleset_config=RulesetConfig(ruleset=[str(sigma_dir)]), logger=test_logger)
+
+        assert [rule["title"] for rule in handler.rulesets] == ["Good"]
+        named = [str(call.args[0]) for call in warning.call_args_list if "could not be converted" in str(call.args[0])]
+        assert len(named) == 1
+        assert "4 rule(s) could not be converted" in named[0]
+        assert sum(f"Broken {i}" in named[0] for i in range(4)) == 3
+        assert "..." in named[0]
+
 
 @pytest.mark.requires_sigma
 class TestSigmaListCondition:
