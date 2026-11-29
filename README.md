@@ -11,7 +11,7 @@
 flattens events into SQLite, turns each rule into an SQL query and reports what matches,
 offline, in one command.
 
-![Zircolite in a terminal](pics/Zircolite-v3-cli.webp)
+![A Zircolite run in a terminal: the banner, the rules loading, a table of twelve high-severity detections, the run summary and the ATT&CK coverage](pics/Zircolite-v4-cli.webp)
 
 - **Many log formats**, detected automatically: Windows EVTX (binary, XML, JSON), Auditd,
   Sysmon for Linux, EVTXtract, CSV, XML and JSON, plain or in gzip, bzip2, ZIP and 7-Zip
@@ -34,7 +34,8 @@ offline, in one command.
 
 **Standalone binary**, nothing to install: download the zip for your platform from the
 [releases](https://github.com/wagga40/Zircolite/releases) (Linux x64 and ARM64, macOS Apple
-silicon, Windows x64 and ARM64).
+silicon, Windows x64 and ARM64) and extract it. On macOS, clear the quarantine flag before
+the first run: `xattr -dr com.apple.quarantine <extracted directory>`.
 
 **Docker**:
 
@@ -42,19 +43,34 @@ silicon, Windows x64 and ARM64).
 docker pull wagga40/zircolite:latest
 ```
 
-**From source** with [PDM](https://pdm-project.org/latest/) (or `uv sync --python 3.14+gil`), Python 3.12 to 3.14:
+**From source**, with Python 3.12 to 3.14 and either [PDM](https://pdm-project.org/latest/)
+or [uv](https://docs.astral.sh/uv/):
 
 ```shell
 git clone https://github.com/wagga40/Zircolite.git
 cd Zircolite
-pdm use -f 3.14      # not 3.15 or a free-threaded build, which are not supported yet
-pdm install          # compiles the native flattening kernel when a C compiler is present
+
+# With PDM
+pdm use -f 3.14              # not 3.15 or a free-threaded build, which are not supported yet
+pdm install                  # compiles the native flattening kernel when a C compiler is present
+
+# Or with uv
+uv sync --python 3.14+gil    # the same interpreter choice and compile step
 ```
 
-[Installation](docs/Usage.md#requirements-and-installation) covers compilers, macOS
-quarantine, checksums and Docker permissions.
+[Installation](docs/Usage.md#requirements-and-installation) gives the steps for each
+operating system: checksums, extraction, compilers and Docker permissions.
 
 ## Quick start
+
+The examples run `python3 zircolite.py`. Start each one the way you installed Zircolite:
+
+| Installed as | Start with |
+|--------------|------------|
+| Binary | `./Zircolite`, or `.\Zircolite.exe` on Windows |
+| Source, PDM | `pdm run python3 zircolite.py` |
+| Source, uv | `uv run python3 zircolite.py` |
+| Docker | `docker run … wagga40/zircolite:latest`, with the logs mounted: see [Docker](docs/Usage.md#docker) |
 
 ```shell
 # Windows logs, with the default ruleset (rules/rules_windows_merged.json)
@@ -77,9 +93,7 @@ python3 zircolite.py --events logs/ --timeline
 python3 zircolite.py --events logs/ --timeline detections.csv --timeline-scope detections
 ```
 
-With a binary, run `./Zircolite`; from source, prefix with `pdm run` (or `uv run`) unless
-the environment is active; with [Docker](docs/Usage.md#docker), mount the logs. Detections
-go to `detected_events.json`. For logs to try it on, see
+Detections go to `detected_events.json`. For logs to try it on, see
 [EVTX-ATTACK-SAMPLES](https://github.com/sbousseaden/EVTX-ATTACK-SAMPLES).
 
 > [!IMPORTANT]
@@ -88,9 +102,6 @@ go to `detected_events.json`. For logs to try it on, see
 > and update them with `python3 zircolite.py -U`.
 
 ## How it works
-
-Zircolite flattens each event into a row of an SQLite table, converts every Sigma rule into
-an SQL query over that table, and reports the rows that match.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/pics/how-it-works-dark.svg">
@@ -102,10 +113,9 @@ an SQL query over that table, and reports the rows that match.
 
 `--package` writes one zip holding every event of the run, with the detections and
 correlation alerts linked to them. Extract it and open `index.html`: the viewer runs offline
-and offers an overview, the detections, an event table you can search, filter and sort by
-any column, a timeline, the ATT&CK matrix, entities, stacking of the rarest values, logons and
-lateral movement, process trees and an SQL console. Share a package as you would the logs it
-came from. See [Zircolite Viewer](docs/Viewer.md).
+in the browser, to search, filter and pivot through the events, the detections, the ATT&CK
+matrix, logons and process trees, or to query them in SQL. Share a package as you would the
+logs it came from. See [Zircolite Viewer](docs/Viewer.md).
 
 ![A tour of the Zircolite Viewer: the Overview, a critical detection and its events, a column filter and a column's rarest values, an event with its PowerShell command decoded and its process activity, the timeline, the ATT&CK matrix, entities, stacking, lateral movement and privileged sessions, the process tree and the SQL console](docs/pics/viewer-tour.webp)
 
