@@ -7,13 +7,14 @@ Tests JSON and YAML format support for field mappings configuration files.
 import json
 import logging
 import sys
+from itertools import permutations
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from zircolite import load_field_mappings
+from zircolite import ProcessingConfig, ZircoliteCore, load_field_mappings
 
 
 class TestLoadFieldMappingsJSON:
@@ -327,3 +328,26 @@ class TestUselessDefaults:
     def test_shipped_config_keeps_empty_strings(self):
         shipped = Path(__file__).parent.parent / "config" / "config.yaml"
         assert load_field_mappings(str(shipped))["useless"] == [None]
+
+
+class TestShippedEcsColumns:
+    """A column must not depend on the order of an event's keys."""
+
+    def test_targetfilename_and_queryname_hold_the_whole_value(self, tmp_path, test_logger):
+        # ECS carries the parts of a path and of a query name beside the whole
+        # value, and a column keeps one of the values mapped to it: a part mapped
+        # to the same column could replace the whole, depending on key order.
+        file = {"path": "C:\\Temp\\demo\\report.txt", "name": "report.txt", "directory": "C:\\Temp\\demo"}
+        question = {"name": "files.corp.example.com", "registered_domain": "example.com"}
+        shipped = Path(__file__).parent.parent / "config" / "config.yaml"
+        events = [{"file": dict(order)} for order in permutations(file.items())]
+        events += [{"dns": {"question": dict(order)}} for order in permutations(question.items())]
+        source = tmp_path / "events.json"
+        source.write_text("".join(json.dumps(event) + "\n" for event in events))
+        core = ZircoliteCore(str(shipped), ProcessingConfig(no_output=True, disable_progress=True), logger=test_logger)
+        try:
+            core.run_streaming([str(source)], input_type="json")
+            stored = set(core.db_connection.execute("SELECT TargetFilename, QueryName FROM logs"))
+        finally:
+            core.close()
+        assert stored == {(file["path"], None), (None, question["name"])}

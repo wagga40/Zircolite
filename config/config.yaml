@@ -399,7 +399,6 @@ mappings:
 # ECS Mapping from https://github.com/Maspital
 # DNS & Network
   dns.question.name: QueryName
-  dns.question.registered_domain: QueryName
   dns.answers.data: QueryResults
   dns.resolved_ip: DestinationIp
   network.protocol: Protocol
@@ -410,9 +409,7 @@ mappings:
   file.code_signature.valid: Signed
   file.pe.imphash: Imphash
   file.pe.original_file_name: OriginalFileName
-  file.path: TargetFilename
-  file.name: TargetFileName
-  file.directory: TargetFilename  # Fallback
+  file.path: TargetFileName
   
   # Process (ECS)
   process.command_line: CommandLine
