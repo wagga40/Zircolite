@@ -201,14 +201,16 @@ detections are identical with the filter on or off.
   - the compile check of a statement, reused wherever the table has every column the
     statement names and only `BINARY` or `NOCASE` collations. A check that failed is made
     again;
-  - a plan's bounds for each combination of text and non-text equality columns;
-  - the automaton of a set of literals, up to 600,000 pattern characters in all (about
-    20 MiB);
+  - the bounds of the last database's plans, for each combination of text and non-text
+    equality columns;
+  - each field's automaton, for as long as the next database asks for the same literals;
   - the fields a set of admitted rules declares, for the schema preflight.
 
-  None of it holds rows. Building the filter and walking the rules of a database where
-  nothing matches went from 138 to 52 ms with the default ruleset (1,448 admitted rules,
-  153 columns).
+  None of it holds rows. Only the last database's bounds and automata are kept: for the
+  default ruleset they weigh some 13 and 20 MiB, which a worker reading files of every kind
+  would otherwise add to its peak. Building the filter and walking the rules of a database
+  where nothing matches went from 138 to 52 ms with the default ruleset (1,448 admitted
+  rules, 153 columns).
 
 ## Processing modes
 
@@ -232,6 +234,10 @@ so thread workers queue behind each other: on 450 EVTX files of 16 MiB, twenty t
 - They read Ctrl+C from a byte of shared memory (`shutdown.SharedFlag`). The rule loop
   checks it before every rule, and a `multiprocessing.Event` would take a lock that every
   process shares.
+- Workers of either kind print nothing, since they share one terminal. Each returns its
+  warnings with the result of its database: a field that could not be split, a failing
+  transform, a rule regex that gave up on an event. The main process prints each warning
+  once, with the number of databases that raised it, and draws up the run's totals itself.
 
 **Working storage.** With `--working-db disk`, each core owns a temporary directory and an
 SQLite file, removed with its WAL sidecars on close. `--dbfile` exports through SQLite's
@@ -290,16 +296,25 @@ unreadable groups, other mounts and cgroup v1 fall back to the host figure.
 ### Slices of large EVTX files
 
 A parallel per-file run is only as fast as its biggest file, and holds that file's whole
-database in one worker. `evtx_slices.py` cuts a plain EVTX file of 131,072 records or more
-into slices of about 65,536 records, each a working database of its own:
+database in one worker. `evtx_slices.py` cuts a plain EVTX file into slices of about 65,536
+records or 2,048 chunks (128 MiB of file), whichever a slice reaches first, each a working
+database of its own. A file holding less than two slices' worth of both is read whole:
 
 ![Without slices, one 1.3-million-record file keeps one worker busy long after the others finish. With slices, its chunks spread over every worker, and each rule's matches merge back into one entry for the file](pics/evtx-slices.svg)
 
 - **A slice** is the file header, rewritten to count the slice's chunks, followed by those
   chunks, read in place. Slices follow the parser's order: from the chunk with the lowest
   record number, wrapping around the end of the file where a circular log keeps its oldest
-  events. The size is a record count, never a worker count, because a column takes its type
-  from the first value it receives and the cut must not depend on the machine.
+  events. The bounds are a record count and a chunk count, never a worker count, because a
+  column takes its type from the first value it receives and the cut must not depend on the
+  machine.
+- **Two bounds**, because records differ in weight. A dense log holds some 50 records a
+  chunk and closes its slices on the record count. Forwarded events carrying their rendered
+  text run to eleven a chunk: 65,536 of them span about 6,000 chunks and make a database of
+  330 MiB, so their slices close on the chunk count, at about 110 MiB each.
+- **One file** is planned like one of many. With two slices or more and a process pool to
+  read them, a run on a single EVTX file hands its slices to workers; under
+  `--executor thread` it is read whole, since threads reading slices would queue on the GIL.
 - **The plan** reads the header of every 64 KiB chunk of every EVTX file before any worker
   starts, one small read per chunk: about 1 µs from the page cache, about 60 µs from an SSD.
   A file with too few chunks to hold two slices, even at 2,730 records per chunk, is never
@@ -322,7 +337,7 @@ into slices of about 65,536 records, each a working database of its own:
   - a ruleset with correlations, or with a statement that is not per row (grouping,
     ordering, limiting, a subquery: `sqlscan.is_per_row`);
   - `--limit`, `--dbfile`, `--keepflat`, CSV output, templates that need every match;
-  - unified, sequential and single-file runs, and compressed EVTX;
+  - unified and sequential runs, and compressed EVTX;
   - an all-events timeline with `--after` or `--before`: a slice numbers its rows after the
     records the chunk headers count, so each record the range drops would shift the
     EventRef of later slices;
@@ -334,6 +349,12 @@ into slices of about 65,536 records, each a working database of its own:
 On T001 (8 files, 1.72 million events), slicing took wall time from 25.5 to 19.3 s and peak
 memory from 9.1 to 6.2 GiB, with identical detections. A corpus of medium files can use more
 workers once its large files are split, and so more memory.
+
+The chunk bound then took that peak from 6.0 to 2.7 GiB, 33 databases becoming 107, for
+3% more processor time and the same wall time. Of the other sizes tried, 4,096 chunks gave
+3.4 GiB for no more processor time, and 1,024 chunks 2.4 GiB for 6.5% more.
+[Benchmark → Large EVTX files](Benchmark.md#large-evtx-files) has the figures, with those
+of a file read alone.
 
 ## Package pipeline
 
