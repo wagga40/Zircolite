@@ -511,6 +511,16 @@ class TestConfigLoaderValidate:
 class TestCreateDefaultConfigFile:
     """Tests for create_default_config_file function."""
 
+    def test_header_names_both_exceptions_to_the_command_line_winning(self, tmp_path):
+        output_path = tmp_path / "generated.yaml"
+
+        create_default_config_file(str(output_path))
+
+        header = output_path.read_text().split("\n\n", 1)[0]
+        assert "two exceptions" in header
+        assert "*added*" in header
+        assert "can only be switched on" in header
+
     def test_creates_file(self, tmp_path):
         """Test that function creates a config file."""
         output_path = tmp_path / "default_config.yaml"

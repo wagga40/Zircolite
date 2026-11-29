@@ -513,10 +513,10 @@ def create_default_config_file(output_path: str = "zircolite_config.yaml") -> No
 #   Use with:  python3 zircolite.py --yaml-config my_config.yaml
 #   Regenerate: python3 zircolite.py --generate-config my_config.yaml
 #
-# CLI arguments override this file, with three deliberate exceptions --
-# transform_categories, add_index and remove_index are *added* to whatever this
-# file lists rather than replacing it, because they name things to include
-# rather than which things to use.
+# CLI arguments override this file, with two exceptions. transform_categories,
+# add_index and remove_index are *added* to whatever this file lists. And an
+# on/off setting can only be switched on: no flag undoes `package: true` or
+# `recursive: false` written here.
 #
 # This is a *run* configuration: which logs to read, which rules to apply and
 # where to write. It is unrelated to -c/--config, which points at the field
