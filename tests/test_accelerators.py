@@ -1362,3 +1362,16 @@ def test_only_the_last_database_keeps_its_automata(monkeypatch):
             counts.append(len(built) - before)
         assert set(prefilter._AUTOMATA) == ({"text", "other"} if rules is first else {"text"})
     assert counts == [2, 1, 2]
+
+
+def test_only_the_last_database_keeps_its_bound_plans():
+    """A worker reading files of every kind would otherwise end up holding a bound copy of every plan."""
+    from zircolite import prefilter
+
+    first = "SELECT * FROM logs WHERE text LIKE '%needle%' AND other = 'quiet'"
+    second = "SELECT * FROM logs WHERE text LIKE '%thread%'"
+    kept = []
+    for query in (first, second, first):
+        with closing(_table("text TEXT, other TEXT")) as conn, closing(LiteralPrefilter(conn, [{"rule": [query]}])):
+            kept.append({sql for sql, _ in prefilter._BINDINGS})
+    assert kept == [{normalize_rule_sql(first)}, {normalize_rule_sql(second)}, {normalize_rule_sql(first)}]

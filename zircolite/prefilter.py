@@ -535,7 +535,9 @@ def _equality_columns(expression: Any) -> Iterator[str]:
 #
 # The columns a plan compares with ``=``; only their affinity changes its bounds.
 _EQUALITIES: dict[str, frozenset[str]] = {}
-# (plan SQL, its equality columns holding text) -> (bound plan, leaves, leaf columns).
+# (plan SQL, its equality columns holding text) -> (bound plan, leaves, leaf columns),
+# for the plans of the last database indexed: a bound copy of every plan of a
+# large ruleset weighs some 13 MiB.
 _BINDINGS: dict[tuple[str, frozenset[str]], tuple[LiteralPlan, frozenset, frozenset] | None] = {}
 # Every column a statement names, folded as SQLite matches identifiers.
 _REFERENCES: dict[str, frozenset[str]] = {}
@@ -558,12 +560,17 @@ def forget_databases() -> None:
     _AUTOMATA.clear()
 
 
-def _binding(plan: LiteralPlan, text_columns: set[str]) -> tuple[LiteralPlan, frozenset, frozenset] | None:
-    """``plan`` bound to these affinities with its leaves and their columns, or None if nothing bounds it."""
+def _binding(plan: LiteralPlan, text_columns: set[str],
+             used: set[tuple[str, frozenset[str]]]) -> tuple[LiteralPlan, frozenset, frozenset] | None:
+    """``plan`` bound to these affinities with its leaves and their columns, or None if nothing bounds it.
+
+    ``used`` collects what a database asked for, which is all the next one finds kept.
+    """
     equalities = _EQUALITIES.get(plan.sql)
     if equalities is None:
         equalities = _EQUALITIES[plan.sql] = frozenset(_equality_columns(plan.expression))
     key = (plan.sql, equalities & text_columns)
+    used.add(key)
     try:
         return _BINDINGS[key]
     except KeyError:
@@ -793,6 +800,7 @@ class LiteralPrefilter:
         # A compile check made on another database holds on this one only if
         # no column brings a collation SQLite may not know.
         compiled_on = here if plain_collations else None
+        bound_here: set[tuple[str, frozenset[str]]] = set()
         for query in queries:
             text = normalized.get(query) or normalize_rule_sql(query)
             plan = _plan_for(text)
@@ -800,20 +808,23 @@ class LiteralPrefilter:
                 continue
             # Binding is cheap and compiling the WHERE clause is not, so a plan
             # with nothing to bound it on this table never reaches SQLite.
-            bound = _binding(plan, text_columns)
+            bound = _binding(plan, text_columns, bound_here)
             if bound is None or not bound[2] <= here:
                 continue
             runnable = self._runnable_plan(plan, text, compiled_on)
             if runnable is None:
                 continue
             if runnable is not plan:
-                bound = _binding(runnable, text_columns)
+                bound = _binding(runnable, text_columns, bound_here)
                 if bound is None or not bound[2] <= here:
                     continue
             plan, leaves, _ = bound
             self.plans[plan.sql] = plan
             for column, literal in leaves:
                 patterns[column].add(literal)
+        for stale in _BINDINGS.keys() - bound_here:
+            # Thread workers share the memo; another may have dropped it.
+            _BINDINGS.pop(stale, None)
         self.eligible_queries = len(self.plans)
         if max_postings is None:
             max_postings = _posting_budget(self.total_rows)
