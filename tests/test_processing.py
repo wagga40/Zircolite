@@ -1425,6 +1425,67 @@ def test_skipped_database_is_reported_as_failed(tmp_path, bad_kind):
     assert bad.read_bytes() == original
 
 
+def _saved_db(path, page_size, *, logs=True):
+    db = sqlite3.connect(path)
+    db.execute(f'PRAGMA page_size = {page_size}')
+    if logs:
+        db.execute('CREATE TABLE logs(row_id INTEGER PRIMARY KEY, Value TEXT)')
+        db.execute('INSERT INTO logs(Value) VALUES (?)', (path.name,))
+    else:
+        db.execute('CREATE TABLE other_table(Value TEXT)')
+    db.commit()
+    db.close()
+    return path
+
+
+class TestDbInputPageSizes:
+    """A saved database is analysed whatever page size it was written with."""
+
+    def _run(self, tmp_path, working_db):
+        rules = write_json(tmp_path / 'rules.json', [{'title': 'all', 'rule': ['SELECT * FROM logs']}])
+        report = tmp_path / 'performance.json'
+        options = ['-D', '--performance-json', report]
+        if working_db == 'disk':
+            work = tmp_path / 'work'
+            work.mkdir()
+            options += ['--working-db', 'disk', '--working-db-dir', work]
+        results = run_cli(tmp_path, tmp_path / 'inputs', rules, *options)
+        return results, json.loads(report.read_text())
+
+    @pytest.mark.parametrize('working_db', ['memory', 'disk'])
+    @pytest.mark.parametrize('sizes', [(4096, 65536), (65536, 4096)])
+    def test_both_databases_are_analysed(self, tmp_path, working_db, sizes):
+        inputs = tmp_path / 'inputs'
+        inputs.mkdir()
+        for name, size in zip(('a.db', 'b.db'), sizes, strict=True):
+            _saved_db(inputs / name, size)
+        results, performance = self._run(tmp_path, working_db)
+        assert sum(result['count'] for result in results) == 2
+        assert performance['status'] == 'complete'
+
+    def test_a_4k_database_alone_on_disk(self, tmp_path):
+        inputs = tmp_path / 'inputs'
+        inputs.mkdir()
+        _saved_db(inputs / 'a.db', 4096)
+        results, performance = self._run(tmp_path, 'disk')
+        assert sum(result['count'] for result in results) == 1
+        assert performance['status'] == 'complete'
+
+    @pytest.mark.parametrize('working_db', ['memory', 'disk'])
+    @pytest.mark.parametrize('first', ['empty_file', 'no_logs_table'])
+    def test_an_unusable_database_does_not_spoil_the_next(self, tmp_path, working_db, first):
+        inputs = tmp_path / 'inputs'
+        inputs.mkdir()
+        if first == 'empty_file':
+            (inputs / 'a.db').write_bytes(b'')
+        else:
+            _saved_db(inputs / 'a.db', 4096, logs=False)
+        _saved_db(inputs / 'b.db', 65536)
+        results, performance = self._run(tmp_path, working_db)
+        assert sum(result['count'] for result in results) == 1
+        assert performance['status'] == 'partial'
+
+
 class TestCsvHeaderIsSanitised:
     """Column names reach the CSV header row, so they get the value guard too.
 

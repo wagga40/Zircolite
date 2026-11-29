@@ -251,6 +251,7 @@ class ZircoliteCore:
         "_csv_fieldnames",
         "_csv_header_written",
         "_cursor",
+        "_db_location",
         "_declarations",
         "_disk_working",
         "_escape_cache",
@@ -359,6 +360,7 @@ class ZircoliteCore:
                     prefix="zircolite-db-", dir=proc.working_db_dir
                 )
                 db_location = str(Path(self._working_directory) / "events.sqlite")
+            self._db_location = db_location
             self.db_connection = self.create_connection(db_location)
         except BaseException:
             self._remove_working_directory()
@@ -462,7 +464,7 @@ class ZircoliteCore:
         self._cursor = self.db_connection.cursor()
         return self._cursor
 
-    def create_connection(self, db: str) -> sqlite3.Connection:
+    def create_connection(self, db: str, page_size: int = 65536) -> sqlite3.Connection:
         """Create a database connection to a SQLite database.
 
         Raises:
@@ -488,7 +490,7 @@ class ZircoliteCore:
 
             # Switching a new file to WAL writes its first page, which fixes the
             # page size, so the size goes first.
-            conn.execute('PRAGMA page_size = 65536;').close()
+            conn.execute(f'PRAGMA page_size = {int(page_size)};').close()
             if db == ':memory:':
                 # In-memory database settings
                 pragmas = [
@@ -1175,9 +1177,12 @@ class ZircoliteCore:
             db_file_connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         except Error as e:
             raise RuntimeError(f"Could not connect to database: {db} ({e})") from e
-        if self.db_connection is None:
-            raise RuntimeError("No main database connection")
         try:
+            if self.db_connection is None:
+                raise RuntimeError("No main database connection")
+            page_size = db_file_connection.execute("PRAGMA page_size").fetchone()[0]
+            if page_size != self.db_connection.execute("PRAGMA page_size").fetchone()[0]:
+                self._recreate_working_db(page_size)
             _backup(db_file_connection, self.db_connection, self.progress, "loading")
         finally:
             db_file_connection.close()
@@ -1188,6 +1193,31 @@ class ZircoliteCore:
         self._forget_event_metadata()
         self._fulltext_revision += 1
         self._fulltext_validated.clear()
+
+    def _recreate_working_db(self, page_size: int) -> None:
+        """Replace the working database with an empty one of another page size.
+
+        A backup cannot change the page size of an in-memory database that
+        already holds pages, nor of a WAL file, so a saved database of another
+        size needs a destination made for it.
+        """
+        location = self._db_location
+        if location != ":memory:" and self._working_directory is None:
+            # A file the caller named: emptying it is not this method's call.
+            raise RuntimeError(
+                f"its page size ({page_size}) differs from the working database's, which cannot be recreated"
+            )
+        self._cursor = None
+        if self.db_connection is not None:
+            self.db_connection.close()
+            self.db_connection = None
+        if location != ":memory:":
+            try:
+                for suffix in ("", "-wal", "-shm"):
+                    Path(location + suffix).unlink(missing_ok=True)
+            except OSError as exc:
+                raise RuntimeError(f"Could not replace the working database: {exc}") from exc
+        self.db_connection = self.create_connection(location, page_size)
 
     def escape_identifier(self, identifier: str) -> str:
         """Escape SQL identifiers like table or column names with caching."""
