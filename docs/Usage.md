@@ -1030,6 +1030,7 @@ settings for the runs that write one.
 | `-P`, `--no-parallel` | Process files one at a time, and a large EVTX file whole rather than in [slices](Advanced.md#automatic-processing-optimization); `--package` also copies each database's events in one process |
 | `-w`, `--parallel-workers` | Maximum worker count (default: auto); also caps the processes `--package` copies one database's events with ([details](Internals.md#package-pipeline)) |
 | `--executor` | Worker type: `auto` (default), `thread` or `process` |
+| `--slice-size` | How much of a large EVTX file one [slice](Advanced.md#automatic-processing-optimization) spans, in MiB: `auto` (default: 128, or less for a small input or little memory per core) or a number |
 | `--parallel-memory-limit` | Memory use, in percent, above which new work waits (default 85) |
 | `--add-index` | Index these columns |
 | `--remove-index` | Drop these indexes by name |

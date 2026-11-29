@@ -7,9 +7,11 @@ it record for record as it reads that part of the whole file. A file big
 enough to keep one worker busy long after the others finish is split this way,
 so its slices run in parallel and each working database holds a fraction of it.
 
-Slices are sized by records and by chunks, never by worker count: a column
-takes its type from the first value it receives, so the cut must not depend on
-the machine.
+Slices are sized by records and by chunks, both read from the chunk headers,
+so two bounds cut a file the same way on every machine. A column takes its
+type from the first value it receives, which makes the cut part of the result:
+a run that picks its own chunk bound (``parallel.slice_chunks_for``) says
+which, and passing that bound again gives the same slices anywhere.
 """
 
 import io
@@ -40,6 +42,9 @@ SLICE_RECORDS = 65536
 # slice of bulky records closes on its size first. Dense logs, some 50 records
 # a chunk, reach the record count long before.
 SLICE_CHUNKS = 2048
+CHUNKS_PER_MIB = 1024 * 1024 // CHUNK_SIZE
+# The smallest slice a run picks for itself, 16 MiB of file.
+AUTO_MIN_CHUNKS = 256
 
 # Chunk headers one scan task reads: 64 MiB of file.
 SCAN_SEGMENT = 1024
@@ -104,6 +109,20 @@ def _slot_count(path: str | PathLike[str]) -> int | None:
             return (os.fstat(source.fileno()).st_size - HEADER_SIZE) // CHUNK_SIZE
     except OSError:
         return None
+
+
+def auto_chunks(total: int, cpus: int) -> int:
+    """Chunks per slice for ``total`` bytes of EVTX on a machine of ``cpus`` cores.
+
+    ``SLICE_CHUNKS``, halved while a slice is more than one core's share of
+    the input: a few hundred MiB would otherwise make fewer slices than there
+    are cores to read them.
+    """
+    share = total / max(1, cpus)
+    chunks = SLICE_CHUNKS
+    while chunks > AUTO_MIN_CHUNKS and chunks * CHUNK_SIZE > share:
+        chunks //= 2
+    return chunks
 
 
 def slot_counts(paths: Sequence[str | PathLike[str]], records: int = SLICE_RECORDS,

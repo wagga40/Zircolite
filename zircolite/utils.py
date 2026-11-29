@@ -955,8 +955,9 @@ def analyze_files_and_recommend_mode(
 
     ``executor``, ``auto_mode`` and ``max_workers`` are the run's requests;
     the executor is resolved here so the worker count fits the pool that runs.
-    ``work_items`` are the slices a single large EVTX file was cut into: the
-    workers are then counted for them, while the layout stays the file's.
+    ``work_items`` are what the workers are handed once EVTX files are cut
+    into slices: the workers are counted for them, and the run judged too big
+    for workers or not, while the layout stays the files'.
 
     Returns a tuple: (recommended_mode, reason, stats)
     - recommended_mode: 'unified' or 'per-file'
@@ -1001,7 +1002,7 @@ def analyze_files_and_recommend_mode(
     max_size = max(file_sizes) if file_sizes else 0
     min_size = min(file_sizes) if file_sizes else 0
 
-    # What a worker is handed: the files, or the slices of the only one.
+    # What a worker is handed: the files, or slices of those that are cut.
     unit_sizes = [estimate_input_size(item) for item in work_items] if work_items else file_sizes
     unit_count = len(unit_sizes)
     avg_unit = sum(unit_sizes) / unit_count if unit_count else 0

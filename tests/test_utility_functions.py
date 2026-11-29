@@ -462,6 +462,34 @@ class TestAnalyzeFilesAndRecommendMode:
             _, reason, stats = analyze_files_and_recommend_mode([path], "auto", max_workers=1, work_items=slices)
         assert reason == "Single file detected" and stats["executor"] == "thread"
 
+    def test_several_files_in_slices_are_sized_by_their_slices(self, tmp_path):
+        """With 3 GiB free a 2 GiB file is too big for a worker, and its 128 MiB slices are not."""
+        from unittest.mock import MagicMock, patch
+
+        from zircolite.evtx_slices import EvtxSlice
+        from zircolite.utils import analyze_files_and_recommend_mode
+
+        big, small = tmp_path / "big.evtx", tmp_path / "small.evtx"
+        for path, chunks in ((big, 32768), (small, 16)):
+            with path.open("wb") as handle:
+                handle.write(b"ElfFile\x00")
+                handle.truncate(4096 + chunks * 65536)
+        slices = [EvtxSlice(str(big), index, 16, tuple(range(index * 2048, (index + 1) * 2048)), 65536, index * 65536)
+                  for index in range(16)]
+        vm = MagicMock()
+        vm.available = 3 * 1024**3
+        vm.total = 8 * 1024**3
+        with patch("zircolite.utils.psutil.virtual_memory", return_value=vm), \
+             patch("zircolite.utils.cgroup_memory", return_value=None), \
+             patch("zircolite.utils.os.cpu_count", return_value=8):
+            whole = analyze_files_and_recommend_mode([big, small], "auto")
+            mode, _, stats = analyze_files_and_recommend_mode([big, small], "auto", work_items=[*slices, small])
+        assert not whole[2]["parallel_recommended"]
+        assert whole[2]["parallel_reason"] == "Insufficient resources for parallel processing"
+        assert mode == "per-file" and stats["file_count"] == 2
+        assert stats["executor"] == "process"
+        assert stats["parallel_recommended"] and stats["parallel_workers"] == 6
+
     def test_psutil_failure_fallback(self, tmp_path):
         """Cover lines 362-366: psutil failure fallback."""
         from unittest.mock import patch
