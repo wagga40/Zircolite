@@ -10,14 +10,25 @@ Zircolite runs on Linux, macOS and Windows. Pick one way to run it:
 | [Docker](#docker) | Docker | `docker pull wagga40/zircolite` |
 | [From source](#from-source) | Python 3.12 to 3.14 and, ideally, a C compiler | `pdm install` or `uv sync` |
 
-The examples in this documentation run `python3 zircolite.py`. With a binary, use the path
-to the executable instead.
+The examples in this documentation run `python3 zircolite.py`. Start them the way your
+route calls for:
+
+| Route | Start with |
+|-------|------------|
+| Binary | `./Zircolite`, or `.\Zircolite.exe` on Windows |
+| Source, PDM | `pdm run python3 zircolite.py` |
+| Source, uv | `uv run python3 zircolite.py` |
+| Docker | `docker run … wagga40/zircolite:latest` ([full command](#docker)) |
+
+On Windows, a source install has `python`, not `python3`, and PowerShell continues a line
+with a backtick where the examples end one with `\`.
 
 ### Standalone binaries
 
 Each [GitHub release](https://github.com/wagga40/Zircolite/releases) publishes one zip per
-platform. It carries its own Python, every dependency, the compiled flattening kernel and
-the pySigma pipelines `sysmon`, `windows-logsources` and `windows-audit`.
+platform, and a `SHA256SUMS` file to check them against. A zip carries its own Python, every
+dependency, the compiled flattening kernel and the pySigma pipelines `sysmon`,
+`windows-logsources` and `windows-audit`.
 
 | Target | Archive | Minimum platform |
 |--------|---------|------------------|
@@ -27,12 +38,44 @@ the pySigma pipelines `sysmon`, `windows-logsources` and `windows-audit`.
 | `windows-x64` | `Zircolite-<version>-windows-x64.zip` | Windows 10 |
 | `windows-arm64` | `Zircolite-<version>-windows-arm64.zip` | Windows 10, ARM64 |
 
-There is no binary for Intel Macs or for musl-based distributions such as Alpine: use
-Docker or a source install there.
+There is no binary for Intel Macs or for musl-based distributions such as Alpine. Install
+from source on an Intel Mac. On Alpine use Docker: duckdb and google-re2 publish no musl
+wheels, so a source install would compile both.
 
-Extract the zip with `unzip` or Archive Utility, which keep the executable bit and the
-symlinks a macOS build needs. After a tool that drops them, run `chmod +x Zircolite` on
-Linux, or extract again on macOS:
+Download the archive and `SHA256SUMS` into one directory, then check, extract and run.
+
+#### Linux
+
+```shell
+sha256sum --check --ignore-missing SHA256SUMS
+unzip -q Zircolite-<version>-linux-x64.zip -d ~/tools
+~/tools/Zircolite-<version>-linux-x64/Zircolite --events /cases/host1/
+```
+
+`unzip` keeps the executable bit. After a tool that drops it, run `chmod +x Zircolite`.
+
+#### macOS
+
+```shell
+shasum -a 256 --check --ignore-missing SHA256SUMS
+unzip -q Zircolite-<version>-macos-arm64.zip -d ~/tools
+xattr -dr com.apple.quarantine ~/tools/Zircolite-<version>-macos-arm64
+~/tools/Zircolite-<version>-macos-arm64/Zircolite --events /cases/host1/
+```
+
+The binaries are not signed, so macOS refuses a downloaded copy until `xattr` has cleared
+the quarantine flag from the whole extracted directory. Once is enough. `unzip` and Archive
+Utility keep the symlinks the build needs; after any other tool, extract again.
+
+#### Windows
+
+```powershell
+Get-FileHash Zircolite-<version>-windows-x64.zip      # compare with its line in SHA256SUMS
+Expand-Archive Zircolite-<version>-windows-x64.zip -DestinationPath C:\Tools
+C:\Tools\Zircolite-<version>-windows-x64\Zircolite.exe --events C:\cases\host1\
+```
+
+#### The extracted directory
 
 ```
 Zircolite-<version>-<target>/
@@ -45,39 +88,28 @@ Zircolite-<version>-<target>/
 > [!IMPORTANT]
 > Keep the directory whole: the executable cannot run without `_internal/`.
 
-```shell
-unzip -q Zircolite-<version>-linux-x64.zip -d ~/tools
-~/tools/Zircolite-<version>-linux-x64/Zircolite --events /cases/host1/
-```
-
 - **Run it from anywhere.** Relative paths to shipped files (`rules/…`, `templates/…`,
-  `config/…`) resolve against the working directory first, then against the package. When
-  a default you did not name — the `-c` config, the default ruleset, or the template behind
-  `--timesketch` or `--navigator-output` — comes from the working directory, Zircolite warns:
-  a copy inside a directory you received would otherwise change mappings, rules or output
-  silently. Naming the file yourself silences the warning.
-- **macOS.** The binaries are not signed. Clear the quarantine flag from the whole extracted
-  directory before the first run: `xattr -dr com.apple.quarantine Zircolite-<version>-macos-arm64`.
+  `config/…`) resolve against the working directory first, then against the package.
+  Zircolite warns when a default you did not name (the `-c` config, the default ruleset,
+  the timeline configuration, or the template behind `--timesketch` or
+  `--navigator-output`) comes from the working directory, where a stray copy would
+  otherwise change mappings, rules or output silently.
+  Naming the file yourself silences the warning.
 - **Updating rules.** `-U` writes to the `rules/` beside the executable, or to `./rules`,
   with a warning, when that directory is read-only. It never writes into `_internal/`.
 - **Pipelines.** A binary applies only the pipelines it was built with (`-pl` lists them).
-
-Each release publishes `SHA256SUMS` and a build provenance attestation for every archive.
-`gh attestation verify` needs the [GitHub CLI](https://cli.github.com/):
-
-```shell
-sha256sum --check --ignore-missing SHA256SUMS         # Linux
-shasum -a 256 --check --ignore-missing SHA256SUMS     # macOS
-Get-FileHash Zircolite-<version>-windows-x64.zip      # Windows: compare with SHA256SUMS
-gh attestation verify Zircolite-<version>-<target>.zip --repo wagga40/Zircolite
-```
+- **Provenance.** Every archive has a build provenance attestation, which the
+  [GitHub CLI](https://cli.github.com/) verifies:
+  `gh attestation verify Zircolite-<version>-<target>.zip --repo wagga40/Zircolite`.
 
 ### Docker
 
 The [wagga40/zircolite](https://hub.docker.com/r/wagga40/zircolite) image carries every
 dependency and the rulesets `-U` installed when it was built. It is not rebuilt for every
 ruleset update. Mount the logs read-only and a results folder writable, using absolute
-host paths:
+host paths.
+
+**macOS and Windows** (Docker Desktop, OrbStack):
 
 ```shell
 docker run --rm --tty \
@@ -88,60 +120,60 @@ docker run --rm --tty \
     -o /case/output/detected_events.json
 ```
 
+**Linux.** The image runs as an unprivileged user, which on a Linux host cannot write into
+folders you own. Run as yourself, and put the log file beside the results:
+
+```shell
+docker run --rm --tty --user "$(id -u):$(id -g)" \
+    -v <logs folder>:/case/input:ro \
+    -v <results folder>:/case/output \
+    wagga40/zircolite:latest \
+    --events /case/input \
+    -o /case/output/detected_events.json -l /case/output/zircolite.log
+```
+
 - Put your own rules in a mounted directory: `--ruleset /case/input/my_rules.yml`.
-- Every bundled rule is [analysed](Internals.md#rule-execution) when the image is built, so
-  a run starts without that step (about 2 seconds with the default ruleset), whichever
-  bundled rulesets and rule filters it uses. What a run analyses itself, such as your own
-  rules, goes with the container; a named volume keeps it:
-  `-v zircolite-cache:/opt/zircolite/cache`.
-- Outputs that go to the working directory by default, such as `--package`, `--timeline`
-  or `--keepflat`, disappear with the container: name a place under `/case/output`, as in
-  `--package-dir /case/output` or `--timeline /case/output/timeline.csv`.
-- The image runs as an unprivileged user. Docker Desktop and OrbStack on macOS remap the
-  mounts, so that works as is. On a Linux host, run as yourself and put the log file beside
-  the results: add `--user "$(id -u):$(id -g)"` and `-l /case/output/zircolite.log`.
+- Outputs that go to the working directory by default, such as `--package` or
+  `--timeline`, disappear with the container: name a place under `/case/output`, as in
+  `--package-dir /case/output` or `--timeline /case/output/timeline.csv`. `--keepflat` has
+  no such option, so its file stays in the container.
+- Every bundled rule is [analysed](Internals.md#rule-execution) when the image is built,
+  which saves each run about 2 seconds with the default ruleset. Your own rules are analysed
+  on every run, unless a named volume keeps the result
+  (`-v zircolite-cache:/opt/zircolite/cache`); that needs the image's own user, so not
+  `--user`.
 - Build the image yourself with `docker build . -t <name>` or `task docker-build`.
 
 ### From source
 
-Clone the repository, then install with the tool you already use. `pyproject.toml`
-declares the dependencies and `pdm.lock` is the tracked lock file.
-
-| Tool | Install | Run |
-|------|---------|-----|
-| [PDM](https://pdm-project.org/latest/) | `pdm install` | `pdm run python3 zircolite.py …` |
-| [uv](https://docs.astral.sh/uv/) | `uv sync` | `uv run python3 zircolite.py …` |
-| [Poetry](https://python-poetry.org/) 2.2+ | `poetry install` | `poetry run python3 zircolite.py …` |
+Clone the repository, then install with [PDM](https://pdm-project.org/latest/) or
+[uv](https://docs.astral.sh/uv/). Both read `pyproject.toml` and need Python 3.12 to 3.14.
 
 ```shell
 git clone https://github.com/wagga40/Zircolite.git
 cd Zircolite
-pdm install
-pdm run python3 zircolite.py --events sample.evtx
 ```
 
-Each tool manages its own virtual environment: activate it, or prefix commands as in the
-table. Each installs the `dev` group (tests, linters, PyInstaller); `pdm install --prod`,
-`uv sync --no-dev` or `poetry install --without dev` leave it out. Once the environment is active, `python3 -m zircolite`
-works from any directory.
+| | PDM | uv |
+|---|-----|----|
+| Install | `pdm use -f 3.14`, then `pdm install` | `uv sync --python 3.14+gil` |
+| Run | `pdm run python3 zircolite.py --events sample.evtx` | `uv run python3 zircolite.py --events sample.evtx` |
+| Install without the `dev` group | `pdm install --prod` | `uv sync --no-dev` |
+| Add a [pipeline](#pipelines) | `pdm add pysigma-pipeline-<name>` | `uv add pysigma-pipeline-<name>` |
+| Missing Python 3.14 | `pdm python install 3.14` | Downloaded by `uv sync` |
+| Lock file | `pdm.lock`, tracked in the repository | Its own `uv.lock`, resolved locally |
 
-> [!WARNING]
-> Python 3.15 and free-threaded builds such as `python3.14t` are not supported yet: duckdb
-> and google-re2 have no wheels for them, and building them from source stalls or fails.
-> PDM and uv may pick one on their own, so name the interpreter:
->
-> ```shell
-> pdm use -f 3.14 && pdm install       # pdm python install 3.14 adds one if needed
-> uv sync --python 3.14+gil            # +gil excludes 3.14t; uv downloads 3.14 if needed
-> ```
->
-> Python 3.11 is no longer supported. duckdb 2 publishes no wheels for it, so an install
-> would compile DuckDB from source, which needs a C++ toolchain and takes 15 to 50 minutes.
-> PDM, uv and Poetry now refuse 3.11 outright. Use Python 3.12 to 3.14, a
-> [binary](#standalone-binaries) or [Docker](#docker).
-
-Windows ARM64 has no `evtx` package on PyPI; see
-[Internals → Windows ARM64](Internals.md#windows-arm64), or use a binary.
+- **Name the interpreter**, as the install row does. PDM and uv may otherwise pick Python
+  3.15 or a free-threaded build such as `python3.14t` (`+gil` excludes it). Neither is
+  supported yet: google-re2 has no wheels for them, nor duckdb for free-threaded builds,
+  and building those from source stalls or fails. Python 3.11 and older are refused.
+- **Each tool manages its own virtual environment.** Prefix commands as in the run row, or
+  activate the environment; `python3 -m zircolite` then works from any directory.
+- **The `dev` group** holds the tests, the linters and PyInstaller.
+- **[Poetry](https://python-poetry.org/) 2.2+** works too: `poetry install` (add
+  `--without dev` to leave the group out), then `poetry run python3 zircolite.py …`.
+- **Windows ARM64** has no `evtx` package on PyPI; see
+  [Internals → Windows ARM64](Internals.md#windows-arm64), or use a binary.
 
 <a id="the-c-compiler-is-a-prerequisite-not-an-option"></a>
 
@@ -155,16 +187,13 @@ with Python, which runs the same code. Install the toolchain first:
 |----------|--------------|
 | Debian, Ubuntu | `apt install build-essential python3-dev` |
 | RHEL, Fedora, Rocky | `dnf install gcc python3-devel` |
-| Alpine | `apk add build-base python3-dev` |
 | macOS | `xcode-select --install` |
 | Windows | [Build Tools for Visual Studio](https://visualstudio.microsoft.com/visual-cpp-build-tools/), "Desktop development with C++" |
 
 - The **Summary** panel shows the kernel used by the scan (`auto → cython` or
   `auto → python`, with the reason). `--flatten-backend cython` refuses to run without it.
-- `ZIRCOLITE_REQUIRE_NATIVE=1` makes the install fail instead of falling back. CI, the
-  Docker image and the release builds set it.
-- Reinstall after editing `zircolite/flatten_kernel.py`: a kernel built from an older copy
-  is detected and ignored.
+- `ZIRCOLITE_REQUIRE_NATIVE=1` makes the install fail instead of falling back, as the
+  Docker image and the release builds do.
 
 ## Basic usage
 
@@ -201,11 +230,11 @@ detection names the rule, the SQL it ran and the events it matched, with all the
     "sigmafile": "rules/windows/process_creation/proc_creation_win_bitsadmin_download.yml",
     "sigma": ["SELECT * FROM logs WHERE Channel='Microsoft-Windows-Sysmon/Operational' AND …"],
     "rule_level": "medium",
-    "tags": ["attack.execution", "attack.t1197", "attack.t1105", "…"],
+    "tags": ["attack.persistence", "attack.execution", "attack.t1197", "…"],
     "count": 1,
     "matches": [
       {
-        "SystemTime": "2025-12-10T04:33:20.562782Z",
+        "SystemTime": "2025-12-10T04:33:20.5627827Z",
         "Computer": "swachchhanda",
         "Image": "C:\\Windows\\System32\\bitsadmin.exe",
         "CommandLine": "bitsadmin  /transfer n https://www.atomicredteam.io/… hello.html",
@@ -247,9 +276,8 @@ ships ready-made ones, as do the release archives and the Docker image;
 Rulesets carry every level; `--min-level medium` (or `high`, …) loads only the rules at
 that level and above, and [`--rule-status` and the tag options](Advanced.md#rule-selection)
 narrow them further. Every file keeps its source's licence, with the texts in
-`rules/licenses/` and `THIRD_PARTY_LICENSES`. The rules repository lists the
-[sources and their licences](https://github.com/wagga40/Zircolite-Rules-v2/blob/main/docs/sources.md) and documents
-[how each ruleset is built](https://github.com/wagga40/Zircolite-Rules-v2/blob/main/docs/rulesets.md).
+`rules/licenses/` (and in a release archive's `THIRD_PARTY_LICENSES`). The rules repository
+documents [how each ruleset is built](https://github.com/wagga40/Zircolite-Rules-v2/blob/main/docs/rulesets.md).
 
 **Updating.** `python3 zircolite.py -U` (or `task update-rules`) refreshes `rules/`.
 Every download is checked against the rules repository's release manifest first: a
@@ -273,9 +301,10 @@ python3 zircolite.py --events sample.evtx -r ./sigma/rules/windows/process_creat
 ```
 
 Conversion prints one line per path, such as
-`Converted 245 rules (3 invalid skipped, 2 failed)`. A file that fails is named, and
-the rest of its directory still converts. `-sr`/`--save-ruleset` saves the converted
-ruleset as JSON.
+`Converted 245 rules (3 invalid skipped, 2 failed)`. A file that cannot be read as Sigma
+is named; a rule that fails to convert is counted, and named in the log file under
+`--debug`. The rest of the directory still converts. `-sr`/`--save-ruleset` saves the
+converted ruleset as JSON.
 
 ### Pipelines
 
@@ -291,8 +320,8 @@ python3 zircolite.py --events sample.evtx -r schtasks.yml -p sysmon -p windows-l
 Every pipeline applies to the whole conversion, not to one ruleset. Pipelines run in order of
 their priority (`sysmon` before `windows-logsources`, whichever you name first), and those
 of equal priority in the order given: name `windows-audit` before `windows-logsources`. An
-unknown name exits `2` before any rule is converted. Add others with `pdm add pysigma-pipeline-<name>` (or
-`uv add`).
+unknown name exits `2` before any rule is converted. Add others with
+`pdm add pysigma-pipeline-<name>` or `uv add pysigma-pipeline-<name>`.
 
 ### Sigma correlation rules
 
@@ -309,8 +338,9 @@ and correlations of correlations. They need SQLite 3.38 or newer.
   python3 zircolite.py --events logs/ -r my_correlations/ -r ./sigma/rules/windows/process_creation -p sysmon -p windows-logsources
   ```
 
-  A rule that only feeds a correlation is not reported on its own unless it says
-  `generate: true`. A correlation naming a rule no path defines is reported and skipped.
+  A rule that only feeds a correlation is not reported on its own, unless the correlation
+  sets `generate: true` in its `correlation:` block. A correlation naming a rule no path
+  defines is reported and skipped.
 
 A correlation match is an **alert**, not an event. Each alert carries its group keys,
 window, metric and the evidence events behind it:
@@ -318,6 +348,7 @@ window, metric and the evidence events behind it:
 ```json
 {
   "title": "Many cmd.exe on one host",
+  "…": "…",
   "result_type": "correlation",
   "count": 2,
   "alert_count": 2,
@@ -333,7 +364,8 @@ window, metric and the evidence events behind it:
       "metric_value": 5,
       "event_ids": ["0:118", "0:121", "0:130", "0:131", "0:140"],
       "evidence": [{"event_id": "0:118", "event": {"Computer": "IEWIN7", "Image": "C:\\Windows\\System32\\cmd.exe"}}],
-      "SystemTime": "2019-04-30T20:35:12.450Z"
+      "SystemTime": "2019-04-30T20:35:12.450Z",
+      "…": "…"
     }
   ]
 }
@@ -394,13 +426,15 @@ column never reaches any output, and `--auto-index` skips it.
 - **Saved databases.** A database saved with `--dbfile` keeps the text and can be reused with
   `--db-input`. One saved without it cannot serve keyword rules: they are reported as rule
   errors while every other rule runs. Re-ingest the events to use them.
-- **Reserved name.** A source field, mapping or alias named `_sigma_fulltext` stops the run
-  while capture is on.
+- **Reserved name.** A mapping or alias named `_sigma_fulltext` stops the run while capture
+  is on. A source field of that name does not: its event is kept, and keyword rules still
+  read its value.
 
 ### Why you should build your own rulesets
 
-The default rulesets convert SigmaHQ's `rules/windows` and `rules/linux` without
-filtering for your environment, so some rules will be noisy or slow on your data. Review
+The default rulesets convert SigmaHQ's Windows and Linux rules (`rules`,
+`rules-emerging-threats` and `rules-threat-hunting`) without filtering for your
+environment, so some rules will be noisy or slow on your data. Review
 the detections, find slow rules with [`--profile-rules`](#rule-performance-profiling),
 skip rules with `--rulefilter`, or convert only what fits your log sources with
 [sigma-cli](https://github.com/SigmaHQ/sigma-cli):
@@ -415,7 +449,8 @@ sigma convert -t sqlite -f zircolite -p windows-audit -p windows-logsources rule
 
 `-f zircolite` selects Zircolite's format, `-p` names a pipeline and `-s` skips rules that
 fail. For correlation rules, add `-O timestamp_field=SystemTime -O event_id_field=row_id`
-(and `-O timestamp_format=unix` for Unix time). Converting with `-r` does this for you.
+(and `-O timestamp_format=unix` for Unix time); for [keyword rules](#keyword-search), add
+`-O fulltext_field=_sigma_fulltext`. Converting with `-r` does all of this for you.
 
 ### Rule testing
 
@@ -434,14 +469,14 @@ flat objects keyed by column names, after field mappings:
   {
     "title": "Detect PowerShell",
     "id": "ps-001",
-    "true_positive": [{ "CommandLine": "powershell.exe -c Get-Process", "EventID": "4688" }],
-    "true_negative": [{ "CommandLine": "notepad.exe document.txt", "EventID": "4688" }]
+    "true_positive": [{ "CommandLine": "powershell.exe -c Get-Process", "EventID": 4688 }],
+    "true_negative": [{ "CommandLine": "notepad.exe document.txt", "EventID": 4688 }]
   }
 ]
 ```
 
-`true_positive` events must trigger the rule, `true_negative` events must not. Zircolite
-prints a results table and exits `0` when every case passes, `1` otherwise or when a case
+At least one `true_positive` event must trigger the rule, and no `true_negative` event
+may. Zircolite prints a results table and exits `0` when every case passes, `1` otherwise or when a case
 names no rule in the ruleset. Rules without a test case are listed and skipped. Test events
 are typed as in a real run, so numeric comparisons behave the same.
 
@@ -469,7 +504,7 @@ Auto-detected timestamp field: UtcTime
 | ECS / Elastic | `@timestamp` or `event.module` | `@timestamp` |
 | EVTXtract output | "Found at offset", "Record number" | `SystemTime` |
 | Saved database | SQLite magic bytes | — |
-| CSV | `Channel`/`EventID` headers, or a known timestamp column | Detected |
+| CSV | The `.csv` or `.tsv` extension, or one delimiter used alike on the first lines; `Channel` and `EventID` headers mark Windows events | Detected |
 | Other JSON, JSON lines or XML | Field scan with a regex fallback | Detected |
 
 Compressed and archived files are opened first, and their content is detected. For a
@@ -555,7 +590,7 @@ An empty cell is an absent field, so `Field: null` matches it and `Field: ''` do
 
 | Suffix | Notes |
 |--------|-------|
-| `.gz`, `.bz2` | Inner format from the name, such as `logs.json.gz` |
+| `.gz`, `.bz2` | The content is detected. Keep the inner extension in the name (`logs.json.gz`): a directory scan selects files by it |
 | `.zip` | One file inside. Encrypted archives must use ZipCrypto: Python cannot read WinZip AES, so repack those as `.7z` |
 | `.7z` | One file inside. Uses `py7zr` |
 
@@ -566,9 +601,9 @@ python3 zircolite.py --events export.json.7z --ask-archive-password
 
 The password of an encrypted archive comes from `--ask-archive-password` (a prompt that
 does not echo) or `--archive-password`, otherwise from the `ZIRCOLITE_ARCHIVE_PASSWORD`
-environment variable, which suits unattended runs. Without a password, detection falls back
-to the outer name (`data.json.7z` → JSON); a wrong or missing one is reported, never
-guessed at.
+environment variable, which suits unattended runs. A missing or wrong password is reported,
+never guessed at: the run stops with exit `1`, except after a wrong `.7z` password, which
+leaves that file unread and the run partial.
 
 > [!WARNING]
 > Avoid `--archive-password` on shared hosts: other local users can read a running
@@ -615,23 +650,16 @@ on, skipping columns already indexed, removed, or absent from the data. It combi
 
 ### Terminal
 
-Run `python3 zircolite.py --help` for three commands that use the repository's sample
-data. The full option reference follows the examples.
+During a scan, one live line shows the current file, step and progress, with a percentage
+once the total is known; a parallel run adds a row per busy worker. A redirected stream
+receives the results and log messages. With `--timeline -`, all of it goes to stderr and
+stdout carries the JSON lines.
 
-During a scan, a live line shows the current file, phase and progress. The percentage
-appears when the total is known. In parallel mode, overall progress sits above one row
-per busy worker. A redirected stream receives the results and log messages. With
-`--timeline -`, the terminal UI goes to stderr and stdout carries JSONL.
-
-The detection table orders rules by severity and match count. On terminals up to 80
-columns wide, ATT&CK technique IDs appear beneath the rule title when available.
-
-**Summary** shows file and event counts, elapsed time, stage timings, filters, throughput
-and sampled peak memory. **Detections** groups match counts by severity. **Coverage**
-counts the distinct rules that matched, even when a rule fired in several files.
-**Matched** distinguishes event matches from correlation alerts.
-
-For example, the detection rows for the bundled EVTX sample read:
+The detection table orders rules by severity, then by match count; on a terminal of 80
+columns or fewer, ATT&CK technique IDs sit beneath the rule title. The **Summary** panel
+then gives the file and event counts, the elapsed time, the stage timings, the filters,
+throughput and sampled peak memory, and ends on the detections. For the bundled EVTX
+sample:
 
 ```text
 ◎ Detections        1 MED
@@ -640,12 +668,14 @@ For example, the detection rows for the bundled EVTX sample read:
 ↳ Detections file  detected_events.json
 ```
 
-Partial scans identify rule evaluation failures. A completed scan with zero matches
-says **No detections**. An all-events timeline with an empty rule selection says
-**No rules evaluated**. Output paths, timeline details and ATT&CK coverage appear when applicable.
+- **Coverage** counts distinct rules, however many files each one matched in.
+- **Matched** counts event matches and correlation alerts apart.
+- A completed scan without a match says **No detections**, an all-events timeline with an
+  empty rule selection says **No rules evaluated**, and a partial scan reports the rules
+  that failed.
 
-Use `-q` to keep the full summary, warnings and errors while hiding routine progress.
-Use `--performance-json FILE` to save performance measurements.
+`-q` hides routine progress and keeps the summary, warnings and errors.
+`--performance-json FILE` saves the measurements.
 
 ### CSV detection output
 
@@ -663,7 +693,10 @@ with nested values as JSON text. `--csv` accepts a single ruleset.
 
 ### Timeline
 
-`--timeline` writes one chronological row per ingested event, including events with zero rule matches. Each correlation alert gets its own row. To keep the previous one-row-per-detection export or its CSV schema, use `--timeline-scope detections` (YAML `output.timeline_scope: detections`).
+`--timeline` writes every ingested event in time order, one row each, whether or not a rule
+matched it, plus one row per correlation alert. `--timeline-scope detections`
+(`output.timeline_scope: detections` in a run configuration) writes one row per detection
+instead.
 
 ```shell
 python3 zircolite.py -e logs/ --timeline                    # timeline.csv
@@ -672,32 +705,70 @@ python3 zircolite.py -e logs/ --timeline detections.csv --timeline-scope detecti
 python3 zircolite.py -e logs/ --timeline - | jq 'select(.Level == "high")'
 ```
 
-#### All-events timeline
-
-The default scope, `all`, includes each successfully ingested record, even from a channel outside the selected rules. File selection and ingestion time bounds still apply; with `--after` or `--before`, large EVTX files are read whole rather than in [slices](Internals.md#slices-of-large-evtx-files), so event references do not depend on how the run was split. For a saved database, the timeline covers the rows already in its `logs` table. Two collected copies of the same record each get a row and a source reference, including copies with identical filenames in different directories.
-
-| Column | How to read it |
-|--------|----------------|
-| `RowType` | Filter to `event` to count physical source records. A `correlation` row records a rule alert at the time it fired. |
-| `EventTitle`, `Details` | The kind of activity and its relevant fields. For example, a PowerShell script-block record shows its script text even with zero detections. A custom layout can set its own `title`; other events use the available provider, channel, ID or type. |
-| `MatchCount`, `Level` | The number of distinct direct rule matches reported for an event, and the highest severity among them. Zero means no direct match was reported under the selected rules and limits. An informational match counts as one. |
-| `RuleTitle`, `RuleID`, `Matches` | The matching rules, highest severity first. JSONL includes structured rule metadata in `Matches`. |
-| `SourceFile`, `OriginalLogfile`, `EventRef` | In standard and full profiles, these identify the input, the recorded filename when available, and the event within this export. For database input, `SourceFile` identifies the database. A correlation takes the file of its first resolved evidence; in a unified run over several files, one with no resolved evidence leaves `SourceFile` empty. |
-| `EvidenceRefs`, `EventCount`, `GroupKeys`, `WindowStart`, `WindowEnd` | In standard and full profiles, a correlation gives the contributing event references in evidence order, the number of supporting events, the group and the rule window. Evidence membership is independent of an event's direct match count. |
-
-For example, to investigate a PowerShell detection, find its host and timestamp in the CSV, filter to that host, then read the nearby `event` rows in time order. Leave zero-match rows visible to see surrounding logons, process starts and script blocks. Use `--timeline-profile full` with JSONL when you need every populated flattened field. Records with missing or malformed times appear last. The console reports event, match and correlation counts so they can be reconciled separately.
-
-To import all events into Timesketch, map the native CSV headers during import. For the separate detection feed, use the shipped template. [Timesketch import instructions](Advanced.md#importing-a-zircolite-timeline-into-timesketch)
-
-#### Detection timeline
-
-![A live Security.evtx and its shadow copy each give detection rows; each part sorts its rows, the main process merges them in time order and drops the rows that repeat a record for the same rule; --timezone changes only how the timestamps are written](pics/timeline-merge.svg)
-
 - **Format.** The name decides: CSV for `.csv`, JSON lines for `.jsonl` and `.ndjson`. With
   `-`, JSON lines go to stdout and everything else Zircolite prints goes to stderr. The CSV
   uses commas and defuses formulas as the [CSV detection output](#csv-detection-output)
   does; JSON lines keep each value's type. A missing value is `-` in the CSV, `null` in
   JSON.
+- **Time zone.** Timestamps are in UTC unless `--timezone` names another zone: `local`, the
+  machine's own; an offset such as `+05:30`; or a name such as `Europe/Paris`, whose offset
+  follows daylight saving at each instant. Only the text changes, never the order. Names
+  come from the system's time zone database, or on Windows, which has none, from the
+  `tzdata` package that installs and binaries carry.
+
+| Profile | Columns |
+|---------|---------|
+| `minimal` | `Timestamp`, `Computer`, `Channel`, `EventID`, `Level`, `RuleTitle`, `Details` |
+| `standard` (default) | `minimal`, plus `RecordID`, `ExtraFields`, `RuleID`, `Tactics`, `Techniques`, `SourceFile` |
+| `full` | `standard` with `AllFields`, every field of the event, instead of `ExtraFields` |
+
+`Details` sums the event up as `Name: value ¦ Name: value`: the fields that say what
+happened, with what some values mean (`LogonType: 3 (Network)`), and `ExtraFields` holds
+the rest. A correlation alert's `Details` gives its event count, its group and its metric.
+`Tactics` and `Techniques` come from the rule's ATT&CK tags; `SourceFile` names the log
+file.
+
+`config/timeline.yaml` holds the profiles, the fields `Computer`, `Channel`, `EventID` and
+`RecordID` read from (auditd's `type` stands in for `EventID`), and the `Details` settings.
+To change them, add a profile, or show an event field as a column of its own (`%Field%`),
+point `--timeline-config` at a copy:
+[Advanced → Timeline Details and value maps](Advanced.md#timeline-details-and-value-maps).
+
+#### All-events timeline
+
+The default scope, `all`, lists every record ingested, on any channel: the
+[event filter](Advanced.md#early-event-filtering) is off. File selection and
+`--after`/`--before` still apply; with a time bound, large EVTX files are read whole rather
+than in [slices](Internals.md#slices-of-large-evtx-files). From a saved database, the
+timeline covers the rows of its `logs` table. A record collected twice gets two rows, each
+with its own source reference, even when the copies share a file name in different
+directories.
+
+Each profile gains `RowType`, `EventTitle` and `MatchCount` (and `Matches` in JSON lines);
+`standard` and `full` also gain the source and correlation columns:
+
+| Column | How to read it |
+|--------|----------------|
+| `RowType` | `event` for a source record, `correlation` for an alert, at the time it fired. Filter to `event` to count records |
+| `EventTitle`, `Details` | The kind of activity and the fields that describe it: a PowerShell script-block record shows its script text even without a detection. The title comes from the event's [layout](Advanced.md#timeline-details-and-value-maps), or else from its provider, channel, ID or type |
+| `MatchCount`, `Level` | How many distinct rules matched the event directly, and the highest severity among them. An informational match counts as one; zero means no match under the selected rules and limits |
+| `RuleTitle`, `RuleID`, `Matches` | The matching rules, highest severity first. In JSON lines, `Matches` holds their metadata as objects |
+| `SourceFile`, `OriginalLogfile`, `EventRef` | The input, the file name the event recorded when it has one, and the event's reference within this export. For a database input, `SourceFile` is the database. A correlation takes the file of its first resolved evidence, and leaves `SourceFile` empty when a unified run over several files resolves none |
+| `EvidenceRefs`, `EventCount`, `GroupKeys`, `WindowStart`, `WindowEnd` | For a correlation: the references of its evidence events, in order, how many events support it, its group and its window. An event can be evidence whatever its own `MatchCount` |
+
+To investigate a detection, find its host and time, filter to that host, and read the
+`event` rows around it: those without a match show the logons, process starts and script
+blocks that surround it. `--timeline-profile full` with JSON lines gives every field of
+each event. Records whose time is missing or malformed come last, and the console reports
+the event, match and correlation counts separately.
+
+Timesketch reads both timelines: see
+[Advanced → Importing a Zircolite timeline into Timesketch](Advanced.md#importing-a-zircolite-timeline-into-timesketch).
+
+#### Detection timeline
+
+![A live Security.evtx and its shadow copy each give detection rows; each part sorts its rows, the main process merges them in time order and drops the rows that repeat a record for the same rule; --timezone changes only how the timestamps are written](pics/timeline-merge.svg)
+
 - **Order.** Rows follow the `--timefield` value, written as ISO 8601 with microseconds and
   an offset (`2024-05-01T10:00:08.123456+00:00`). At one instant they follow the loaded
   ruleset, which puts the most severe rule first. A value that is not a time is written as
@@ -708,35 +779,13 @@ To import all events into Timesketch, map the native CSV headers during import. 
 - **Duplicates.** A log collected twice, such as a backup next to the live log or a volume
   shadow copy, would list each detection twice. A row repeating a Windows record for the
   same rule (same computer, channel, record ID and time) is dropped, whichever file it came
-  from; two rules matching one record stay two rows. An event
-  without a record ID is a copy only when it comes from a file of another name, since one
-  log can hold identical lines; the file holding it most often keeps its rows. The summary
-  counts the rows dropped, and `--keep-duplicates` keeps them.
-- **Time zone.** Timestamps are in UTC unless `--timezone` names another zone: `local`, the
-  machine's own; an offset such as `+05:30`; or a name such as `Europe/Paris`, whose offset
-  follows daylight saving at each instant. Only the text changes, never the order. Names
-  come from the system's time zone database, or on Windows, which has none, from the
-  `tzdata` package that installs and binaries carry.
+  from; two rules matching one record stay two rows. An event without a record ID is a copy
+  only when it comes from a file of another name, since one log can hold identical lines;
+  the file holding it most often keeps its rows. The summary counts the rows dropped, and
+  `--keep-duplicates` keeps them.
 - **With other options.** `-n` does not stop the timeline. `--limit` drops a rule's results
   before the timeline sees them, per database as always. After `Ctrl+C` the timeline holds
   the rows found so far.
-
-| Profile | Columns |
-|---------|---------|
-| `minimal` | `Timestamp`, `Computer`, `Channel`, `EventID`, `Level`, `RuleTitle`, `Details` |
-| `standard` (default) | `minimal`, plus `RecordID`, `ExtraFields`, `RuleID`, `Tactics`, `Techniques`, `SourceFile` |
-| `full` | `standard` with `AllFields`, every field of the event, instead of `ExtraFields` |
-
-`Details` sums the event up as `Name: value ¦ Name: value`: the fields that say what
-happened, with what some values mean (`LogonType: 3 (Network)`), and `ExtraFields` holds
-the rest ([how they are chosen](Advanced.md#timeline-details-and-value-maps)). `Tactics` and
-`Techniques` come from the rule's ATT&CK tags; `SourceFile` is the name of the log file. A
-correlation alert's `Details` gives its event count, its group and its metric.
-
-`config/timeline.yaml` holds the profiles, the fields `Computer`, `Channel`, `EventID` and
-`RecordID` read from (auditd's `type` stands in for `EventID`), and the `Details` settings.
-To change them or add a profile, point `--timeline-config` at a copy. A profile can also show
-any event field as a column of its own, named `%Field%`.
 
 ### Rule performance profiling
 
@@ -771,7 +820,7 @@ Logs often need reshaping before rules can match them. Edit `config/config.yaml`
 `-c` at your own copy (YAML, or JSON for older files).
 
 ```yaml
-exclusions:               # drop these fields
+exclusions:               # drop fields whose path contains one of these
   - xmlns
 
 useless:                  # drop a field when its value is one of these
@@ -795,16 +844,15 @@ split:                    # parse key=value strings into separate fields
 - **Aliases** copy a field and keep the original. They apply to raw and mapped names, not to
   fields made by splitting. The shipped file defines none.
 - **Empty values are kept.** An event with `"ParentCommandLine": ""`, or an empty `<Data>`
-  element in EVTX and XML, stores an empty string. So `ParentCommandLine: ''` and
-  `ParentCommandLine|exists: true` match it, and `ParentCommandLine: null` matches only events
-  without the field. A JSON field whose value is `null` is stored as absent: `exists` cannot
-  tell it from a missing field. CSV is the exception, see [CSV](#csv). Adding `""` to `useless`
-  makes empty fields absent again; Zircolite then warns that the loaded rules testing for `''`
-  or using `exists` may evaluate empty fields differently than written: a test for `''` or
-  `exists` cannot match one, and a filter on `''` stops excluding it. `--debug` writes the full
-  list of those rules to the log file. Database input (`--db-input`, or a SQLite file found
-  by auto-detection) was flattened by the run that built it, so `useless` does not apply to
-  it and nothing is reported.
+  element in EVTX and XML, stores an empty string: `ParentCommandLine: ''` and
+  `ParentCommandLine|exists: true` match it, and `ParentCommandLine: null` matches only
+  events without the field. A JSON `null` is stored as absent, as is an empty
+  [CSV](#csv) cell, and `exists` cannot tell either from a missing field.
+- **`useless: [""]`** makes empty fields absent again. Zircolite then warns about the loaded
+  rules that test for `''` or use `exists`: such a test no longer matches an empty field,
+  and a filter on `''` no longer excludes one. `--debug` lists those rules in the log file.
+  A saved database keeps what the run that built it stored, so `useless` does not apply to
+  database input.
 - **Unnamed `<Data>` elements**, which many Application-log sources use, are joined with
   newlines into `Data` (what rules test with `Data|contains`) and copied to `Message` when the
   event has none.
@@ -829,22 +877,10 @@ transform that replaces a value changes what gets split.
 
 `config/config.yaml` also holds `event_filter`, described with the filter in
 [Advanced → Early event filtering](Advanced.md#early-event-filtering), and
-`timestamp_detection`:
-
-```yaml
-timestamp_detection:
-  auto_detect: true
-  default_field: SystemTime     # when no detection field is present
-  detection_fields:
-    - SystemTime                # Windows EVTX
-    - UtcTime                   # Sysmon
-    - "@timestamp"              # Elasticsearch / ECS
-    - timestamp
-    - _time                     # Splunk
-```
-
-A field named with `--timefield`, or `processing.time_field` in a run configuration, always
-wins over detection.
+`timestamp_detection`, whose `detection_fields` list names the fields
+[timestamp detection](#timestamp-detection) looks for, in order. A field named with
+`--timefield`, or `processing.time_field` in a run configuration, always wins over
+detection.
 
 ### YAML configuration
 
@@ -859,7 +895,7 @@ python3 zircolite.py --yaml-config my_config.yaml --events ./other_logs/   # the
 `--generate-config` writes every supported key, commented, at its default; it is the
 reference for the schema, and `config/zircolite_example.yaml` is the same file. It refuses
 to overwrite an existing file or follow a symlink. Feeding a fresh one back with `-Y`
-changes nothing: keys whose default depends on something else (`output.file`,
+changes nothing: the keys that act merely by being named (`output.file`,
 `processing.time_field`, `rules.timestamp_format`) ship commented out.
 
 - `input.format` accepts `evtx`, `json`, `json_array`, `xml`, `csv`, `sysmon_linux`,
@@ -899,7 +935,8 @@ Some options have no equivalent key and must be passed on the command line: `-c`
 | **A correlation raises no alert, and events were set aside** | The time field does not hold what the rule expects: check `--timefield`, and `--timestamp-format` for Unix time |
 | **Correlations need SQLite 3.38** | This Python links an older SQLite (Ubuntu 22.04's, for one): use a newer Python, a binary or Docker |
 
-`--debug` gives full tracebacks.
+`--debug` writes more detail to the log file, such as the SQL error of a rule that failed, and
+prints the traceback of a run configuration that fails to load.
 
 ## Command-line options
 
@@ -957,8 +994,8 @@ compatibility:
 | `--evtxtract-input` | EVTXtract output | `.log` |
 | `--csv-input` | CSV | `.csv`, `.tsv` |
 
-Directories are searched for these extensions plain and as `.gz`, `.bz2`, `.zip` and `.7z`.
-`--fileext` or `--file-pattern` replaces them.
+Directories are searched for these extensions plain and as `.gz`, `.bz2`, `.zip` and `.7z`
+(databases plain only). `--fileext` or `--file-pattern` replaces them.
 
 ### Rules and rulesets
 
@@ -1054,8 +1091,7 @@ The performance report's `status` is `complete`, `partial`, `failed` or `interru
 parallel runs its stage times are summed across workers and can exceed the wall-clock time.
 Each ruleset's SQL analysis is [cached between runs](Internals.md#rule-execution):
 `ZIRCOLITE_CACHE_DIR` moves the cache and `ZIRCOLITE_NO_CACHE=1` turns it off.
-These variables also control the compressed viewer-asset cache used by `--package`;
-that cache never contains events or run metadata.
+The same variables govern the [viewer-asset cache](Viewer.md#making-a-package) of `--package`.
 
 ### General
 
@@ -1065,7 +1101,7 @@ that cache never contains events or run metadata.
 | `--generate-config` | Write a commented run configuration and exit |
 | `-U`, `--update-rules` | Update the rulesets in `rules/` |
 | `-q`, `--quiet` | Final results, warnings and errors |
-| `--debug` | Debug logging and full tracebacks |
+| `--debug` | Debug detail, written to the log file |
 | `-v`, `--version` | Print the version |
 
 ### Exit codes
@@ -1073,6 +1109,6 @@ that cache never contains events or run metadata.
 | Code | Meaning |
 |------|---------|
 | `0` | The run completed, with or without detections. Files read only in part are named on the console |
-| `1` | The run did not happen or did not finish: no matching file, no rule loaded, a selection that leaves zero rules outside an all-events timeline, a `--strict` parse error, an unreadable `--timefield` value or time bound, an inverted time range, a `--limit` of `0` or below `-1`, a missing template, a per-file database name (`save_a.json.db`) that already exists, a failing `--test-rules` case, a failed package, report or timeline, an invalid timeline configuration, or a configuration that cannot be honoured |
+| `1` | The run did not happen or did not finish: no matching file, no rule loaded, a selection that leaves zero rules outside an all-events timeline, a `--strict` parse error, an unreadable time bound, an inverted time range, a `--limit` of `0` or below `-1`, a missing template, a per-file database name (`save_a.json.db`) that already exists, a failing `--test-rules` case, a failed package, report or timeline, a `--performance-json` path that is also an input or another output, an invalid timeline configuration, or a configuration that cannot be honoured |
 | `2` | The command line cannot run as given: an unknown or conflicting flag, no events path, `--csv` with several rulesets, a `--csv-delimiter` longer than one character, `--all-transforms` with `--transform-category`, an output that is also an input or another output, `--dbfile` on an existing path or with parallel files, an unknown pipeline, a tag that is empty, holds a comma or starts or ends with a dot, an empty `--rulefilter`, a timeline option without `--timeline`, a timeline neither CSV nor JSON lines or with an unknown profile or time zone, `--timeline` with `--test-rules`, or a `--generate-config` that could not be written |
 | `130` | Interrupted with `Ctrl+C` |
