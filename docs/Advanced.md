@@ -326,7 +326,7 @@ flowchart TD
 flowchart LR
     A([Per-file run of several files,<br/>or of one EVTX file in slices]) --> B{{"Under 1 GB free?"}}
     B -->|no| W{{"2+ workers affordable?"}}
-    W -->|yes| L{{"Largest file's estimate over<br/>60% of usable RAM?"}}
+    W -->|yes| L{{"Largest file's or slice's estimate<br/>over 60% of usable RAM?"}}
     L -->|no| Y[Parallel]
     B -->|yes| N[One file at a time]
     W -->|no| N
@@ -342,12 +342,36 @@ In a parallel run, a large EVTX file is cut into slices of about 65,536 records 
 whichever a slice reaches first, each a working database, so one big file no longer keeps a
 single worker busy after the others finish. The detections still list each rule once per
 file. This happens when the ruleset and outputs allow it
-([slices](Internals.md#slices-of-large-evtx-files)).
+([slices](Internals.md#slices-of-large-evtx-files)). The checks above read what the workers
+are handed, slices included: with 3 GB free, a 2 GB log is too big for a worker whole, and
+its slices are not.
 
 **One large file** is read the same way: a single EVTX file holding two slices or more goes
 to worker processes rather than through one core. Its row IDs are then unique and increasing
 rather than consecutive, as for any sliced file, and its memory follows the worker count
 ([Memory usage](#memory-usage)). `--no-parallel` reads it whole, in one database.
+
+**The slice size** follows the input and the machine. `--slice-size auto`, the default,
+cuts at 128 MiB and halves that, down to 16 MiB, in two cases:
+
+- the EVTX input holds less than one slice per CPU core: a Sysmon log of 150 MiB read on
+  ten cores is cut into ten slices rather than three, and takes about a third less time
+  for about twice the CPU time and memory;
+- the machine has under about 1 GiB of RAM per core: smaller slices let more workers start
+  in the memory there is.
+
+Give a number of MiB to set the size yourself:
+
+```shell
+python3 zircolite.py --events Security.evtx --slice-size 128   # the size of large inputs, on any machine
+python3 zircolite.py --events logs/ --slice-size 64            # smaller databases, less memory per worker
+```
+
+Where the cut falls can change a row ID, and the type of a column that holds numbers in
+some events and text in others. To repeat a run exactly on another machine, pass the size
+it printed (`cut into 10 slices of up to 16 MiB`) or recorded in `--performance-json`
+(`settings.slice_size_mib`). `--no-auto-mode` cuts at 128 MiB unless `--slice-size` names
+another size, and `--parallel-workers` never moves the cut.
 
 **Overriding it:**
 
@@ -387,8 +411,9 @@ The parallel path also:
 
 Per-file runs free each database after its file; parallel runs hold one per worker, beside
 about 130 MiB of interpreter and ruleset each. To use less memory, keep working databases on
-disk (`--working-db disk`), run fewer workers (`--parallel-workers`), and skip irrelevant
-files and events with the filters below. Memory is sampled, so the peak shown in
+disk (`--working-db disk`), run fewer workers (`--parallel-workers`), cut EVTX files into
+smaller slices (`--slice-size 64`), and skip irrelevant files and events with the filters
+below. Memory is sampled, so the peak shown in
 [Summary](Usage.md#terminal) can miss a short spike.
 
 **Forwarded events.** On logs collected by Windows Event Forwarding with rendered text,

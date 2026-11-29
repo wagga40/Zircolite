@@ -3508,6 +3508,184 @@ class TestSingleLargeEvtx:
         assert [match["row_id"] for match in results[0]["matches"]] == list(range(1, 8))
 
 
+class TestSliceSize:
+    """--slice-size: how much of an EVTX file one slice spans."""
+
+    FIXTURE = TestSingleLargeEvtx.FIXTURE
+    CHUNKS = 40
+
+    @pytest.mark.parametrize("given, expected", [
+        (["--slice-size", "64"], 64), (["--slice-size", "auto"], "auto"), ([], None),
+    ])
+    def test_it_takes_auto_or_whole_mebibytes(self, given, expected):
+        with patch('sys.argv', ['zircolite.py', '-e', 'test.evtx', *given]):
+            assert zircolite_script.parse_arguments().slice_size == expected
+
+    @pytest.mark.parametrize("value", ["0", "-4", "1.5", "big"])
+    def test_anything_else_is_a_usage_error(self, value, capsys):
+        with patch('sys.argv', ['zircolite.py', '-e', 'test.evtx', f'--slice-size={value}']), \
+                pytest.raises(SystemExit) as raised:
+            zircolite_script.parse_arguments()
+        assert raised.value.code == 2
+        assert "auto or a whole number of MiB, 1 or more" in capsys.readouterr().err
+
+    def _run(self, tmp_path, *flags, second_file=False):
+        from zircolite.evtx_slices import CHUNK_SIZE, HEADER_SIZE, slice_header
+
+        data = self.FIXTURE.read_bytes()
+        logs = tmp_path / "logs"
+        logs.mkdir()
+        bulky = logs / "bulky.evtx"
+        bulky.write_bytes(slice_header(data[:HEADER_SIZE], self.CHUNKS)
+                          + data[HEADER_SIZE:HEADER_SIZE + CHUNK_SIZE] * self.CHUNKS)
+        if second_file:
+            (logs / "small.evtx").write_bytes(data)
+        ruleset = tmp_path / "ruleset.json"
+        ruleset.write_text(json.dumps([{"title": "Every event", "id": "all", "level": "low", "tags": [],
+                                        "rule": ["SELECT * FROM logs WHERE 1 = 1"]}]))
+        output, report = tmp_path / "output.json", tmp_path / "performance.json"
+        with patch('sys.argv', ['zircolite.py', '-e', str(logs if second_file else bulky), '-r', str(ruleset),
+                                '-o', str(output),
+                                '--no-event-filter', '--executor', 'process', '-w', '2',
+                                '--performance-json', str(report), *flags, *get_log_arg(tmp_path)]):
+            zircolite_script.main()
+        return (json.loads(output.read_text()), (tmp_path / "test.log").read_text(encoding="utf-8"),
+                json.loads(report.read_text()))
+
+    def test_a_small_size_cuts_a_file_the_default_reads_whole(self, tmp_path):
+        results, log, report = self._run(tmp_path, "--slice-size", "1")
+        assert "1 EVTX file(s) cut into 3 slices of up to 1 MiB" in log
+        assert [(result["title"], result["count"]) for result in results] == [("Every event", self.CHUNKS)]
+        assert report["settings"]["slice_size_mib"] == 1
+        assert len(report["files"]) == 3
+
+    def test_the_configuration_file_sets_it_too(self, tmp_path):
+        config = tmp_path / "run.yaml"
+        config.write_text("parallel:\n  slice_size: 1\n")
+        _, log, report = self._run(tmp_path, "--yaml-config", str(config))
+        assert "1 EVTX file(s) cut into 3 slices of up to 1 MiB" in log
+        assert report["settings"]["slice_size_mib"] == 1
+
+    @pytest.mark.parametrize("cores, counted", [(6, 6), (None, 1)], ids=["known", "unknown"])
+    def test_left_alone_the_run_sizes_slices_for_its_input_and_machine(self, tmp_path, monkeypatch, cores,
+                                                                      counted):
+        asked = []
+
+        def sized(total, cpus, memory_mb):
+            asked.append((total, cpus, memory_mb))
+            return 16
+
+        monkeypatch.setattr(zircolite_script, "slice_chunks_for", sized)
+        monkeypatch.setattr("zircolite.cli.os.cpu_count", lambda: cores)
+        monkeypatch.setattr(zircolite_script, "visible_memory", lambda: (24 * 1024**3, 3 * 1024**3))
+        _, log, report = self._run(tmp_path)
+        assert asked == [((tmp_path / "logs" / "bulky.evtx").stat().st_size, counted, 24 * 1024)]
+        assert "1 EVTX file(s) cut into 3 slices of up to 1 MiB" in log
+        assert report["settings"]["slice_size_mib"] == 1
+
+    def test_memory_that_cannot_be_read_is_left_out(self, tmp_path, monkeypatch):
+        asked = []
+
+        def unreadable():
+            raise RuntimeError("no memory counters here")
+
+        monkeypatch.setattr(zircolite_script, "slice_chunks_for", lambda *given: asked.append(given) or 16)
+        monkeypatch.setattr(zircolite_script, "visible_memory", unreadable)
+        self._run(tmp_path)
+        assert [memory_mb for _, _, memory_mb in asked] == [None]
+
+    @staticmethod
+    def _floor_a_test_file_can_hold(monkeypatch):
+        """Eight cores and a floor of 1 MiB: left to itself, a run cuts the 40-chunk file in three."""
+        monkeypatch.setattr("zircolite.evtx_slices.AUTO_MIN_CHUNKS", 16)
+        monkeypatch.setattr("zircolite.parallel.AUTO_MIN_CHUNKS", 16)
+        monkeypatch.setattr("zircolite.cli.os.cpu_count", lambda: 8)
+
+    def test_a_file_too_small_for_its_cores_is_cut_at_the_floor(self, tmp_path, monkeypatch):
+        self._floor_a_test_file_can_hold(monkeypatch)
+        results, log, report = self._run(tmp_path)
+        assert "1 EVTX file(s) cut into 3 slices of up to 1 MiB" in log
+        assert [(result["title"], result["count"]) for result in results] == [("Every event", self.CHUNKS)]
+        assert report["settings"]["slice_size_mib"] == 1
+
+    @pytest.mark.parametrize("flags", [("--slice-size", "128"), ("--no-auto-mode",)])
+    def test_a_set_size_or_no_auto_mode_keeps_the_run_from_choosing(self, tmp_path, monkeypatch, flags):
+        self._floor_a_test_file_can_hold(monkeypatch)
+        _, log, report = self._run(tmp_path, *flags)
+        assert "cut into" not in log
+        assert len(report["files"]) == 1
+
+    @pytest.mark.parametrize("executor", ["thread", "auto"], ids=["asked for", "resolved to"])
+    def test_a_thread_pool_keeps_the_standard_slice(self, tmp_path, monkeypatch, executor):
+        """Slices are sized for processes: threads take them one after another, so more of them only cost.
+
+        Left on auto, two files this small are not worth processes either.
+        """
+        self._floor_a_test_file_can_hold(monkeypatch)
+        _, log, report = self._run(tmp_path, "--executor", executor, second_file=True)
+        assert "Executor: thread" in log
+        assert "cut into" not in log
+        assert len(report["files"]) == 2
+
+    def test_processes_cut_the_same_two_files(self, tmp_path, monkeypatch):
+        self._floor_a_test_file_can_hold(monkeypatch)
+        _, log, report = self._run(tmp_path, second_file=True)
+        assert "1 EVTX file(s) cut into 3 slices of up to 1 MiB" in log
+        assert len(report["files"]) == 4
+
+    def test_several_files_are_judged_by_what_the_workers_are_handed(self, tmp_path, monkeypatch):
+        """A file that is cut into slices is no reason to call the run too big for workers."""
+        from zircolite import processing
+
+        self._floor_a_test_file_can_hold(monkeypatch)
+        analyze, plan = zircolite_script.analyze_files_and_recommend_mode, processing.plan_files
+        handed, scans = [], []
+
+        def judged(file_list, executor, **options):
+            handed.append([str(item) for item in options.get("work_items") or ()])
+            return analyze(file_list, executor, **options)
+
+        def scanned(paths, **options):
+            scans.append(len(paths))
+            return plan(paths, **options)
+
+        monkeypatch.setattr(zircolite_script, "analyze_files_and_recommend_mode", judged)
+        monkeypatch.setattr(processing, "plan_files", scanned)
+        _, log, _ = self._run(tmp_path, second_file=True)
+        assert [len(items) for items in handed] == [4], "three slices and the small file"
+        assert scans == [2], "the chunk headers are read once"
+        assert "1 EVTX file(s) cut into 3 slices of up to 1 MiB" in log
+
+    @pytest.mark.parametrize("flags", [("--no-parallel",), ("--unified-db",), ()], ids=["one at a time", "unified", "too small"])
+    def test_a_run_that_cuts_nothing_reports_no_slice_size(self, tmp_path, flags):
+        _, log, report = self._run(tmp_path, *flags, second_file=True)
+        assert "cut into" not in log
+        assert report["settings"]["slice_size_mib"] is None
+
+    def test_input_that_is_not_evtx_is_not_sized(self, tmp_path, monkeypatch):
+        def never(*_):
+            raise AssertionError("slices were sized for input that has none")
+
+        monkeypatch.setattr(zircolite_script, "slice_chunks_for", never)
+        events = tmp_path / "events.json"
+        events.write_text('{"EventID": 1, "Channel": "x"}\n')
+        ruleset = tmp_path / "ruleset.json"
+        ruleset.write_text(json.dumps([{"title": "Every event", "id": "all", "level": "low", "tags": [],
+                                        "rule": ["SELECT * FROM logs WHERE 1 = 1"]}]))
+        output = tmp_path / "output.json"
+        with patch('sys.argv', ['zircolite.py', '-e', str(events), '-j', '-r', str(ruleset), '-o', str(output),
+                                '--no-event-filter', *get_log_arg(tmp_path)]):
+            zircolite_script.main()
+        assert json.loads(output.read_text())[0]["count"] == 1
+
+    def test_left_alone_a_file_this_small_is_read_whole(self, tmp_path):
+        results, log, report = self._run(tmp_path)
+        assert "cut into" not in log
+        assert [match["row_id"] for match in results[0]["matches"]] == list(range(1, self.CHUNKS + 1))
+        assert len(report["files"]) == 1
+        assert report["settings"]["slice_size_mib"] is None
+
+
 class TestAnalyzeFilesAndRecommendMode:
     """Tests for the analyze_files_and_recommend_mode function."""
 

@@ -12,11 +12,13 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import contextlib
 
+from zircolite.evtx_slices import AUTO_MIN_CHUNKS, CHUNKS_PER_MIB, SLICE_CHUNKS
 from zircolite.parallel import (
     MemoryAwareParallelProcessor,
     ParallelConfig,
     ParallelStats,
     calculate_optimal_workers,
+    slice_chunks_for,
 )
 
 # ============================================================================
@@ -336,6 +338,43 @@ def _inputs(directory: Path, evtx: int, other: int = 0) -> list[Path]:
         files.append(directory / f"j{i}.json")
         files[-1].write_bytes(b'{"a": 1}\n')
     return files
+
+
+class TestSliceSizeForTheMachine:
+    """A run left to size its slices looks at its input, its cores and its memory."""
+
+    LARGE = 13 * 1024**3
+
+    @pytest.mark.parametrize("cores, memory_gib", [(10, 64), (8, 16), (12, 16), (4, 8), (2, 4)])
+    def test_large_input_on_a_roomy_machine_keeps_the_standard_slice(self, cores, memory_gib):
+        assert slice_chunks_for(self.LARGE, cores, memory_gib * 1024) == SLICE_CHUNKS
+
+    @pytest.mark.parametrize("cores, memory_gib, expected_mib", [
+        (8, 8, 64), (4, 4, 64), (16, 16, 64), (32, 32, 64), (8, 6, 32), (16, 8, 16), (8, 4, 16),
+    ])
+    def test_a_slice_is_halved_until_a_worker_per_core_fits_in_half_the_memory(self, cores, memory_gib,
+                                                                               expected_mib):
+        assert slice_chunks_for(self.LARGE, cores, memory_gib * 1024) == expected_mib * CHUNKS_PER_MIB
+
+    def test_memory_never_takes_a_slice_under_the_floor(self):
+        assert slice_chunks_for(self.LARGE, 8, 2 * 1024) == AUTO_MIN_CHUNKS
+        assert slice_chunks_for(self.LARGE, 64, 1024) == AUTO_MIN_CHUNKS
+
+    def test_small_input_is_cut_for_the_cores_whatever_the_memory(self):
+        assert slice_chunks_for(157 * 1024**2, 10, 64 * 1024) == AUTO_MIN_CHUNKS
+        assert slice_chunks_for(600 * 1024**2, 10, 64 * 1024) == 32 * CHUNKS_PER_MIB
+        # The smaller of the two answers stands.
+        assert slice_chunks_for(1000 * 1024**2, 8, 6 * 1024) == 32 * CHUNKS_PER_MIB
+        assert slice_chunks_for(300 * 1024**2, 8, 8 * 1024) == 32 * CHUNKS_PER_MIB
+
+    def test_memory_that_cannot_be_read_leaves_the_input_to_decide(self):
+        assert slice_chunks_for(self.LARGE, 8, None) == SLICE_CHUNKS
+        assert slice_chunks_for(157 * 1024**2, 8, None) == AUTO_MIN_CHUNKS
+
+    def test_no_more_cores_count_than_workers_can_start(self):
+        """128 cores would ask for 64 MiB slices that 32 workers have no use for."""
+        assert slice_chunks_for(self.LARGE, 128, 512 * 1024) == SLICE_CHUNKS
+        assert slice_chunks_for(self.LARGE, 0, 64 * 1024) == SLICE_CHUNKS
 
 
 class TestEvtxMemoryEstimate:

@@ -305,18 +305,45 @@ database of its own. A file holding less than two slices' worth of both is read 
 - **A slice** is the file header, rewritten to count the slice's chunks, followed by those
   chunks, read in place. Slices follow the parser's order: from the chunk with the lowest
   record number, wrapping around the end of the file where a circular log keeps its oldest
-  events. The bounds are a record count and a chunk count, never a worker count, because a
-  column takes its type from the first value it receives and the cut must not depend on the
-  machine.
+  events. The bounds are a record count and a chunk count, both read from the chunk
+  headers, so the same bounds cut a file the same way on every machine.
 - **Two bounds**, because records differ in weight. A dense log holds some 50 records a
   chunk and closes its slices on the record count. Forwarded events carrying their rendered
   text run to eleven a chunk: 65,536 of them span about 6,000 chunks and make a database of
   330 MiB, so their slices close on the chunk count, at about 110 MiB each.
+- **The size** of a slice is the run's to set (`--slice-size`, `parallel.slice_size`), in
+  MiB of file; the record bound stays at 65,536. Left on `auto`, the command line starts
+  from 128 MiB and halves it, down to 16 MiB, for two reasons
+  (`parallel.slice_chunks_for`, counting 32 cores at most, as the workers do):
+  - *The input holds less than one slice per CPU core.* A Sysmon file of 157 MiB and
+    144,795 records on ten cores would otherwise make three slices for ten workers. Each
+    worker loads the ruleset, so smaller slices buy wall time with CPU time and memory,
+    and under 16 MiB a slice no longer repays its worker.
+  - *A worker per core, each holding one slice, would not fit in half the machine's
+    memory*, by the estimate that sizes the pool (448 MB a worker at 128 MiB, 352 at 64,
+    256 at 32): under about 1 GiB of RAM per core. The pool is sized from free memory when
+    it starts, and a smaller slice lets it start more workers. The rule reads the total
+    rather than the free memory so that two runs on one machine cut alike.
+
+  A large input on a machine with memory to spare is cut at 128 MiB everywhere. So is
+  any input under `--no-auto-mode`, by a thread pool, which takes slices one after
+  another, and for library callers ([figures](Benchmark.md#large-evtx-files)). The
+  worker count plays no part (`-w` changes how many slices are read at once, not where
+  they are cut).
+- **The cut is part of the result.** A column takes its type from the first value it
+  receives, in each working database, and row IDs follow the slices. A run that cuts a
+  file therefore says how: the `Workers` line reads `cut into 10 slices of up to 16 MiB`,
+  and `--performance-json` records `settings.slice_size_mib` (`null` when nothing was
+  cut). Passing that number as `--slice-size` gives the same slices on any machine that
+  cuts the file at all.
 - **One file** is planned like one of many. With two slices or more and a process pool to
   read them, a run on a single EVTX file hands its slices to workers; under
   `--executor thread` it is read whole, since threads reading slices would queue on the GIL.
-- **The plan** reads the header of every 64 KiB chunk of every EVTX file before any worker
-  starts, one small read per chunk: about 1 µs from the page cache, about 60 µs from an SSD.
+- **The plan** comes before the workload is judged, so that workers are counted for
+  slices and a run is found too big for them, or not, by the largest piece a worker will
+  hold rather than by the largest file. It reads the header of every 64 KiB chunk of every
+  EVTX file, one small read per chunk: about 1 µs from the page cache, about 60 µs from an
+  SSD.
   A file with too few chunks to hold two slices, even at 2,730 records per chunk, is never
   read. `evtx_slices.plan_files` reads on the calling thread while reads are fast, since
   threads would only add GIL handoffs, and moves the rest to 16 threads (8 without

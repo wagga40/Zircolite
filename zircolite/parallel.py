@@ -41,7 +41,15 @@ from rich.table import Column
 
 from .console import console, literal
 from .detector import EVTX_MAGIC
-from .evtx_slices import CHUNK_MAGIC, CHUNK_SIZE, HEADER_SIZE, MAX_CHUNK_RECORDS
+from .evtx_slices import (
+    AUTO_MIN_CHUNKS,
+    CHUNK_MAGIC,
+    CHUNK_SIZE,
+    CHUNKS_PER_MIB,
+    HEADER_SIZE,
+    MAX_CHUNK_RECORDS,
+    auto_chunks,
+)
 from .progress import WorkerBoard, shorten_filename, show_board, worker_progress
 from .shutdown import is_shutdown_requested
 from .utils import cgroup_memory, estimate_input_size, visible_memory
@@ -50,6 +58,8 @@ from .utils import cgroup_memory, estimate_input_size, visible_memory
 _BOARD_POLL_SECONDS = 0.1
 
 PROCESS_MIN_TOTAL_MIB = 32
+# No run starts more workers than this: past it they mostly switch contexts.
+WORKER_CAP = 32
 
 
 def _file_size(path: Path) -> int:
@@ -169,7 +179,7 @@ def select_executor(requested, file_sizes, available_memory_mb, cpu_count, *,
     average_mib = sum(file_sizes) / len(file_sizes) / 1024**2
     workers = min(len(file_sizes), cpu_count,
                   int(available_memory_mb * 0.85 / process_worker_mb(average_mib, evtx=evtx)),
-                  max_workers or 32)
+                  max_workers or WORKER_CAP)
     if available_memory_mb < 1024 or workers < 2:
         return "thread", "insufficient resources for two process workers"
     return "process", "CPU and memory available for process workers"
@@ -206,6 +216,25 @@ def process_worker_mb(avg_file_size_mb: float, *, evtx: bool = False) -> float:
     return 128 + avg_file_size_mb * memory_multiplier_for(avg_file_size_mb, evtx=evtx)
 
 
+def slice_chunks_for(total_bytes: int, cpu_count: int, memory_mb: float | None) -> int:
+    """Chunks per EVTX slice for a run that sizes its own.
+
+    The standard slice is halved for two reasons, both so that every core has
+    work it can hold. One is input holding less than a slice per core
+    (``auto_chunks``). The other is a machine where a worker per core, each
+    holding one slice, would not fit in half its memory, by the estimate that
+    later sizes the pool. Free memory would say more than half the total, but
+    it changes from one run to the next and the cut must not.
+    """
+    cores = max(1, min(cpu_count, WORKER_CAP))
+    chunks = auto_chunks(total_bytes, cores)
+    if memory_mb is not None:
+        usable = memory_mb / 2 * 0.85
+        while chunks > AUTO_MIN_CHUNKS and cores * process_worker_mb(chunks / CHUNKS_PER_MIB, evtx=True) > usable:
+            chunks //= 2
+    return chunks
+
+
 def calculate_optimal_workers(
     file_sizes: list[int],
     available_memory_mb: float,
@@ -213,7 +242,7 @@ def calculate_optimal_workers(
     *,
     min_workers: int = 1,
     max_workers: int | None = None,
-    max_cap: int = 32,
+    max_cap: int = WORKER_CAP,
     executor: str = "thread",
     evtx: bool = False,
 ) -> int:

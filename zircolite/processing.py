@@ -57,7 +57,14 @@ from .console import (
     sort_key_severity,
 )
 from .core import ZircoliteCore, regex_timeout_warning
-from .evtx_slices import SLICE_CHUNKS, SLICE_RECORDS, EvtxSlice, plan_files, slot_counts
+from .evtx_slices import (
+    CHUNKS_PER_MIB,
+    SLICE_CHUNKS,
+    SLICE_RECORDS,
+    EvtxSlice,
+    plan_files,
+    slot_counts,
+)
 from .exports import ExportError, ExportPart, ExportPartRecord, ExportSpool
 from .extractor import EvtxExtractor
 from .formats import format_by_name
@@ -123,6 +130,8 @@ class ProcessingContext:
     total_time_filtered_events: int = 0
     total_events: int = 0
     workers_used: int = 1
+    # EVTX files the run cut into slices
+    sliced_files: int = 0
     profile_rules: bool = False
     archive_password: str | None = None
     add_index: list = field(default_factory=list)
@@ -141,6 +150,8 @@ class ProcessingContext:
     sqlite_cache_mib: int = 64
     flatten_backend: str = "auto"
     rule_prefilter: str = "auto"
+    # How many chunks an EVTX slice may span (see evtx_slices).
+    slice_chunks: int = SLICE_CHUNKS
     # --package: where each working database's events and hits are spooled.
     # Plain data, so it reaches process workers with the rest of the payload.
     package_spool: PackageSpool | None = None
@@ -1660,7 +1671,7 @@ def _work_items(ctx: ProcessingContext, input_type: str, file_list: list[Path],
     file, which takes seconds on a large corpus that is not cached, so
     ``report`` shows the bytes scanned so far.
     """
-    records, chunks = SLICE_RECORDS, SLICE_CHUNKS
+    records, chunks = SLICE_RECORDS, ctx.slice_chunks
     if not _slicing_possible(ctx, input_type):
         return list(file_list)
     slots = slot_counts(file_list, records, chunks)
@@ -1715,7 +1726,7 @@ def process_parallel_streaming(
     """Process files in parallel using memory-aware parallel processor.
 
     ``work_list`` is what ``plan_work_items`` gave for these files, when the
-    caller already asked: a single file is worth workers only once it is cut.
+    caller already asked in order to count its workers.
     """
     _validate_output_path(ctx, file_list)
 
@@ -1770,9 +1781,10 @@ def process_parallel_streaming(
     # The mode banner counted whole files before the ruleset allowed slices,
     # and process workers re-measure free memory, so say what actually runs.
     slices = [item for item in work_list if isinstance(item, EvtxSlice)]
+    ctx.sliced_files = len({item.path for item in slices})
     if slices or worker_count != recommended_workers:
-        sliced = (f" ({len({item.path for item in slices})} EVTX file(s) cut into {len(slices)} slices)"
-                  if slices else "")
+        sliced = (f" ({ctx.sliced_files} EVTX file(s) cut into {len(slices)} slices"
+                  f" of up to {ctx.slice_chunks / CHUNKS_PER_MIB:g} MiB)" if slices else "")
         ctx.logger.info(f"[+] [cyan]Workers:[/] [yellow]{worker_count}[/]{sliced}")
     if ctx.package_spool is not None:
         ctx.package_spool.concurrent_writers = worker_count

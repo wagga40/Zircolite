@@ -140,6 +140,7 @@ class ParallelProcessingConfig:
     memory_limit_percent: float = DEFAULT_MEMORY_LIMIT_PERCENT
     adaptive: bool = True
     executor: str = "auto"
+    slice_size: int | str = "auto"  # MiB of an EVTX file per slice
 
 
 @dataclass
@@ -355,6 +356,7 @@ class ConfigLoader:
                 ),
                 adaptive=par.get('adaptive', True),
                 executor=par.get('executor', 'auto'),
+                slice_size="auto" if par.get('slice_size') is None else par['slice_size'],
             )
 
         return config
@@ -456,6 +458,9 @@ class ConfigLoader:
             issues.append("working_db_dir must name an existing directory")
         if config.parallel.executor not in ("auto", "thread", "process"):
             issues.append("executor must be auto, thread or process")
+        size = config.parallel.slice_size
+        if size != "auto" and (isinstance(size, bool) or not isinstance(size, int) or size < 1):
+            issues.append("slice_size must be auto or a whole number of MiB, 1 or more")
         if config.parallel.enabled:
             if config.parallel.min_workers < 1:
                 issues.append("min_workers must be at least 1")
@@ -729,10 +734,11 @@ time_filter:
 # Parallel processing configuration
 # Files are processed concurrently when that is likely to help. Zircolite
 # enables it automatically unless:
-#   - there is only one file
+#   - there is only one file, too small to be cut into slices
 #   - less than 1 GB of RAM is available
 #   - the estimated worker count comes out at 1
-#   - the largest single file would need more than 60% of usable RAM
+#   - the largest file, or the largest slice once EVTX files are cut into
+#     slices, would need more than 60% of usable RAM
 parallel:
   # Set false to disable automatic parallel processing entirely
   enabled: true
@@ -740,6 +746,15 @@ parallel:
   # CPU/RAM permit at least two workers; otherwise it selects threads.
   # Explicit thread/process values override selection.
   executor: auto
+
+  # How much of a large EVTX file one slice spans, in MiB; each slice is a
+  # working database of its own. auto starts from 128 and halves it, down to
+  # 16, while the input holds less than one slice per CPU core, so that a few
+  # hundred MiB still give every core a share, and while a worker per core
+  # would not fit in half the machine's memory (under about 1 GB per core).
+  # A number sets the size whatever the machine: 128 is what auto gives a
+  # large input where memory is not short.
+  slice_size: auto
 
   # Maximum number of workers. null = auto-detect, which takes the smallest of:
   #   - memory:    (available RAM x 0.85) / estimated memory per file

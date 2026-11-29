@@ -94,11 +94,13 @@ from zircolite.console import (
     send_console_to_stderr,
 )
 from zircolite.correlations import TIMESTAMP_FORMATS
+from zircolite.evtx_slices import CHUNKS_PER_MIB, SLICE_CHUNKS
 from zircolite.exports import ExportError, ExportSpool, write_spooled
 
 # Input format registry
 from zircolite.formats import ALIAS_EXTENSIONS, DEFAULT_EXTENSION, EXTENSION_FALLBACKS
 from zircolite.package_spool import PackageError, PackageSpool, rule_index
+from zircolite.parallel import slice_chunks_for
 from zircolite.performance import STAGE_LABELS, aggregate_stages, write_performance_report
 
 # Processing modes and context (from the dedicated processing module)
@@ -138,7 +140,7 @@ from zircolite.timeline import (
     resolve_timezone,
     timeline_format,
 )
-from zircolite.utils import COMPRESSED_SUFFIXES
+from zircolite.utils import COMPRESSED_SUFFIXES, estimate_input_size, visible_memory
 
 ################################################################
 # NOTE: ProcessingContext and all process_* functions live in
@@ -153,6 +155,39 @@ from zircolite.utils import COMPRESSED_SUFFIXES
 # --archive-password nor --ask-archive-password is given. Unlike argv, the
 # environment of a process is readable only by its owner (and root).
 ARCHIVE_PASSWORD_ENV = "ZIRCOLITE_ARCHIVE_PASSWORD"  # noqa: S105 -- a variable name, not a secret
+
+
+def _slice_size(value: str) -> int | str:
+    """``auto`` or a whole number of MiB, for --slice-size."""
+    if value == "auto":
+        return value
+    try:
+        size = int(value)
+    except ValueError:
+        size = 0
+    if size < 1:
+        raise argparse.ArgumentTypeError("must be auto or a whole number of MiB, 1 or more")
+    return size
+
+
+def _slice_chunks(args: argparse.Namespace, input_type: str, file_list: list[Path]) -> int:
+    """How many chunks an EVTX slice spans in this run.
+
+    Left on auto, the run sizes them for its input and its machine, unless
+    --no-auto-mode asks for nothing to be chosen.
+    """
+    if args.slice_size != "auto":
+        return args.slice_size * CHUNKS_PER_MIB
+    if input_type != "evtx" or args.no_auto_mode:
+        return SLICE_CHUNKS
+    memory_mb: float | None
+    try:
+        memory_mb = visible_memory()[0] / 1024**2
+    except Exception:
+        # The workload analysis assumes a machine too when psutil cannot tell.
+        memory_mb = None
+    total = sum(estimate_input_size(path) for path in file_list)
+    return slice_chunks_for(total, os.cpu_count() or 1, memory_mb)
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -285,6 +320,7 @@ def parse_arguments() -> argparse.Namespace:
     parallel_args.add_argument("-P", "--no-parallel", help="Disable automatic parallel processing (parallel is enabled by default when beneficial)", action='store_true')
     parallel_args.add_argument("-w", "--parallel-workers", help="Maximum number of parallel workers (default: auto-detect based on CPU/memory)", type=int)
     parallel_args.add_argument("--executor", choices=("auto", "thread", "process"), default=None, help="File worker executor (default: auto selects processes for 32 MiB or more of input when CPU and memory allow two workers)")
+    parallel_args.add_argument("--slice-size", metavar="MIB", type=_slice_size, default=None, help="How much of a large EVTX file one slice spans, in MiB (default: auto, which takes 128, or less for a small input or little memory per CPU core)")
     parallel_args.add_argument("--parallel-memory-limit", help=f"Memory usage threshold percentage before throttling (default: {DEFAULTS['parallel_memory_limit']:g})", type=float, default=None)
 
     # Templating and package options
@@ -1453,6 +1489,8 @@ def _run_processing(
     # the run that built it, so useless never applied to them.
     _warn_empty_value_rules(field_mappings_config, ctx.rulesets, args.config, logger)
 
+    ctx.slice_chunks = _slice_chunks(args, input_type, file_list)
+
     # Auto-select processing mode
     use_parallel = False
     parallel_workers = 1
@@ -1472,15 +1510,15 @@ def _run_processing(
     ]
     force_sequential = bool(sequential_reasons)
 
-    # A single file is worth workers only if it holds slices for them, and
-    # only processes read slices side by side: threads would queue on the GIL.
+    # Workers are counted, and a run found too big for them or not, by what
+    # they are handed: slices wherever a file is cut, so the plan comes first.
+    # Only processes read slices side by side: threads would queue on the GIL.
     work_list: list[Any] | None = None
     requested_executor = getattr(args, "executor", "thread")
-    if (len(file_list) == 1 and not args.unified_db and not getattr(args, "no_parallel", False)
-            and not force_sequential
+    if (not args.unified_db and not getattr(args, "no_parallel", False) and not force_sequential
             and (requested_executor == "process" or (requested_executor == "auto" and not args.no_auto_mode))):
         planned = plan_work_items(ctx, input_type, file_list)
-        if len(planned) > 1:
+        if len(planned) > len(file_list):
             work_list = planned
     sliced: dict[str, Any] = {} if work_list is None else {"work_items": work_list}
 
@@ -1568,15 +1606,20 @@ def _run_processing(
             and not args.unified_db and not args.no_parallel and not force_sequential):
         use_parallel = True
     if work_list is not None and not (use_parallel and stats.get("executor") == "process"):
-        # No process pool for its slices: the file is read whole.
+        # No process pool for these slices: a single file is read whole, and
+        # threads plan their own.
         work_list = None
-        use_parallel = False
+        use_parallel = use_parallel and len(file_list) > 1
     if use_parallel:
         # The workload analysis sized its worker count for this executor.
         args.executor, executor_reason = stats["executor"], stats["executor_reason"]
         logger.info(f"[+] Executor: {args.executor} ({executor_reason})")
     elif getattr(args, "executor", "thread") == "auto":
         args.executor = "thread"
+    if args.executor == "thread" and args.slice_size == "auto":
+        # Smaller slices are for a pool of processes: threads take them one
+        # after another, and each one more only costs.
+        ctx.slice_chunks = SLICE_CHUNKS
     extractor = create_extractor(args, logger, input_type)
 
     if use_parallel and len(file_list) > 1 and getattr(args, "dbfile", None):
@@ -2188,7 +2231,8 @@ def _main(memory_tracker, start_time) -> None:
             "settings": {"executor_requested": requested_executor,
                          "executor_selected": args.executor if ctx.workers_used > 1 else "sequential",
                          "workers": ctx.workers_used, "flatten_backend": args.flatten_backend,
-                         "rule_prefilter": args.rule_prefilter, "working_db": args.working_db},
+                         "rule_prefilter": args.rule_prefilter, "working_db": args.working_db,
+                         "slice_size_mib": ctx.slice_chunks // CHUNKS_PER_MIB if ctx.sliced_files else None},
             "events": ctx.total_events, "filtered_events": ctx.total_filtered_events,
             "time_filtered_events": ctx.total_time_filtered_events,
             "memory": {"sampled_peak_rss_mib": peak, "average_rss_mib": average,

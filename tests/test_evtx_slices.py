@@ -16,11 +16,14 @@ from evtx import PyEvtxParser
 from zircolite import processing
 from zircolite.config import ProcessingConfig
 from zircolite.evtx_slices import (
+    AUTO_MIN_CHUNKS,
     CHUNK_SIZE,
     HEADER_SIZE,
     MAX_CHUNK_RECORDS,
+    SLICE_CHUNKS,
     EvtxSlice,
     SliceReader,
+    auto_chunks,
     plan_files,
     plan_slices,
     slice_header,
@@ -56,6 +59,39 @@ def _evtx(path, ranges):
         body += piece
     path.write_bytes(slice_header(data[:HEADER_SIZE], len(ranges)) + bytes(body))
     return path
+
+
+MIB = 1024 * 1024
+
+
+class TestAutoSize:
+    """Left to itself, a run cuts small enough that every core has a slice to read."""
+
+    def test_input_that_fills_every_core_keeps_the_standard_slice(self):
+        assert auto_chunks(13 * 1024 * MIB, cpus=10) == SLICE_CHUNKS
+        assert auto_chunks(10 * 128 * MIB, cpus=10) == SLICE_CHUNKS
+        assert auto_chunks(4 * 128 * MIB, cpus=4) == SLICE_CHUNKS
+
+    @pytest.mark.parametrize("total_mib, cpus, expected_mib", [
+        (1279, 10, 64), (640, 10, 64), (639, 10, 32), (320, 10, 32), (319, 10, 16),
+        (600, 4, 128), (500, 4, 64), (2048, 32, 64),
+    ])
+    def test_a_slice_is_halved_until_it_is_no_more_than_one_core_s_share(self, total_mib, cpus, expected_mib):
+        assert auto_chunks(total_mib * MIB, cpus) * CHUNK_SIZE == expected_mib * MIB
+
+    def test_a_slice_never_goes_under_the_floor(self):
+        assert auto_chunks(157 * MIB, cpus=10) == AUTO_MIN_CHUNKS
+        assert auto_chunks(157 * MIB, cpus=64) == AUTO_MIN_CHUNKS
+        assert auto_chunks(0, cpus=8) == AUTO_MIN_CHUNKS
+
+    def test_one_core_or_none_reported_has_nothing_to_share(self):
+        assert auto_chunks(256 * MIB, cpus=1) == SLICE_CHUNKS
+        assert auto_chunks(256 * MIB, cpus=0) == SLICE_CHUNKS
+
+    def test_every_size_it_gives_is_a_whole_number_of_mebibytes(self):
+        sizes = {auto_chunks(total * MIB, cpus) for total in range(0, 4096, 37) for cpus in (1, 2, 4, 8, 10, 32, 128)}
+        assert sizes <= {SLICE_CHUNKS >> shift for shift in range(8)}
+        assert all(size >= AUTO_MIN_CHUNKS and size % (MIB // CHUNK_SIZE) == 0 for size in sizes)
 
 
 @pytest.fixture(params=["one segment", "two-slot segments", "threads", "threads, seek and read"])
@@ -542,7 +578,7 @@ def test_the_run_says_how_many_workers_and_slices_it_starts(tmp_path, monkeypatc
     slices = len(plan_slices(big, records=2))
     assert slices > 1
     assert [line for line in lines if "Workers:" in line] == [
-        f"[+] [cyan]Workers:[/] [yellow]2[/] (1 EVTX file(s) cut into {slices} slices)"
+        f"[+] [cyan]Workers:[/] [yellow]2[/] (1 EVTX file(s) cut into {slices} slices of up to 128 MiB)"
     ]
 
 
@@ -633,6 +669,17 @@ def test_inputs_too_small_to_slice_skip_the_rule_scan_and_show_no_planning(
     assert processing._work_items(ctx, "evtx", [small, other], report) == [small, other]
     assert processing._work_items(ctx, "json", [small, other], report) == [small, other]
     assert report.reports == []
+
+
+def test_the_run_sets_how_much_of_a_file_a_slice_spans(tmp_path, field_mappings_file, test_logger):
+    """--slice-size reaches the planner as a chunk count; the default leaves this file whole."""
+    bulky = _evtx(tmp_path / "bulky.evtx", [None] * 40)
+    default = _planning_context(field_mappings_file, test_logger)
+    assert default.slice_chunks == SLICE_CHUNKS
+    assert processing._work_items(default, "evtx", [bulky]) == [bulky]
+
+    smaller = _planning_context(field_mappings_file, test_logger, slice_chunks=16)
+    assert [len(item.chunks) for item in processing._work_items(smaller, "evtx", [bulky])] == [16, 16, 8]
 
 
 @pytest.mark.parametrize("records", [2, None], ids=["sliced", "too small to slice"])

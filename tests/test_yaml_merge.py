@@ -189,6 +189,20 @@ class TestParallelResolution:
 
         assert args.parallel_adaptive is False
 
+    def test_slice_size_comes_from_yaml_unless_the_cli_names_one(self):
+        args = _args()
+        resolve(args, {"parallel": {"slice_size": 64}})
+        assert args.slice_size == 64
+
+        args = _args(slice_size=32)
+        resolve(args, {"parallel": {"slice_size": 64}})
+        assert args.slice_size == 32
+
+    def test_slice_size_is_chosen_by_the_run_unless_set(self):
+        args = _args()
+        resolve(args, {})
+        assert args.slice_size == "auto"
+
     def test_yaml_parallel_defaults_are_filled_in(self):
         """Every destination carries a usable value after resolution."""
         args = _args()

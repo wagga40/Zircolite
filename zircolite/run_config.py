@@ -184,6 +184,7 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("no_parallel", "parallel", "enabled", False, Merge.OR, invert=True),
     Setting("parallel_workers", "parallel", "max_workers"),
     Setting("executor", "parallel", "executor", "auto"),
+    Setting("slice_size", "parallel", "slice_size", "auto"),
     # These two are YAML-only -- no CLI flag of their own -- but are still
     # resolved so the namespace always carries a usable value.
     # --parallel-memory-limit below does have a flag.

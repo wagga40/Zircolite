@@ -340,6 +340,29 @@ class TestConfigLoaderValidate:
 
         assert f"output.{key} must be a non-empty string" in issues
 
+    @pytest.mark.parametrize("value", ["auto", 1, 128, 4096])
+    def test_a_slice_size_is_auto_or_whole_mebibytes(self, test_logger, value):
+        loader = ConfigLoader(logger=test_logger)
+        config = loader.parse_config({"parallel": {"slice_size": value}})
+
+        assert config.parallel.slice_size == value
+        assert not [issue for issue in loader.validate_config(config) if "slice_size" in issue]
+
+    @pytest.mark.parametrize("value", [0, -8, 1.5, "128", "big", True])
+    def test_any_other_slice_size_is_refused(self, test_logger, value):
+        loader = ConfigLoader(logger=test_logger)
+        config = loader.parse_config({"parallel": {"slice_size": value}})
+
+        assert "slice_size must be auto or a whole number of MiB, 1 or more" in loader.validate_config(config)
+
+    @pytest.mark.parametrize("section", [{}, {"slice_size": None}], ids=["absent", "null"])
+    def test_a_config_without_a_slice_size_lets_the_run_choose(self, test_logger, section):
+        loader = ConfigLoader(logger=test_logger)
+        config = loader.parse_config({"parallel": section})
+
+        assert config.parallel.slice_size == "auto"
+        assert not [issue for issue in loader.validate_config(config) if "slice_size" in issue]
+
     def test_an_unquoted_offset_asks_for_quotes(self, test_logger):
         loader = ConfigLoader(logger=test_logger)
         config = loader.parse_config(safe_load("output:\n  timezone: +10:00\n"))
