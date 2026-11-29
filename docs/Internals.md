@@ -50,8 +50,10 @@ log content cannot overwrite a real field or `row_id`.
 
 **Typing.** Columns are added as fields appear. Events are inserted in batches of 250, one
 statement per run of events that share their fields, so a row binds only its own fields
-rather than its whole batch's mostly NULL union. A batch that holds two spellings of one
-field, or a stray `rowid`/`oid`/`_rowid_` key, falls back to one statement over the union.
+rather than its whole batch's mostly NULL union. Events that spell a field differently
+(`ProcessID` and `ProcessId` sit in most batches of a Security log) each name it their own
+way, and SQLite finds the one column. Only a batch holding a stray `rowid`/`oid`/`_rowid_`
+key falls back to one statement over the union.
 `row_id` is a plain `INTEGER PRIMARY KEY`. A column takes its type from the first value it
 receives: `INTEGER`, `NUMERIC` for floats (so ranges compare numerically), or `TEXT`.
 Integers beyond SQLite's signed 64-bit range are stored as floats and may be rounded; the

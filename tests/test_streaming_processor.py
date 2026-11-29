@@ -552,6 +552,141 @@ class TestFlattenHotPathOptimizations:
         conn.close()
 
 
+    @staticmethod
+    def _inserted_columns(statements):
+        """The column list of each row inserted into logs, as SQLite was asked for it."""
+        return [tuple(name.strip('"') for name in statement.split("(", 1)[1].split(") VALUES", 1)[0].split(", "))
+                for statement in statements if statement.startswith("INSERT INTO logs (")]
+
+    def test_events_spelling_a_field_differently_bind_only_their_own_fields(
+        self, field_mappings_file, test_logger, default_args_config
+    ):
+        """Two spellings in one batch are no reason to bind every row to the batch's union.
+
+        Windows Security logs spell ProcessID and ProcessId in neighbouring
+        events, so nearly every batch of them holds both. Each row names the
+        column its field was given, whichever way the event spells it.
+        """
+        processor = StreamingEventProcessor(
+            config_file=field_mappings_file,
+            args_config=default_args_config,
+            logger=test_logger,
+        )
+        conn = sqlite3.connect(":memory:")
+        processor.create_initial_table(conn)
+        cur = conn.cursor()
+        statements: list[str] = []
+        conn.set_trace_callback(statements.append)
+        processor._insert_batch(conn, cur, [{"ProcessID": 4, "Image": "a.exe"}, {"ProcessId": 5, "User": "bob"},
+                                            {"ProcessID": 6, "Image": "b.exe"}])
+        conn.set_trace_callback(None)
+        assert self._inserted_columns(statements) == [("ProcessID", "Image"), ("ProcessID", "User"),
+                                                      ("ProcessID", "Image")]
+        assert cur.execute('SELECT row_id, "ProcessID", "Image", "User" FROM logs ORDER BY row_id').fetchall() == [
+            (1, "4", "a.exe", None), (2, "5", None, "bob"), (3, "6", "b.exe", None),
+        ]
+        assert cur.execute("SELECT row_id, names FROM logs_spelling JOIN field_spellings ON id = spelling").fetchall() == [
+            (2, '["ProcessId"]'),
+        ]
+        conn.close()
+
+    def test_an_event_spelling_a_field_twice_stores_its_first_value_that_is_not_empty(
+        self, field_mappings_file, test_logger, default_args_config
+    ):
+        processor = StreamingEventProcessor(
+            config_file=field_mappings_file,
+            args_config=default_args_config,
+            logger=test_logger,
+        )
+        conn = sqlite3.connect(":memory:")
+        processor.create_initial_table(conn)
+        cur = conn.cursor()
+        statements: list[str] = []
+        conn.set_trace_callback(statements.append)
+        processor._insert_batch(conn, cur, [
+            {"Name": "", "name": "x", "k": 1},
+            {"name": "y", "Name": "z", "k": 2},
+            {"Name": "only", "k": 3},
+            {"k": 4, "name": "", "Name": ""},
+            {"other": "o"},
+        ])
+        conn.set_trace_callback(None)
+        # One column per field, and none the event lacks.
+        assert [len(columns) for columns in self._inserted_columns(statements)] == [2, 2, 2, 2, 1]
+        assert cur.execute('SELECT row_id, "Name", "k", "other" FROM logs ORDER BY row_id').fetchall() == [
+            (1, "x", "1", None), (2, "y", "2", None), (3, "only", "3", None), (4, "", "4", None), (5, None, None, "o"),
+        ]
+        assert cur.execute("SELECT row_id, names FROM logs_spelling JOIN field_spellings ON id = spelling "
+                           "ORDER BY row_id").fetchall() == [(1, '["name"]'), (2, '["name"]'), (4, '["name"]')]
+        conn.close()
+
+    def test_spellings_that_differ_beyond_ascii_reach_the_column_ingestion_gave_them(
+        self, field_mappings_file, test_logger, default_args_config
+    ):
+        """Ingestion folds names as Python does, SQLite as ASCII: the statement must name the real column."""
+        processor = StreamingEventProcessor(
+            config_file=field_mappings_file,
+            args_config=default_args_config,
+            logger=test_logger,
+        )
+        processor.sources_by_shape = {}
+        conn = sqlite3.connect(":memory:")
+        processor.create_initial_table(conn)
+        cur = conn.cursor()
+        processor._insert_batch(conn, cur, [{"\u00c9lan": "a", "Channel": "c"}, {"\u00e9lan": "b", "Channel": "c"}])
+        processor._insert_batch(conn, cur, [{"\u00e9lan": "d", "Channel": "c"}])
+        assert cur.execute('SELECT row_id, "\u00c9lan" FROM logs ORDER BY row_id').fetchall() == [
+            (1, "a"), (2, "b"), (3, "d"),
+        ]
+        # The prefilter is told of the column that holds the values, not of a spelling SQLite keeps apart.
+        assert processor.sources_by_shape == {frozenset({"\u00c9lan", "channel"}): {("c", None)}}
+        conn.close()
+
+    def test_mixed_spellings_store_what_a_key_by_key_merge_would(
+        self, field_mappings_file, test_logger, default_args_config
+    ):
+        import random
+
+        def stored(event, column):
+            values = [value for key, value in event.items() if key.lower() == column.lower()]
+            value = next((value for value in values if value != ""), values[0] if values else None)
+            return None if value is None else str(value)
+
+        rng = random.Random(4624)  # noqa: S311 -- reproducible test inputs
+        spellings = ["ProcessId", "ProcessID", "processid", "Image", "IMAGE", "User", "Channel", "channel", "EventID"]
+        events = [{name: rng.choice(["", "x", "y", 7, 0]) for name in spellings if rng.random() < 0.4} or {"User": "u"}
+                  for _ in range(600)]
+        processor = StreamingEventProcessor(
+            config_file=field_mappings_file,
+            args_config=default_args_config,
+            logger=test_logger,
+        )
+        processor.sources_by_shape = {}
+        conn = sqlite3.connect(":memory:")
+        processor.create_initial_table(conn)
+        cur = conn.cursor()
+        for start in range(0, len(events), 250):
+            processor._insert_batch(conn, cur, events[start:start + 250])
+        columns = ("ProcessId", "Image", "User", "Channel", "EventID")
+        assert cur.execute('SELECT "ProcessId", "Image", "User", "Channel", "EventID" FROM logs ORDER BY row_id'
+                           ).fetchall() == [tuple(stored(event, column) for column in columns) for event in events]
+        # What the prefilter is told each source holds is what the rows hold.
+        assert processor.sources_by_shape is not None
+        told = set().union(*processor.sources_by_shape.values())
+        assert told == {(None if channel is None else channel, None if event_id is None else event_id)
+                        for channel, event_id in ((event_channel(event), event_id_of(event)) for event in events)}
+        conn.close()
+
+
+def event_channel(event):
+    values = [value for key, value in event.items() if key.lower() == "channel"]
+    return next((value for value in values if value != ""), values[0] if values else None)
+
+
+def event_id_of(event):
+    return event.get("EventID")
+
+
 class TestStreamingEventProcessorSchemaGeneration:
     """Tests for SQL schema generation."""
 

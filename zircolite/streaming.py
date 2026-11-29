@@ -373,6 +373,14 @@ def marks_degraded(label: str):
 
     return decorate
 
+# SQLite matches column names whatever the case of their ASCII letters, and no other.
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _populated(columns: Iterable[str]) -> frozenset[str]:
+    """The columns an event keyed by ``columns`` fills, however it spells them."""
+    return frozenset(column.translate(_ASCII_LOWER) for column in columns)
+
 
 def _quote_identifier(name: str) -> str:
     """Quote a SQL identifier, escaping embedded double quotes.
@@ -421,6 +429,43 @@ def _source_getter(columns: Iterable[str]) -> Callable[[dict], tuple]:
     if event_id is not None:
         return lambda event: (None, event[event_id])
     return lambda event: (None, None)
+
+
+def _merging_shape(columns: tuple[str, ...], spellings: dict[str, str]) -> tuple:
+    """The insert of an event that spells one of its own fields two ways.
+
+    One column per field, bound to the first of its values that is not empty,
+    else the first: the rule ``_build_rows`` applies to a whole batch, and
+    ``StreamingEventProcessor._spelled_rows`` to the name the value prints
+    under. The event's own key order decides, so it is read per event.
+    ``spellings`` gives each field its column, as for any other shape.
+    """
+    named: dict[str, str] = {}
+    for name in columns:
+        named.setdefault(name.lower(), spellings.get(name.lower(), name))
+    folded = tuple(named)
+    channel = folded.index("channel") if "channel" in named else None
+    event_id = folded.index("eventid") if "eventid" in named else None
+
+    def getter(event: dict) -> tuple:
+        merged: dict[str, Any] = {}
+        for key, value in event.items():
+            lower = key.lower()
+            kept = merged.get(lower)
+            if kept is None or (kept == "" and value is not None and value != ""):
+                merged[lower] = value
+        return tuple(map(merged.get, folded))
+
+    def sources(event: dict) -> tuple:
+        row = getter(event)
+        return (None if channel is None else row[channel], None if event_id is None else row[event_id])
+
+    return (
+        # Column names go through _quote_identifier; values are bound.
+        f"INSERT INTO logs ({', '.join(map(_quote_identifier, named.values()))}) "  # noqa: S608
+        f"VALUES ({', '.join('?' * len(named))})",
+        getter, _populated(named.values()), sources,
+    )
 
 
 def _dedupe_case_variant_columns(
@@ -2106,9 +2151,11 @@ class StreamingEventProcessor:
             self._spelled_groups = self._spelling_groups(all_columns_frozen)
         spelled = self._spelled_rows(batch)
 
-        if not self._last_stray and len(all_columns) == len(all_columns_frozen):
-            # Every key is a column of its own spelling: insert each run of
-            # events that share their keys with only those columns.
+        if not self._last_stray:
+            # Insert each run of events that share their keys with only those
+            # columns. Two events spelling a field differently each name it
+            # their own way: SQLite finds the column whatever the case, and
+            # Windows logs do this in nearly every batch (ProcessID, ProcessId).
             self._insert_shapes(db_connection, cursor, batch, spelled)
             return
 
@@ -2165,15 +2212,24 @@ class StreamingEventProcessor:
             shape = shapes.get(key_set)
             if shape is None:
                 columns = tuple(event)
-                getter: Callable[[dict], tuple] = operator.itemgetter(*columns)
-                shape = (
-                    # Column names go through _quote_identifier; values are bound.
-                    f"INSERT INTO logs ({', '.join(map(_quote_identifier, columns))}) "  # noqa: S608
-                    f"VALUES ({', '.join('?' * len(columns))})",
-                    getter if len(columns) > 1 else (lambda event, getter=getter: (getter(event),)),
-                    key_set,
-                    _source_getter(columns),
-                )
+                # The statement names each field's column as the table spells
+                # it. Ingestion folds names as Python does and SQLite folds
+                # ASCII only, so a spelling SQLite keeps apart still has to
+                # reach the column its field was given.
+                spellings = self._column_spellings
+                if len(set(map(str.lower, columns))) != len(columns):
+                    shape = _merging_shape(columns, spellings)
+                else:
+                    named = tuple(spellings.get(name.lower(), name) for name in columns)
+                    getter: Callable[[dict], tuple] = operator.itemgetter(*columns)
+                    shape = (
+                        # Column names go through _quote_identifier; values are bound.
+                        f"INSERT INTO logs ({', '.join(map(_quote_identifier, named))}) "  # noqa: S608
+                        f"VALUES ({', '.join('?' * len(named))})",
+                        getter if len(columns) > 1 else (lambda event, getter=getter: (getter(event),)),
+                        _populated(named),
+                        _source_getter(columns),
+                    )
                 if len(shapes) >= _MAX_SHAPE_INSERTS:
                     shapes.clear()
                 shapes[key_set] = shape
