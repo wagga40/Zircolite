@@ -397,7 +397,8 @@ RULES = [
 ]
 
 
-def _run(tmp_path, field_mappings_file, test_logger, default_args_config, files, executor, name, *, all_events=False):
+def _run(tmp_path, field_mappings_file, test_logger, default_args_config, files, executor, name, *, all_events=False,
+         work_list=None):
     outfile = tmp_path / f"{name}.json"
     ctx = ProcessingContext(
         config=field_mappings_file, logger=test_logger, no_output=False,
@@ -415,7 +416,8 @@ def _run(tmp_path, field_mappings_file, test_logger, default_args_config, files,
         columns = all_scope_columns(presentation.profiles["standard"], "standard", "jsonl")
         ctx.timeline_spool = TimelineSpool(str(tmp_path), columns, presentation, fmt="jsonl", scope="all",
                                          rule_keys=rule_index(RULES))
-    process_parallel_streaming(ctx, files, "evtx", None, default_args_config, recommended_workers=2)
+    extra = {} if work_list is None else {"work_list": work_list}
+    process_parallel_streaming(ctx, files, "evtx", None, default_args_config, recommended_workers=2, **extra)
     if all_events:
         assert not ctx.timeline_errors
         stats = build_timeline(ctx.timeline_spool, ctx.timeline_parts, str(tmp_path / f"{name}.jsonl"))
@@ -465,6 +467,50 @@ def test_a_sliced_file_reports_as_one(tmp_path, monkeypatch, field_mappings_file
         assert all({k: v for k, v in match.items() if k != "row_id"}
                    == {k: v for k, v in result["matches"][0].items() if k != "row_id"}
                    for match in result["matches"])
+
+
+@pytest.mark.parametrize("executor", ["thread", "process"])
+def test_a_single_file_is_sliced_like_one_of_many(tmp_path, monkeypatch, field_mappings_file, test_logger,
+                                                  default_args_config, executor):
+    """One input is no reason to read a big file on one core."""
+    big = _evtx(tmp_path / "big.evtx", [None] * 7)
+    monkeypatch.setattr(processing, "plan_files", lambda paths, **_: [[] for _ in paths])
+    whole = _run(tmp_path, field_mappings_file, test_logger, default_args_config, [big], executor, "whole")
+    planned = []
+
+    def recording_plan(paths, **options):
+        planned.extend(plan_files(paths, **options))
+        return planned[-len(paths):]
+
+    monkeypatch.setattr(processing, "plan_files", recording_plan)
+    monkeypatch.setattr(processing, "SLICE_RECORDS", 2)
+    sliced = _run(tmp_path, field_mappings_file, test_logger, default_args_config, [big], executor, "sliced")
+    assert planned and len(planned[0]) > 1, "the single file must be cut"
+
+    def entries(results):
+        return Counter((r["title"], r["matches"][0]["OriginalLogfile"], r["count"]) for r in results)
+
+    assert entries(sliced) == entries(whole) == Counter({("Every event", "big.evtx", 7): 1,
+                                                         ("Bitsadmin", "big.evtx", 7): 1})
+    for result in sliced:
+        row_ids = [match["row_id"] for match in result["matches"]]
+        assert row_ids == sorted(set(row_ids)) and len(row_ids) == result["count"]
+
+
+def test_a_work_list_the_caller_planned_is_not_planned_again(tmp_path, monkeypatch, field_mappings_file,
+                                                             test_logger, default_args_config):
+    big = _evtx(tmp_path / "big.evtx", [None] * 7)
+    work_list = plan_slices(big, records=2)
+    assert len(work_list) > 1
+
+    def never(paths, **_):
+        raise AssertionError("the chunk headers were read a second time")
+
+    monkeypatch.setattr(processing, "plan_files", never)
+    monkeypatch.setattr(processing, "slot_counts", never)
+    results = _run(tmp_path, field_mappings_file, test_logger, default_args_config, [big], "thread", "given",
+                   work_list=work_list)
+    assert sorted((r["title"], r["count"]) for r in results) == [("Bitsadmin", 7), ("Every event", 7)]
 
 
 def test_the_run_says_how_many_workers_and_slices_it_starts(tmp_path, monkeypatch, field_mappings_file,

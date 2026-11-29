@@ -948,12 +948,15 @@ def analyze_files_and_recommend_mode(
     *,
     auto_mode: bool = True,
     max_workers: int | None = None,
+    work_items: Sequence[Any] | None = None,
 ) -> tuple[str, str, dict[str, Any]]:
     """
     Analyze files and available RAM to recommend optimal processing settings.
 
     ``executor``, ``auto_mode`` and ``max_workers`` are the run's requests;
     the executor is resolved here so the worker count fits the pool that runs.
+    ``work_items`` are the slices a single large EVTX file was cut into: the
+    workers are then counted for them, while the layout stays the file's.
 
     Returns a tuple: (recommended_mode, reason, stats)
     - recommended_mode: 'unified' or 'per-file'
@@ -998,6 +1001,12 @@ def analyze_files_and_recommend_mode(
     max_size = max(file_sizes) if file_sizes else 0
     min_size = min(file_sizes) if file_sizes else 0
 
+    # What a worker is handed: the files, or the slices of the only one.
+    unit_sizes = [estimate_input_size(item) for item in work_items] if work_items else file_sizes
+    unit_count = len(unit_sizes)
+    avg_unit = sum(unit_sizes) / unit_count if unit_count else 0
+    max_unit = max(unit_sizes) if unit_sizes else 0
+
     # Delegate to the consolidated helpers so the heuristics stay in sync
     # with MemoryAwareParallelProcessor.
     from .parallel import (
@@ -1012,15 +1021,15 @@ def analyze_files_and_recommend_mode(
 
     # Estimate memory usage per file (dynamic multiplier based on file size)
     evtx = all_plain_evtx(file_list)
-    memory_multiplier = memory_multiplier_for(avg_size / (1024 * 1024), evtx=evtx)
-    memory_per_file = avg_size * memory_multiplier
+    memory_multiplier = memory_multiplier_for(avg_unit / (1024 * 1024), evtx=evtx)
+    memory_per_file = avg_unit * memory_multiplier
 
     resolved_executor, executor_reason = select_executor(
-        executor, file_sizes, available_ram / (1024 * 1024), cpu_count,
+        executor, unit_sizes, available_ram / (1024 * 1024), cpu_count,
         auto_mode=auto_mode, max_workers=max_workers, evtx=evtx,
     )
     optimal_workers = _calc_workers(
-        file_sizes=file_sizes,
+        file_sizes=unit_sizes,
         available_memory_mb=available_ram / (1024 * 1024),
         cpu_count=cpu_count,
         executor=resolved_executor,
@@ -1032,22 +1041,22 @@ def analyze_files_and_recommend_mode(
     parallel_reason = ""
     parallel_workers = 1
 
-    if file_count <= 1:
+    if unit_count <= 1:
         parallel_reason = "Single file - parallel not applicable"
     elif available_ram < 1 * 1024 * 1024 * 1024:  # < 1GB (lowered from 2GB)
         parallel_reason = "Very low RAM - parallel disabled for safety"
     elif optimal_workers <= 1:
         parallel_reason = "Insufficient resources for parallel processing"
     elif (
-        max_size * memory_multiplier > (available_ram * 0.85) * 0.6
+        max_unit * memory_multiplier > (available_ram * 0.85) * 0.6
     ):  # Largest single file uses >60% of usable RAM
         parallel_reason = "Very large files - sequential processing safer"
     else:
         parallel_recommended = True
         parallel_workers = optimal_workers
         # Estimate speedup (I/O bound tasks typically see 60-80% efficiency)
-        efficiency = 0.75 if file_count >= optimal_workers else 0.65
-        speedup = min(optimal_workers * efficiency, file_count)
+        efficiency = 0.75 if unit_count >= optimal_workers else 0.65
+        speedup = min(optimal_workers * efficiency, unit_count)
         parallel_reason = f"{optimal_workers} workers, ~{speedup:.1f}x speedup"
 
     stats = {
@@ -1091,6 +1100,8 @@ def analyze_files_and_recommend_mode(
 
     # Rule 1: Single file - no benefit from unified mode
     if file_count == 1:
+        if unit_count > 1:
+            return ("per-file", f"Single file, read as {unit_count} slices", stats)
         return ("per-file", "Single file detected", stats)
 
     # Rule 2: Very low RAM - always use per-file to be safe

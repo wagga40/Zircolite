@@ -3440,6 +3440,50 @@ class TestCLIAutoMode:
         assert output_file.exists()
 
 
+class TestSingleLargeEvtx:
+    """One EVTX file holding two slices or more is read by worker processes."""
+
+    FIXTURE = Path(__file__).parent / "fixtures" / "sample_bitsadmin.evtx"
+
+    def _run(self, tmp_path, monkeypatch, *flags):
+        from zircolite import processing
+        from zircolite.evtx_slices import CHUNK_SIZE, HEADER_SIZE, slice_header
+
+        data = self.FIXTURE.read_bytes()
+        big = tmp_path / "big.evtx"
+        big.write_bytes(slice_header(data[:HEADER_SIZE], 7) + data[HEADER_SIZE:HEADER_SIZE + CHUNK_SIZE] * 7)
+        ruleset = tmp_path / "ruleset.json"
+        ruleset.write_text(json.dumps([{"title": "Every event", "id": "all", "level": "low", "tags": [],
+                                        "rule": ["SELECT * FROM logs WHERE 1 = 1"]}]))
+        output = tmp_path / "output.json"
+        monkeypatch.setattr(processing, "SLICE_RECORDS", 2)
+        with patch('sys.argv', ['zircolite.py', '-e', str(big), '-r', str(ruleset), '-o', str(output),
+                                '--no-event-filter', *flags, *get_log_arg(tmp_path)]):
+            zircolite_script.main()
+        results = json.loads(output.read_text())
+        return results, (tmp_path / "test.log").read_text(encoding="utf-8")
+
+    def test_its_slices_go_to_process_workers(self, tmp_path, monkeypatch):
+        results, log = self._run(tmp_path, monkeypatch, "--executor", "process", "-w", "2")
+        assert "1 EVTX file(s) cut into 4 slices" in log
+        assert [(result["title"], result["count"]) for result in results] == [("Every event", 7)]
+        row_ids = [match["row_id"] for match in results[0]["matches"]]
+        assert row_ids == sorted(set(row_ids)) and len(row_ids) == 7
+
+    @pytest.mark.parametrize("flags", [
+        ("--executor", "process", "--no-parallel"),
+        ("--executor", "thread", "-w", "2"),
+        ("--executor", "process", "-w", "2", "--strict"),
+        ("--executor", "process", "-w", "2", "--unified-db"),
+        ("--executor", "process", "-w", "2", "--limit", "100"),
+    ])
+    def test_it_is_read_whole_where_slices_would_show_or_gain_nothing(self, tmp_path, monkeypatch, flags):
+        results, log = self._run(tmp_path, monkeypatch, *flags)
+        assert "cut into" not in log
+        assert [(result["title"], result["count"]) for result in results] == [("Every event", 7)]
+        assert [match["row_id"] for match in results[0]["matches"]] == list(range(1, 8))
+
+
 class TestAnalyzeFilesAndRecommendMode:
     """Tests for the analyze_files_and_recommend_mode function."""
 

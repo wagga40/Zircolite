@@ -1636,6 +1636,12 @@ def _work_items(ctx: ProcessingContext, input_type: str, file_list: list[Path],
     return items
 
 
+def plan_work_items(ctx: ProcessingContext, input_type: str, file_list: list[Path]) -> list[Any]:
+    """What a parallel run hands its workers for ``file_list``, showing the planning step if it reads headers."""
+    with Steps() as steps:
+        return _work_items(ctx, input_type, file_list, steps)
+
+
 def _merge_slices(group: list[dict | None], spool_dir: str | None) -> dict[str, Any]:
     """One file's result from its slices' results, as if it had been one database."""
     present = [item for item in group if isinstance(item, dict)]
@@ -1664,8 +1670,13 @@ def process_parallel_streaming(
     extractor: EvtxExtractor | None,
     args: argparse.Namespace,
     recommended_workers: int | None = None,
+    work_list: list[Any] | None = None,
 ) -> tuple[Any, ...]:
-    """Process files in parallel using memory-aware parallel processor."""
+    """Process files in parallel using memory-aware parallel processor.
+
+    ``work_list`` is what ``plan_work_items`` gave for these files, when the
+    caller already asked: a single file is worth workers only once it is cut.
+    """
     _validate_output_path(ctx, file_list)
 
     executor_kind = getattr(args, "executor", None) or "thread"
@@ -1682,12 +1693,11 @@ def process_parallel_streaming(
         executor=executor_kind,
     )
 
-    if len(file_list) < 2:
-        return process_perfile_streaming(ctx, file_list, input_type, extractor, args)
-
     # What the workers process: files, and slices of the biggest EVTX files.
-    with Steps() as steps:
-        work_list = _work_items(ctx, input_type, file_list, steps)
+    if work_list is None:
+        work_list = plan_work_items(ctx, input_type, file_list)
+    if len(work_list) < 2:
+        return process_perfile_streaming(ctx, file_list, input_type, extractor, args)
 
     if ctx.package_spool is not None:
         # Set before the payload is captured below: process workers get a copy.
