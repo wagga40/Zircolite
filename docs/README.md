@@ -18,12 +18,19 @@ logs:
 ./Zircolite --events <logs>
 ```
 
-Or run it from source:
+Or run it from source, with [PDM](https://pdm-project.org/latest/) or
+[uv](https://docs.astral.sh/uv/):
 
 ```shell
 git clone https://github.com/wagga40/Zircolite.git && cd Zircolite
-pdm use -f 3.14 && pdm install                     # or: uv sync --python 3.14+gil
+
+# With PDM
+pdm use -f 3.14 && pdm install
 pdm run python3 zircolite.py --events <logs>
+
+# Or with uv
+uv sync --python 3.14+gil
+uv run python3 zircolite.py --events <logs>
 ```
 
 Detections go to `detected_events.json`, with a detection table and a summary on the

@@ -65,7 +65,7 @@ transforms:
 | `file` | A `.py` file, relative to `transforms_dir`, with `type: python_file` |
 | `alias` | `true` writes to a new field; `false` replaces the value |
 | `alias_name` | The new field's name, with `alias: true` |
-| `source_condition` | Input types it applies to: `evtx_input`, `json_input`, `json_array_input`, `xml_input`, `csv_input`, `sysmon_linux_input`, `auditd_input`, `evtxtract_input`, `db_input` |
+| `source_condition` | Input types it applies to: `evtx_input`, `json_input`, `json_array_input`, `xml_input`, `csv_input`, `sysmon_linux_input`, `auditd_input`, `evtxtract_input`. `db_input` is accepted and never applies: a saved database was transformed by the run that built it |
 | `enabled` | Whether it runs, when the file has no `enabled_transforms` list. The shipped one has a list, which decides alone |
 
 `transforms_dir` defaults to `transforms/` beside the config file: `config/transforms/` for
@@ -78,7 +78,7 @@ The function is named `transform` and takes one argument, the field's value. Num
 arrive as numbers; use `str(param)` when you expect text.
 
 - **Allowed:** common built-ins (`len`, `int`, `str`, `tuple`, `enumerate`, `min`, `sum`, …),
-  the modules `re`, `base64`, `chardet` and `math` (their public functions only), writes
+  the modules `re`, `base64` and `chardet` (a vetted part of each) and all of `math`, writes
   into a `dict`, `list` or `set`, and augmented assignment (`+=`, …). `--list-builtins`
   below prints the exact set.
 - **Missing:** `bytes`, `sorted` and `zip` (RestrictedPython 9 removed them). Decode hex
@@ -157,7 +157,7 @@ empty value means none was found.
 
 | Alias field | Detects | Values |
 |-------------|---------|--------|
-| `CommandLine_Extracted_Creds` | Credentials passed to `net`, `wmic`, `psexec` | the matched credential strings |
+| `CommandLine_Extracted_Creds` | Credentials passed to `net`, `wmic`, `psexec`, `schtasks` | the matched credential strings |
 
 #### Process (`process`)
 
@@ -172,9 +172,9 @@ empty value means none was found.
 | `ParentImage_ExeName` | — | the parent executable name |
 | `ParentImage_SpawnAnomaly` | Suspicious parents | `ANOMALY:` + `OFFICE_SPAWN` `BROWSER_SPAWN` `PDF_SPAWN` `SCRIPT_CHAIN` `WMI_SPAWN` `TASK_SPAWN` `JAVA_SPAWN` |
 
-`Image_TyposquatDetect` compares names against 31 impersonation targets of five characters
-or more, and never flags the 156 legitimate executables it whitelists, short names such as
-`cmd` and `wmic` among them.
+`Image_TyposquatDetect` compares names against impersonation targets of five characters or
+more, and never flags the legitimate executables it whitelists, short names such as `cmd`
+and `wmic` among them.
 
 #### PowerShell (`powershell`)
 
@@ -277,10 +277,10 @@ and whether to run in parallel. In a container, free RAM is what its cgroup v2 l
 ```
 ╭─────────────────────────── Workload ──────────────────────────╮
 │ Files     4 (478.2 MB total, avg 119.6 MB)                    │
-│ System    33.7 GB RAM available, 10 CPUs                      │
+│ System    33.3 GB RAM available, 10 CPUs                      │
 │ Database  per-file                                            │
 │           Few large files detected (4 files, avg 119.6 MB)    │
-│ Parallel  4 workers                                           │
+│ Parallel  10 workers                                          │
 ╰───────────────────────────────────────────────────────────────╯
 ```
 
@@ -293,11 +293,13 @@ flowchart TD
     A([Several files]) --> C{{"Correlation rules loaded?"}}
     C -->|no| M{{"Under 2 GB free, or estimated<br/>footprint over 85% of free RAM?"}}
     C -->|yes| U1[Unified]
-    M -->|no| S{{"10+ files averaging 5 MB or less,<br/>EVTX averaging 1,000 records or less?"}}
+    M -->|no| S{{"10+ files averaging<br/>5 MB or less?"}}
     M -->|yes| P1[Per-file]
     S -->|no| L{{"Fewer than 5 files<br/>averaging 50 MB or more?"}}
-    S -->|yes| U2[Unified]
-    L -->|no| R{{"8 GB+ RAM and 3+ files?"}}
+    S -->|yes| E{{"EVTX averaging more<br/>than 1,000 records?"}}
+    E -->|no| U2[Unified]
+    E -->|yes| P5[Per-file]
+    L -->|no| R{{"8 GB+ free and 3+ files?"}}
     L -->|yes| P2[Per-file]
     R -->|no| T{{"10+ files?"}}
     R -->|yes| P3[Per-file]
@@ -307,16 +309,15 @@ flowchart TD
     classDef unified fill:#e8f1fb,stroke:#3b82c4,color:#123
     classDef perfile fill:#eef7ee,stroke:#3f9a4b,color:#123
     class U1,U2,U3 unified
-    class P1,P2,P3,P4 perfile
+    class P1,P2,P3,P4,P5 perfile
 ```
 
-- **Footprint.** An in-memory database is 3.5 to 5 times the size of its logs. Uncompressed
-  EVTX averaging 100 MB or more counts at 2.5 times, and 2 times from 512 MB, because its
-  records are bulkier than the rows they become.
-- **Small EVTX files.** Windows allocates logs ahead of their records, so record counts come
-  from the chunk headers, not the size. Small files averaging more than 1,000 records go
-  per-file, to spread over workers: on 1,692 files holding 4.6 million records, that took
-  53 s against 214 s unified.
+- **Footprint.** An in-memory database counts as 3.5 to 5 times the size of its logs, and
+  as 2 to 2.5 times for uncompressed EVTX files averaging 100 MB or more, whose records are
+  bulkier than the rows they become.
+- **Small EVTX files.** Windows allocates a log ahead of its records, so record counts come
+  from the chunk headers, not the size. Small files holding many records go per-file, to
+  spread over the workers.
 - **Correlations** force the unified layout with several files, ignoring `--executor process`
   and `--parallel-workers`; only `--no-auto-mode` keeps per-file, with a warning.
 
@@ -338,29 +339,26 @@ flowchart LR
     class N no
 ```
 
-In a parallel run, a large EVTX file is cut into slices of about 65,536 records or 128 MiB,
-whichever a slice reaches first, each a working database, so one big file no longer keeps a
-single worker busy after the others finish. The detections still list each rule once per
-file. This happens when the ruleset and outputs allow it
-([slices](Internals.md#slices-of-large-evtx-files)). The checks above read what the workers
-are handed, slices included: with 3 GB free, a 2 GB log is too big for a worker whole, and
-its slices are not.
+**Slices.** In a parallel run, a large EVTX file is cut into slices of about 65,536 records
+or 128 MiB, whichever a slice reaches first, each a working database, so one big file no
+longer keeps a single worker busy after the others finish. A single large EVTX file is read
+the same way, by worker processes rather than through one core, and its memory then follows
+the worker count ([Memory usage](#memory-usage)).
 
-**One large file** is read the same way: a single EVTX file holding two slices or more goes
-to worker processes rather than through one core. Its row IDs are then unique and increasing
-rather than consecutive, as for any sliced file, and its memory follows the worker count
-([Memory usage](#memory-usage)). `--no-parallel` reads it whole, in one database.
+- The detections still list each rule once per file. Row IDs stay unique and increasing,
+  but are no longer consecutive.
+- Slicing happens when the ruleset and outputs allow it
+  ([Internals → Slices](Internals.md#slices-of-large-evtx-files)), and `--no-parallel`
+  reads every file whole.
+- The checks above read what the workers are handed, slices included: with 3 GB free, a
+  2 GB log is too big for a worker whole, and its slices are not.
 
 **The slice size** follows the input and the machine. `--slice-size auto`, the default,
-cuts at 128 MiB and halves that, down to 16 MiB, in two cases:
-
-- the EVTX input holds less than one slice per CPU core: a Sysmon log of 150 MiB read on
-  ten cores is cut into ten slices rather than three, and takes about a third less time
-  for about twice the CPU time and memory;
-- the machine has under about 1 GiB of RAM per core: smaller slices let more workers start
-  in the memory there is.
-
-Give a number of MiB to set the size yourself:
+cuts at 128 MiB and halves that, down to 16 MiB, when the EVTX input holds less than one
+slice per CPU core, or when the machine has under about 1 GiB of RAM per core. A Sysmon log
+of 157 MiB read on ten cores is cut into ten slices rather than three, and takes about a
+third less time for about twice the CPU time and memory
+([figures](Benchmark.md#slice-size)). Give a number of MiB to set the size yourself:
 
 ```shell
 python3 zircolite.py --events Security.evtx --slice-size 128   # the size of large inputs, on any machine
@@ -370,8 +368,8 @@ python3 zircolite.py --events logs/ --slice-size 64            # smaller databas
 Where the cut falls can change a row ID, and the type of a column that holds numbers in
 some events and text in others. To repeat a run exactly on another machine, pass the size
 it printed (`cut into 10 slices of up to 16 MiB`) or recorded in `--performance-json`
-(`settings.slice_size_mib`). `--no-auto-mode` cuts at 128 MiB unless `--slice-size` names
-another size, and `--parallel-workers` never moves the cut.
+(`settings.slice_size_mib`). `--no-auto-mode` and `--executor thread` cut at 128 MiB unless
+`--slice-size` names another size, and `--parallel-workers` never moves the cut.
 
 **Overriding it:**
 
@@ -409,8 +407,8 @@ The parallel path also:
 
 ### Memory usage
 
-Per-file runs free each database after its file; parallel runs hold one per worker, beside
-about 130 MiB of interpreter and ruleset each. To use less memory, keep working databases on
+Per-file runs free each database after its file; parallel runs hold one per worker, and
+each worker process its own interpreter and ruleset. To use less memory, keep working databases on
 disk (`--working-db disk`), run fewer workers (`--parallel-workers`), cut EVTX files into
 smaller slices (`--slice-size 64`), and skip irrelevant files and events with the filters
 below. Memory is sampled, so the peak shown in
@@ -419,8 +417,7 @@ below. Memory is sampled, so the peak shown in
 **Forwarded events.** On logs collected by Windows Event Forwarding with rendered text,
 about half of every working database is the `Message` each event carries, a rendering of
 fields the event already has. Few rules read `Message`: two of the default ruleset, both
-for MSSQL events of the Application channel, and at most five of any other shipped Windows
-ruleset. Where neither the rendered text nor those rules matter, add `RenderingInfo` to
+on the Application channel, and at most five of any other shipped Windows ruleset. Where neither the rendered text nor those rules matter, add `RenderingInfo` to
 `exclusions` in the [field configuration](Usage.md#field-mappings-exclusions-and-aliases).
 The whole rendered block is then dropped at ingestion, `Message` and the rendered level,
 task, opcode and keyword names, from detections, timelines and packages as well.
@@ -440,7 +437,7 @@ that channel's set. An event with no usable Channel, or no usable EventID on a c
 rule claims, is **kept**. Zircolite reports the filter at load time and shows the counts in **Summary**:
 
 ```
-Event filter enabled: 36 channels, 34 EventID-bounded (214 channel/eventID pairs)
+Event filter enabled: 38 channels, 36 EventID-bounded (218 channel/eventID pairs)
 any EventID allowed on: Security, Windows PowerShell
 
 Log source   412,003 events filtered out (75.0% of events passed the filters)
@@ -453,8 +450,7 @@ The filter is off:
 
 - with `--no-event-filter`, `event_filter.enabled: false`, `--package` or an all-events
   timeline (the default scope of `--timeline`);
-- for Sysmon for Linux and Auditd, which carry no Channel or EventID, unless
-  `event_filter.filter_all_sources` is set;
+- for Sysmon for Linux and Auditd input, unless `event_filter.filter_all_sources` is set;
 - while a correlation rule is loaded, since absence conditions and observation windows need
   every event;
 - when a mapping, alias or active transform can rewrite Channel or EventID (the log says
@@ -545,11 +541,14 @@ python3 zircolite.py --events logs/ --rule-status stable test \
   tag that no loaded rule carries is reported, and an empty tag or `-R` filter is refused.
 - `--save-ruleset` writes every converted rule; status and tags stay in the file, so the
   selection applies again when it is loaded. `--test-rules` runs only the selected rules.
-- [`--profile-rules`](Usage.md#rule-performance-profiling) shows which rules are slow on
-  your data.
-- `--limit N` drops the output of any rule matching more than N events (alerts, for a
-  correlation), counted per database: per file in per-file runs, corpus-wide in unified
-  ones. It does not save the work of running the rule.
+
+`--limit N` is not selection: every rule runs, and the output of one matching more than N
+events (alerts, for a correlation) is dropped, counted per database: per file in per-file
+runs, corpus-wide in unified ones. A rule over the limit stops at match N + 1; a
+correlation, or a rule of several statements, runs in full. `--limit` also keeps large EVTX
+files [whole](#automatic-processing-optimization).
+[`--profile-rules`](Usage.md#rule-performance-profiling) shows which rules are slow on your
+data.
 
 ## Templating and formatting
 
@@ -569,35 +568,29 @@ in the working directory's `templates/`.
 
 ### Importing a Zircolite timeline into Timesketch
 
-This command produces the full investigative timeline and a detection feed for Timesketch.
+One run can write both the full timeline and a detection feed for
+[Timesketch](https://timesketch.org/guides/user/import-from-json-csv/):
 
 ```shell
 python3 zircolite.py -e logs/ --timeline case.csv \
     -t templates/exportForTimesketch.tmpl -T detections.jsonl
 ```
 
-| File | What it contains | How to import it |
-|------|------------------|------------------|
-| `case.csv` | Every ingested record, including unmatched events, plus correlation alerts. One event that matches two rules has one row with `MatchCount` set to 2. | In Timesketch's header mapping, choose `Timestamp` for `datetime`, `EventTitle` for `message`, and the constant `Event time` for `timestamp_desc`. The standard profile also includes `Details`, `EventRef` and `EvidenceRefs`. |
-| `detections.jsonl` | One row per reported rule match or correlation alert. Two rules matching an event produce two rows. | The shipped template supplies `message` from the rule title, `datetime` from the configured `--timefield`, and `timestamp_desc` as `Event time`. |
+| File | Holds | Importing it |
+|------|-------|--------------|
+| `case.csv` | Every ingested record and correlation alert. An event two rules matched is one row, with `MatchCount` 2 | In Timesketch's header mapping, choose `Timestamp` for `datetime`, `EventTitle` for `message`, and the constant `Event time` for `timestamp_desc` |
+| `detections.jsonl` | One row per rule match or correlation alert. An event two rules matched is two rows | Nothing to map: the template takes `message` from the rule title and `datetime` from the `--timefield` value, and sets `timestamp_desc` to `Event time` |
 
-Timesketch requires an ISO 8601 event time. The native timeline retains unparseable
-timestamps at the end and reports their count. Review those rows before import.
-The `--timesketch` shortcut writes `timesketch-<RAND>.jsonl`. Use `-t` and `-T` as above
-to choose a filename. For the template, select an ISO 8601 field with `--timefield`.
-[Timesketch's import guide](https://timesketch.org/guides/user/import-from-json-csv/)
-
-`--timeline-scope` and `--timezone` apply to the native timeline file. Templates receive
-rule results and their matches. To compare Windows records across runs, use the original
-host, channel, event record ID and time. A template's `row_id`, when present, is local to
-the working database and can change when an all-events timeline disables early filtering.
-
-The shipped template preserves a source field that shares a name with Timesketch or rule
-metadata under a `source_` prefix. For example, `message` holds the rule title and
-`source_message` holds the original log message. If the input already contains
-`source_message`, it keeps that name and the original `message` becomes
-`source_source_message`. A source `timestamp` is preserved the same way so Timesketch
-can derive its microsecond timestamp from the exported `datetime`.
+- Timesketch needs an ISO 8601 event time. The timeline puts the rows whose time does not
+  parse last and reports their count: review them before importing. For the template, name
+  an ISO 8601 field with `--timefield`.
+- `--timeline-scope` and `--timezone` shape the timeline file only. Templates receive the
+  rule results and their matches.
+- The template keeps a source field that shares a name with Timesketch or rule metadata
+  under a `source_` prefix: `message` is the rule title and `source_message` the original
+  log message. A source `timestamp` is kept the same way.
+- To compare Windows records across runs, use the host, channel, record ID and time: a
+  template's `row_id` is local to its working database.
 
 ### Available templates
 
@@ -664,17 +657,11 @@ value_maps:
 - **Errors.** A wrong key stops the run before any log is read, and the message names it, as
   in `details.layouts[3].show must be a non-empty list`.
 
-## Zircolite Viewer
-
-Packages and the offline viewer are described on the [Zircolite Viewer](Viewer.md) page.
-
 ## Other tools
 
-The repository's own scripts are in `tools/`, documented in
-[`tools/README.md`](https://github.com/wagga40/Zircolite/tree/master/tools):
-`sigma-regression.py` runs the SigmaHQ regression suite against a ruleset,
-`throughput-benchmark.py` compares Zircolite runs across settings or checkouts, and
-`tool-benchmark.py` times Zircolite against Hayabusa and Chainsaw ([Benchmark](Benchmark.md)).
+The repository's own scripts, for the SigmaHQ regression suite and the
+[benchmarks](Benchmark.md), are documented in
+[`tools/README.md`](https://github.com/wagga40/Zircolite/tree/master/tools).
 
 Zircolite also runs inside:
 

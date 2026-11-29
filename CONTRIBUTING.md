@@ -7,11 +7,13 @@ Zircolite uses [PDM](https://pdm-project.org/) for dependency management.
 ```bash
 git clone https://github.com/wagga40/Zircolite.git
 cd Zircolite
+pdm use -f 3.14      # not 3.15 or a free-threaded build, which PDM may pick on its own
 pdm install --dev
 ```
 
-Dependencies live in `pyproject.toml` and `pdm.lock` only; `uv sync` reads the
-same file, and Poetry [cannot resolve it yet](docs/Usage.md#from-source).
+Dependencies live in `pyproject.toml` and `pdm.lock` only. `uv sync` and
+`poetry install` (2.2+) read the same `pyproject.toml`
+([From source](docs/Usage.md#from-source)); CI and the release builds use PDM.
 
 Installing also compiles `zircolite/flatten_kernel.py` into
 `zircolite._flatten_native` (see `setup.py`) when a C compiler is available.
@@ -55,8 +57,8 @@ Pass `-n 0` to run the suite in a single process.
 Markers: `slow`, `integration`, `requires_lxml`, `requires_sigma`,
 `requires_py7zr`.
 
-The suite must pass before you open a pull request; CI runs it on every
-push and pull request across Linux, macOS and Windows.
+The suite must pass before you open a pull request; CI runs it on pushes to
+`master` and on pull requests, across Linux, macOS and Windows.
 
 `.forgejo/workflows/` mirrors those workflows for a self-hosted Forgejo
 instance, so CI can be rehearsed before pushing. It covers Linux x86_64 only —
@@ -154,12 +156,15 @@ names what is loaded dynamically. A missing entry fails silently in the binary.
   binary ships no `flatten_kernel.py` to check `SOURCE_SHA256` against, so the
   spec runs that check at build time and, under `ZIRCOLITE_REQUIRE_NATIVE=1`,
   refuses a missing or stale kernel.
-- **`evtx` and `ijson`**, collected whole, and **`py7zr`**, named so `.7z`
-  support never depends on the scan.
+- **`evtx` and `ijson`**, collected whole, with **`tzdata`** on Windows, which
+  has no system time zone database for `--timezone`.
+- **`py7zr`** and **`duckdb`**, named so `.7z` support and `--package` never
+  depend on the scan.
 
-UPX is off. `pytest`, `Cython`, `tkinter`, `IPython` and `setuptools` are
-excluded; the last because PyInstaller's `backports` alias would follow
-py7zr's and urllib3's `backports.zstd` import into `setuptools._vendor`.
+UPX is off. The spec lists what is excluded and why: test and build tools,
+duckdb's optional dataframe integrations, and `setuptools`, which PyInstaller's
+`backports` alias would otherwise reach through py7zr's and urllib3's
+`backports.zstd` import.
 
 ### CI gates
 
@@ -177,13 +182,38 @@ py7zr's and urllib3's `backports.zstd` import into `setuptools._vendor`.
   `__version__`, `pyproject.toml` and the binary's `--version` agree.
 - **Verify.** A fresh runner with no Python setup extracts each archive and runs
   `--version`, a detection over `tests/fixtures/sample_bitsadmin.evtx` that must
-  match the golden result, and `--package`. The Linux archives repeat the first
-  two in `rockylinux:8`, `debian:11` and `ubuntu:20.04`.
+  match the golden result, and `--package`. The Linux archives repeat all three
+  in `rockylinux:8`, `debian:11` and `ubuntu:20.04`.
 - **Release.** Once every verify job passes, one job writes `SHA256SUMS`; on a
   tag it attests the archives and creates a draft release, published by hand.
 - **Forgejo.** `.forgejo/workflows/build_pyinstaller.yml` mirrors the `linux-x64`
   leg and its verify smoke; the distro containers and the release stay on
   GitHub.
+
+## Working on the Zircolite Viewer
+
+- The sources are in `gui/source/` (Svelte, TypeScript and Vite over DuckDB-WASM). The build
+  in `gui/viewer/` is committed and copied into every package. `task gui-build` runs `npm ci`,
+  `npm run check`, `npm test` and `npm run build`; commit `gui/viewer/` with any source
+  change. CI fails when a rebuild differs from it by a single byte.
+- The scripts in `gui/source/e2e/` drive an extracted package from `file://`:
+  `npm run smoke -- <dir>` (opens it in Chromium and Firefox), `npm run e2e -- <dir>`
+  and `npm run views -- <dir>` (cross-check Explore and every view), `npm run perf -- <dir>`
+  and `npm run shot -- <dir> <out.png>`. They need `npx playwright install chromium firefox`.
+  `smoke`, `e2e` and `views` drive both browsers at the same time. `ZL_BROWSERS` names the
+  browsers to drive instead: `firefox` for one, `chromium,firefox,webkit` to add WebKit
+  (which CI does not drive). `ZL_BROWSER_JOBS=1` runs them one after another. CI gives each
+  browser a job of its own.
+- `npm run wasm-pivots -- <dir> [--full]` checks and times an Explore-index package in
+  Node's DuckDB-WASM, without a browser.
+- The ATT&CK catalogue is MITRE ATT&CK Enterprise 19.2; MITRE's notice travels in every
+  package as `THIRD_PARTY_NOTICES.txt`. To update it, run
+  `node scripts/attack-catalog.mjs enterprise-attack-X.Y.json` in `gui/source/`, refresh
+  `scripts/attack-terms.txt` from MITRE's
+  [terms of use](https://attack.mitre.org/resources/legal-and-branding/terms-of-use/), then
+  rebuild and commit.
+- [Internals → Package pipeline](docs/Internals.md#package-pipeline) describes how a
+  package is written and read; [Zircolite Viewer](docs/Viewer.md) is the user's page.
 
 ## What matters most in this codebase
 
@@ -197,8 +227,8 @@ with no matches:
 - The early event filter (`EventFilter` in `zircolite/event_filter.py`) must retain
   events when a bound is uncertain, so it cannot discard potential detections.
 - Parse rule SQL with `zircolite/sqlscan.py`, never with a regex. Field names
-  are backtick-quoted whenever they are not `^[a-zA-Z0-9_]*$` (every ECS name),
-  and a regex also reads column names out of string literals.
+  are backtick-quoted whenever they are not plain identifiers (every ECS name,
+  any SQL keyword), and a regex also reads column names out of string literals.
 
 ## Adding things
 
@@ -264,11 +294,9 @@ the rest, up to a draft that is published by hand.
    tests check. A number that already has a tag cannot be released again.
 2. Run the suite, commit, and merge the bump into `master`.
 3. Tag that commit `vX.Y.Z`, with the same number, and push the tag.
-4. The workflow builds all five targets and runs the binary tests on each. It
-   checks that the tag, `__version__`, the `pyproject.toml` version and each
-   binary's `--version` agree, then smoke-tests every archive on a clean runner
-   and the Linux ones on older distributions. Finally it writes `SHA256SUMS`,
-   attests the archives and creates a **draft** GitHub release carrying them.
+4. The workflow builds, tests and verifies all five targets
+   ([CI gates](#ci-gates)), then writes `SHA256SUMS`, attests the archives and
+   creates a **draft** GitHub release carrying them.
 5. Review the draft — assets, checksums, notes — and publish it.
 
 If the tag already has a release, the workflow replaces its assets instead of
