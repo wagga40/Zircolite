@@ -5743,3 +5743,25 @@ class TestEmptyValueRuleWarning:
         rules = [{"title": f"empty {i}", "rule": [f"SELECT * FROM logs WHERE F{i}=''"]} for i in range(count)]
         self._warnings(caplog, {"useless": [None, ""]}, rules)
         assert (f"(--debug writes all {count} to the log file)" in caplog.text) is hinted
+
+
+class TestDetectedTimeFieldAnnouncement:
+    """The detected time field is announced when the run uses it, and only then."""
+
+    def _run(self, tmp_path, *options):
+        events = tmp_path / "events.json"
+        events.write_text('{"logged_at": "2024-01-01T10:00:00Z", "Recorded": "2024-01-01T10:00:00Z", "EventID": 1}\n')
+        with patch('sys.argv', ['zircolite.py', '-e', str(events),
+                                '-r', str(FIXTURES_DIR / "sample_ruleset.json"),
+                                '-o', str(tmp_path / "out.json"), *get_log_arg(tmp_path), *options]):
+            zircolite_script.main()
+        return (tmp_path / "test.log").read_text(encoding="utf-8")
+
+    def test_detected_time_field_is_announced_when_it_is_used(self, tmp_path):
+        assert "Auto-detected timestamp field" in self._run(tmp_path)
+
+    def test_detected_time_field_is_not_announced_when_timefield_is_given(self, tmp_path):
+        log = self._run(tmp_path, "--timefield", "Recorded")
+
+        assert "Auto-detected log type" in log
+        assert "Auto-detected timestamp field" not in log

@@ -74,10 +74,12 @@ event_filter:
 # common timestamp fields from the event data.
 # -----------------------------------------------------------------------------
 timestamp_detection:
-  # Default timestamp field name (used if present)
+  # The time field of a library caller that names none. A command-line run always
+  # has one: --timefield, else the detected field, else SystemTime.
   default_field: SystemTime
-  
-  # Enable auto-detection if default field not found
+
+  # Under --after/--before, look for another time field in an event that lacks the
+  # expected one. This does not switch format detection off.
   auto_detect: true
   
   # Timestamp field names to try during auto-detection (in order of priority)

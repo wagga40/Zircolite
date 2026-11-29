@@ -623,7 +623,7 @@ def auto_detect_log_type(
     )
     if detection.details:
         logger.debug(f"    Detection details: {detection.details}")
-    if detection.timestamp_field:
+    if detection.timestamp_field and not _is_explicit(args, "timefield", "SystemTime"):
         # The name can come from the log's own keys, so it is evidence.
         logger.info(f"[+] Auto-detected timestamp field: [cyan]{literal(detection.timestamp_field)}[/]")
     if detection.suggested_pipeline:
