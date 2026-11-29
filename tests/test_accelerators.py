@@ -1335,3 +1335,30 @@ def test_a_broken_regex_is_reported_even_without_candidates(tmp_path):
         core.ruleset = [{"id": "1", "title": "broken", "level": "high", "rule": [broken]}]
         core.execute_ruleset(str(tmp_path / "unused.json"), keep_results=True, disable_progress=True)
         assert "broken" in core.rules_in_error
+
+
+def test_only_the_last_database_keeps_its_automata(monkeypatch):
+    """Held any longer, they would add to the peak of a worker reading files of every kind."""
+    import ahocorasick
+
+    from zircolite import prefilter
+
+    built = []
+    automaton = ahocorasick.Automaton
+
+    def counting():
+        built.append(1)
+        return automaton()
+
+    monkeypatch.setattr("zircolite.prefilter.ahocorasick.Automaton", counting)
+    first = [{"rule": ["SELECT * FROM logs WHERE text LIKE '%needle%' OR other LIKE '%quiet%'"]}]
+    second = [{"rule": ["SELECT * FROM logs WHERE text LIKE '%thread%'"]}]
+    counts = []
+    for rules in (first, second, first):
+        with closing(_table("text TEXT, other TEXT")) as conn:
+            before = len(built)
+            with closing(LiteralPrefilter(conn, rules)):
+                pass
+            counts.append(len(built) - before)
+        assert set(prefilter._AUTOMATA) == ({"text", "other"} if rules is first else {"text"})
+    assert counts == [2, 1, 2]

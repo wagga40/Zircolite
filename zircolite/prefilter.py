@@ -8,7 +8,6 @@ unknown predicate cannot accidentally narrow a rule.
 import re
 import sqlite3
 import sys
-import threading
 from collections import OrderedDict, defaultdict
 from collections.abc import Iterator
 from contextlib import closing
@@ -542,12 +541,12 @@ _BINDINGS: dict[tuple[str, frozenset[str]], tuple[LiteralPlan, frozenset, frozen
 _REFERENCES: dict[str, frozenset[str]] = {}
 # Plan SQL -> the plan SQLite compiled for it: itself, or its rebalanced form.
 _COMPILED: dict[str, LiteralPlan] = {}
-# Literal set -> automaton, the most recently used last.
-_AUTOMATA: OrderedDict[frozenset[str], Any] = OrderedDict()
-_AUTOMATA_LOCK = threading.Lock()
-# Pattern characters the kept automata may hold between them, about 34 bytes
-# each: the merged Windows ruleset's literals come to 590,000.
-_AUTOMATA_CHARS = 600_000
+# Column -> (its literals, their automaton) for the last database indexed. No
+# more than that: automata weigh some 34 bytes a pattern character, 20 MiB for
+# the merged Windows ruleset, and kept across databases of every kind they
+# would add to a worker's peak. Files of one kind, and the slices of a file,
+# ask for the same ones again.
+_AUTOMATA: dict[str, tuple[frozenset[str], Any]] = {}
 
 
 def forget_databases() -> None:
@@ -556,8 +555,7 @@ def forget_databases() -> None:
     _BINDINGS.clear()
     _REFERENCES.clear()
     _COMPILED.clear()
-    with _AUTOMATA_LOCK:
-        _AUTOMATA.clear()
+    _AUTOMATA.clear()
 
 
 def _binding(plan: LiteralPlan, text_columns: set[str]) -> tuple[LiteralPlan, frozenset, frozenset] | None:
@@ -579,24 +577,17 @@ def _binding(plan: LiteralPlan, text_columns: set[str]) -> tuple[LiteralPlan, fr
     return bound
 
 
-def _shared_automaton(literals: set[str]) -> Any:
-    """The automaton over ``literals``, built once for every database that asks for the same set."""
+def _shared_automaton(column: str, literals: set[str]) -> Any:
+    """``column``'s automaton over ``literals``: the last database's, when it asked for the same ones."""
     key = frozenset(literals)
-    with _AUTOMATA_LOCK:
-        automaton = _AUTOMATA.get(key)
-        if automaton is not None:
-            _AUTOMATA.move_to_end(key)
-            return automaton
+    kept = _AUTOMATA.get(column)
+    if kept is not None and kept[0] == key:
+        return kept[1]
     automaton = ahocorasick.Automaton()
     for literal in key:
         automaton.add_word(literal, literal)
     automaton.make_automaton()
-    with _AUTOMATA_LOCK:
-        _AUTOMATA[key] = automaton
-        held = sum(sum(map(len, kept)) for kept in _AUTOMATA)
-        while held > _AUTOMATA_CHARS and len(_AUTOMATA) > 1:
-            dropped, _ = _AUTOMATA.popitem(last=False)
-            held -= sum(map(len, dropped))
+    _AUTOMATA[column] = (key, automaton)
     return automaton
 
 
@@ -844,7 +835,7 @@ class LiteralPrefilter:
             for literal in literals:
                 self.postings[column, literal] = self.bitmap_factory()
             if self._shared_automata:
-                automaton = _shared_automaton(literals)
+                automaton = _shared_automaton(column, literals)
             else:
                 automaton = self.automaton_factory()
                 for literal in literals:
@@ -852,6 +843,10 @@ class LiteralPrefilter:
                 automaton.make_automaton()
             automata[column] = automaton
             self.uncertain[column] = self.bitmap_factory()
+        if self._shared_automata:
+            for column in _AUTOMATA.keys() - automata.keys():
+                # Thread workers share the memo; another may have dropped it.
+                _AUTOMATA.pop(column, None)
         selected = tuple(automata)
         caches = {column: _ValueMatches(automaton, max_cache_bytes // len(selected))
                   for column, automaton in automata.items()}
