@@ -2595,6 +2595,52 @@
     "title": "Computer Startup"
   },
   {
+    "author": "Rory Wagner",
+    "channel": [
+      "Security"
+    ],
+    "description": "Records a successful Security 4768 TGT request with PKINIT type 16 and a populated certificate thumbprint. The rule excludes the listed loopback addresses. Smart-card sign-ins and Windows Hello for Business certificate trust can produce the same event. Investigate unexpected certificates, accounts or source hosts. Where CA issuance auditing is available, look up the certificate serial on the issuing CA and use its Request ID to correlate events 4886 and 4887. Offline forgery and Shadow Credentials can produce this authentication without a corresponding CA issuance record.",
+    "eventid": [
+      4768
+    ],
+    "falsepositives": [
+      "smart card logons",
+      "Windows Hello for Business certificate trust and key trust logons",
+      "device certificate authentication"
+    ],
+    "filename": "hayabusa/builtin/Security/AccountLogon/KerberosAuthenticationService/Sec_4768_Info_KrbTGT-Req_CertificateBased.yml",
+    "id": "bf1f5d78-f393-42ae-9fb2-ab942461f98a",
+    "level": "informational",
+    "license": "DRL-1.1",
+    "logsource": {
+      "product": "windows",
+      "service": "security"
+    },
+    "required_fields": [
+      "CertThumbprint",
+      "Channel",
+      "EventID",
+      "IpAddress",
+      "PreAuthType",
+      "Status"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (Channel='Security' AND EventID=4768 AND Status='0x0' AND PreAuthType='16') AND (NOT COALESCE((CertThumbprint='' OR CertThumbprint='-' OR CertThumbprint IS NULL), 0)) AND (NOT COALESCE((IpAddress='::1' OR IpAddress='127.0.0.1' OR IpAddress='::ffff:127.0.0.1'), 0))"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "test",
+    "tags": [
+      "attack.credential-access",
+      "attack.t1649",
+      "attack.lateral-movement",
+      "attack.t1550"
+    ],
+    "title": "Certificate-Based Kerberos TGT Requested"
+  },
+  {
     "author": "Zach Mathis",
     "channel": [
       "Security"

@@ -2,8 +2,8 @@
   "aggregates": {
     "windows_all": {
       "artifacts": {
-        "provenance/windows_all.json": "702af9eb13e5387e036120d10aa000dac885c089663330202e73b7dded5b92e0",
-        "rules_windows_all.json": "13d0430b6f6418dcd0c62ffcc9b281d23579e311d55721c8225a24e25bae1aae"
+        "provenance/windows_all.json": "5776873123ea6f7dd2347228a032bd8929e970bd2532a74623ba0b8c381b4006",
+        "rules_windows_all.json": "dcb1741a4db9eb3475c9e9d45f4a369aaaa3fc0142434055023a4461f05c2f22"
       },
       "inputs": {
         "adpack": {
@@ -35,11 +35,11 @@
         },
         "hayabusa": {
           "artifacts": {
-            "rules_hayabusa_windows_native.json": "f88e48767686cdc0e5ae3ae26f66b53d0164bbb9f8ecf531be60aabac953bc05"
+            "rules_hayabusa_windows_native.json": "9dd750071dcdc920d4defbdcee141765c3f97d664e9cf131c78250ce49e0813a"
           },
           "license": "DRL-1.1",
           "repository": "Yamato-Security/hayabusa-rules",
-          "revision": "fefb31c530e554116041ae106a5d40304fd9d251",
+          "revision": "23de87308a70660f87430ba99be48d940d9778b8",
           "status": "current"
         },
         "huntress": {
@@ -143,7 +143,7 @@
         }
       },
       "rule_counts": {
-        "rules_windows_all.json": 7676
+        "rules_windows_all.json": 7677
       },
       "status": "current"
     }
@@ -249,16 +249,16 @@
       "artifacts": {
         "experimental/rules_hayabusa_windows_native_correlation.json": "84221228be562d93c5582547797f15e0bd98a900df6adf3d8b7a797f2c2c6c33",
         "licenses/hayabusa.txt": "d5f4c36a0528e01cfdd9e4fc60879201d3af49b41c520200643d321fe53da5f9",
-        "provenance/hayabusa.json": "9218fa7f446c681cde8927bb157fe5f042b3fa47d5bf98c2eaca9272492f66a2",
-        "rules_hayabusa_windows_native.json": "f88e48767686cdc0e5ae3ae26f66b53d0164bbb9f8ecf531be60aabac953bc05"
+        "provenance/hayabusa.json": "ce1bf35855e27441ca61d102c5c615e89a0b22c7794dfd6537ad1282994944a8",
+        "rules_hayabusa_windows_native.json": "9dd750071dcdc920d4defbdcee141765c3f97d664e9cf131c78250ce49e0813a"
       },
-      "last_success": "2026-11-28T05:59:29+00:00",
+      "last_success": "2026-11-29T08:52:34+00:00",
       "license": "DRL-1.1",
       "repository": "Yamato-Security/hayabusa-rules",
-      "revision": "fefb31c530e554116041ae106a5d40304fd9d251",
+      "revision": "23de87308a70660f87430ba99be48d940d9778b8",
       "rule_counts": {
         "experimental/rules_hayabusa_windows_native_correlation.json": 3,
-        "rules_hayabusa_windows_native.json": 188
+        "rules_hayabusa_windows_native.json": 189
       },
       "status": "current",
       "tools": {
