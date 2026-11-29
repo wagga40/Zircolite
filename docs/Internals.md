@@ -30,7 +30,7 @@ flowchart LR
 
 A **part** is one working database: a file, an EVTX slice, or every file in a unified
 run. Reading, flattening and insertion happen in one pass. The only intermediate files are
-7-Zip members, which are spooled to disk.
+decompressed copies: 7-Zip members and compressed EVTX files are spooled to disk first.
 
 ## Event processing pipeline
 
@@ -42,6 +42,7 @@ run. Reading, flattening and insertion happen in one pass. The only intermediate
 | **4. Aliases** | Copy a field under a new name | `CommandLine` → `cmdline` |
 | **5. Transforms** | Sandboxed Python over the value | Extract the filename from a path |
 | **6. Splits** | Parse key=value strings | `"a=1,b=2"` → `{a:1, b:2}` |
+| **7. Time filter** | Drop events outside `--after`/`--before` | `SystemTime` within the bounds |
 
 Transforms run before splitting, so a transform that *replaces* a value changes what the
 split parses. Split fields are written directly (aliases do not apply to them), cleaned like
@@ -77,7 +78,8 @@ same way. The time field is the exception: it always prints under its `--timefie
 which the Timesketch template and the Viewer look up. Rule SQL never reads those tables.
 
 **Readers.** JSON arrays are validated incrementally, accelerated by `ijson` when present.
-ZIP members stream from the archive; 7-Zip members spool to temporary files. CSV raises the
+ZIP members stream from the archive; 7-Zip members spool to temporary files, as does a
+compressed EVTX file of any kind, since the parser reads a file. CSV raises the
 field-size limit to the platform's maximum. XML and EVTXtract readers skip comments and
 processing instructions between records.
 
@@ -103,12 +105,14 @@ detection:
 That rule's metadata says `eventid: [4624]`, the one ID it excludes. A channel stays
 unbounded (every EventID kept) when a rule on it constrains `EventID` under a `NOT`, has an
 `OR` branch without an `EventID` constraint, constrains it in a form the scan cannot read
-(`BETWEEN`, `>`, `LIKE`), or does not mention it. Any other expression, such as a `CASE`
-or the backend's numeric and `|week` tests, constrains nothing itself: the conditions
-`AND`ed with it still bound the rule, and nothing inside it is read. A rule constraining
-EventIDs but no channel switches the filter to two global axes, each filtering only when
-every rule constrains it. Any correlation turns the filter off for the run: a backend-2 plan, or a
-legacy (backend 1) correlation with no channel in its SQL.
+(`>`, `LIKE`), or does not mention it. Any other expression, such as a `CASE` or the
+backend's numeric and `|week` tests, constrains nothing itself: the conditions `AND`ed with
+it still bound the rule, and nothing inside it is read. A statement holding a `BETWEEN` on
+any column, a `JOIN`, a `WITH` or a set operation is not read at all, and bounds neither
+its channel nor its EventIDs. A rule constraining EventIDs but no channel switches the
+filter to two global axes, each filtering only when every rule constrains it, so a rule
+bounding neither turns the filter off. So does a correlation plan (backend 2), or a legacy
+(backend 1) correlation with no channel in its SQL.
 
 The filter reads its values from the raw event, before flattening, through the compiled
 kernel (`event_filter_values`, about 0.8 µs an event). An event carrying several of the
@@ -118,7 +122,8 @@ lands in the column.
 ## Rule execution
 
 **Ruleset input.** JSON rulesets are decoded once. pySigma is imported only for native
-conversion or an explicit pipeline. Sigma YAML is parsed once with the safe C loader (the
+conversion, an explicit pipeline, or a ruleset holding a correlation plan or a keyword rule,
+which run through the backend's runtime. Sigma YAML is parsed once with the safe C loader (the
 Python one without LibYAML) and passed to `SigmaCollection.from_dicts`, so every file
 merges before filters and cross-file references resolve.
 
@@ -182,7 +187,8 @@ detections are identical with the filter on or off.
   instead.
 - For a fresh EVTX database, ingestion records which fields occur with each Channel and
   EventID. If reading just those fields would fetch at most half as many values, the
-  prefilter reads each group through the Channel/EventID index. A batch that merges case
+  prefilter reads each group through the Channel/EventID index: 18% and 15% of a full
+  scan's values on the two [benchmark](Benchmark.md) corpora. A batch that merges case
   variants of a field (Windows logs carry System `ProcessID` beside EventData `ProcessId`)
   is recorded under the columns its values went to, and an event without a Channel or
   EventID counts under NULL, as SQLite stores it. Saved databases, edits since ingestion,
@@ -208,16 +214,16 @@ detections are identical with the filter on or off.
 
   None of it holds rows. Only the last database's bounds and automata are kept: for the
   default ruleset they weigh some 13 and 20 MiB, which a worker reading files of every kind
-  would otherwise add to its peak. Building the filter and walking the rules of a database
-  where nothing matches went from 138 to 52 ms with the default ruleset (1,448 admitted
+  would otherwise add to its peak. With them, building the filter and walking the rules of a
+  database where nothing matches takes about 52 ms with the default ruleset (1,448 admitted
   rules, 153 columns).
 
 ## Processing modes
 
 [Advanced → Automatic processing optimization](Advanced.md#automatic-processing-optimization)
 describes the two layouts and how auto mode picks one. `analyze_files_and_recommend_mode`
-returns only `per-file` or `unified`, and for a per-file run of several inputs it separately
-recommends workers, one database each. That is why parallelism exists only for per-file
+returns only `per-file` or `unified`, and for a per-file run of several inputs, or of one
+EVTX file in slices, it separately recommends workers, one database each. That is why parallelism exists only for per-file
 runs. `--strict` and `--profile-rules` turn parallelism off, because a parse error and a
 per-rule timing both need one file at a time.
 
@@ -251,9 +257,10 @@ the run.
 
 **Timers.** Nested stage timers pause their parent, so index and output time does not also
 count as ingestion or detection. Worker stage times are summed apart from wall time. RSS is
-sampled ten times a second over the whole process tree. Finding the tree walks every
-process on the system (about 9 ms on macOS), so it happens only with worker processes, and
-again only when the pool changes, a known process is gone, or two seconds have passed.
+sampled at phase boundaries, and ten times a second over the whole process tree under
+`--performance-json` or while a process pool runs. Finding the tree walks every process on
+the system (about 9 ms on macOS), so it happens only with worker processes, and again only
+when the pool changes, a known process is gone, or two seconds have passed.
 `output` covers detection writes, templates, the timeline and the package; `finalization`
 covers cleanup.
 
@@ -265,8 +272,8 @@ summaries.
 - **Where.** An `ExportPart` joins each working database's result sinks, beside the
   timeline's (`_execute_with_parts`, or the worker in parallel runs), and writes its rows to
   `tmp-zircolite-exports-*`. The main process copies the parts into each destination in the
-  order the detections output lists the databases. A failed part fails the export (exit
-  `1`) after the detections are written.
+  order the working databases completed, each slice of a sliced file on its own. A failed
+  part fails the export (exit `1`) after the detections are written.
 - **How.** Rows are serialised once with orjson, keys sorted, with `<`, `>`, `&` and `'`
   escaped as Jinja's `tojson` does. Non-ASCII text stays UTF-8, and key order and
   whitespace may differ from Jinja's output; a JSON reader decodes the same values.
@@ -284,9 +291,9 @@ second as one row per busy worker.
 
 ### Memory budget
 
-Auto mode, the executor choice, the worker count, the parallel throttle and the package
-writer read `utils.visible_memory`: the host's available RAM, bounded by the container's
-limit. On Linux with cgroup v2 mounted at `/sys/fs/cgroup`, `utils.cgroup_memory` reads the
+Auto mode, the executor choice, the worker count and the parallel throttle read
+`utils.visible_memory`: the host's available RAM, bounded by the container's limit. The
+package writer sizes DuckDB from the same two figures. On Linux with cgroup v2 mounted at `/sys/fs/cgroup`, `utils.cgroup_memory` reads the
 process's group from `/proc/self/cgroup`, then checks that group and each visible ancestor.
 For each valid `memory.max` it estimates the available bytes as the limit minus
 `memory.current`, plus the reclaimable page cache in `memory.stat` (`inactive_file` and
@@ -313,29 +320,24 @@ database of its own. A file holding less than two slices' worth of both is read 
   330 MiB, so their slices close on the chunk count, at about 110 MiB each.
 - **The size** of a slice is the run's to set (`--slice-size`, `parallel.slice_size`), in
   MiB of file; the record bound stays at 65,536. Left on `auto`, the command line starts
-  from 128 MiB and halves it, down to 16 MiB, for two reasons
-  (`parallel.slice_chunks_for`, counting 32 cores at most, as the workers do):
-  - *The input holds less than one slice per CPU core.* A Sysmon file of 157 MiB and
-    144,795 records on ten cores would otherwise make three slices for ten workers. Each
-    worker loads the ruleset, so smaller slices buy wall time with CPU time and memory,
-    and under 16 MiB a slice no longer repays its worker.
+  from 128 MiB and halves it, down to 16 MiB (`parallel.slice_chunks_for`, counting 32 cores
+  at most, as the workers do), in the two cases
+  [Advanced](Advanced.md#automatic-processing-optimization) gives:
+  - *The input holds less than one slice per CPU core.* Each worker loads the ruleset, so
+    smaller slices buy wall time with CPU time and memory, and under 16 MiB a slice no
+    longer repays its worker.
   - *A worker per core, each holding one slice, would not fit in half the machine's
     memory*, by the estimate that sizes the pool (448 MB a worker at 128 MiB, 352 at 64,
-    256 at 32): under about 1 GiB of RAM per core. The pool is sized from free memory when
-    it starts, and a smaller slice lets it start more workers. The rule reads the total
-    rather than the free memory so that two runs on one machine cut alike.
+    256 at 32). The rule reads the total rather than the free memory, so that two runs on
+    one machine cut alike.
 
-  A large input on a machine with memory to spare is cut at 128 MiB everywhere. So is
-  any input under `--no-auto-mode`, by a thread pool, which takes slices one after
-  another, and for library callers ([figures](Benchmark.md#large-evtx-files)). The
-  worker count plays no part (`-w` changes how many slices are read at once, not where
-  they are cut).
+  `--no-auto-mode`, a thread pool, which takes slices one after another, and library
+  callers cut at 128 MiB. The worker count plays no part: `-w` changes how many slices are
+  read at once, not where they are cut.
 - **The cut is part of the result.** A column takes its type from the first value it
   receives, in each working database, and row IDs follow the slices. A run that cuts a
-  file therefore says how: the `Workers` line reads `cut into 10 slices of up to 16 MiB`,
-  and `--performance-json` records `settings.slice_size_mib` (`null` when nothing was
-  cut). Passing that number as `--slice-size` gives the same slices on any machine that
-  cuts the file at all.
+  file therefore says how, on the `Workers` line and in `--performance-json`
+  (`settings.slice_size_mib`, `null` when nothing was cut).
 - **One file** is planned like one of many. With two slices or more and a process pool to
   read them, a run on a single EVTX file hands its slices to workers; under
   `--executor thread` it is read whole, since threads reading slices would queue on the GIL.
@@ -348,8 +350,8 @@ database of its own. A file holding less than two slices' worth of both is read 
   read. `evtx_slices.plan_files` reads on the calling thread while reads are fast, since
   threads would only add GIL handoffs, and moves the rest to 16 threads (8 without
   `os.pread`) at the first segment whose reads take longer than 10 µs per chunk. Opening
-  the file is not counted, or a short segment would always look slow. T001 plus 100
-  soc_events files (15 GB) plan in 2.8 s read cold instead of 15.6 s.
+  the file is not counted, or a short segment would always look slow. A 15 GB corpus of 108
+  files plans in 2.8 s read cold.
 - **The step line** ("Planning EVTX slices") reports the bytes scanned and the files done.
   It shows only once chunk headers are read: the input format, options, file sizes and
   whether every query is per row are checked first, in that order.
@@ -373,15 +375,10 @@ database of its own. A file holding less than two slices' worth of both is read 
   A slice that yields more records than its chunk headers claim stops there and is
   reported as read in part.
 
-On T001 (8 files, 1.72 million events), slicing took wall time from 25.5 to 19.3 s and peak
-memory from 9.1 to 6.2 GiB, with identical detections. A corpus of medium files can use more
-workers once its large files are split, and so more memory.
-
-The chunk bound then took that peak from 6.0 to 2.7 GiB, 33 databases becoming 107, for
-3% more processor time and the same wall time. Of the other sizes tried, 4,096 chunks gave
-3.4 GiB for no more processor time, and 1,024 chunks 2.4 GiB for 6.5% more.
-[Benchmark → Large EVTX files](Benchmark.md#large-evtx-files) has the figures, with those
-of a file read alone.
+The chunk bound of 2,048 is a compromise. On the eleven-channel
+[benchmark corpus](Benchmark.md#large-evtx-files) it leaves a peak of 2.7 GiB, where 4,096
+chunks leave 3.4 GiB and 1,024 chunks reach 2.4 GiB for 6.5% more processor time. A corpus
+of medium files can use more workers once its large files are split, and so more memory.
 
 ## Package pipeline
 
@@ -580,7 +577,7 @@ and emits every collected occurrence.
 - **Parts.** A `TimelinePart` joins the result sinks of one working database, beside the
   package's (`_execute_with_parts` in `processing.py`, and the worker for parallel runs).
   It turns each match into a line: a fixed-width key, a tab, the source file as JSON, a tab,
-  the finished row as JSON. Like `PartWriter.sink`, it keeps its first error and raises it
+  the finished row, either a JSON object or a CSV record already quoted and defused. Like `PartWriter.sink`, it keeps its first error and raises it
   at `finish`, so a failing part never stops the rules. A failed part fails the timeline
   (exit `1`) after the detections are written.
 - **The key.** `<unparsed flag><instant><ruleset position><identity>`: the flag puts times
@@ -597,8 +594,8 @@ and emits every collected occurrence.
   worker that wrote a part can change it, and no row is parsed to be sorted.
 - **Duplicates.** Lines sharing a key are adjacent. A record key keeps one line; a content
   key keeps the lines of the source file holding the most of them.
-- **Writing.** JSON lines are copied as they are; CSV rows are parsed and defused. The file
-  is written beside the destination and moved over it once complete. The spool,
+- **Writing.** Rows are copied as the parts wrote them, in either format. The file is
+  written beside the destination and moved over it once complete. The spool,
   `tmp-zircolite-timeline-*`, sits in the timeline's directory (`--working-db-dir` or the
   system temporary directory for stdout) and goes when the run ends.
 - **Rendering.** What depends on the field names alone, such as where each column reads and
@@ -655,10 +652,6 @@ All the logic lives in the `zircolite/` package. `zircolite.py` is a shim that c
 | `shutdown.py` | SIGINT handling, so `Ctrl+C` finishes the current batch and writes results; `SharedFlag`, the workers' stop byte |
 | `__init__.py` | The public re-exports — deliberately not `cli`, which would make `from zircolite import console` resolve to the submodule |
 
-`formats.py` is the single source of truth for input formats: the CLI, the YAML loader, the
-streaming dispatcher and the extractor factory all read the same table, so a new format is a
-new row.
-
 ### Dependencies
 
 | Package | Purpose |
@@ -669,7 +662,7 @@ new row.
 | `regex` | Rule `REGEXP` matching with a per-value time limit |
 | `rich`, `rich-argparse` | Terminal output and coloured help |
 | `RestrictedPython` | Sandbox for field transforms |
-| `pySigma` and backends | Native Sigma rule conversion |
+| `pySigma` and backends | Native Sigma rule conversion; the SQLite backend's runtime runs correlation plans and keyword rules |
 | `evtx` (pyevtx-rs) | EVTX parsing |
 | `jinja2` | Output templates |
 | `lxml` | XML input |
@@ -735,18 +728,12 @@ executable, and the two collide on case-insensitive filesystems.
 
 ### Why PyInstaller
 
-Evaluated on macOS arm64 with Python 3.14; historical medians, not a comparison of the
-tools' latest releases. PBS is python-build-standalone.
-
-| | PyInstaller onedir | Nuitka 4.2.1 standalone | PyApp + PBS |
-|---|---|---|---|
-| Parity with source | all pass | all pass, with local loader patches | all pass |
-| `--version` start-up | 0.375 s, as source | **0.27 s** | 0.32 s, after a first run of 2–3 s extracting ~180 MB into the home directory |
-| Run time against source | −4 % to +1 % | 5–18 % slower | 11–29 % faster, from the PBS interpreter |
-| Local build time | 17–30 s | 105–180 s | 81 s, plus a Rust toolchain |
-
-PyInstaller met the portable-directory requirement with short builds and no patches;
-PyApp's persistent per-user install did not. Linux release builds use a PBS interpreter.
+PyInstaller's onedir build met the portable-directory requirement with short builds (17 to
+30 s) and no patches, and starts and runs as a source checkout does. Of the two
+alternatives tried on macOS arm64, Nuitka's standalone build started faster but ran 5 to
+18% slower and needed local loader patches, and PyApp ran faster on its
+python-build-standalone interpreter but installs itself per user on the first run. Linux
+release builds use a python-build-standalone interpreter.
 
 ### Support floors
 
@@ -839,9 +826,9 @@ The text cannot be rebuilt from the flattened columns, so it is never invented:
 
 - the `_zircolite_fulltext` table records how the text was made, and travels with a saved
   database;
-- before a keyword rule or version 3 plan runs, `runtime.validate_fulltext` checks that every
-  row holds TEXT and the provenance matches. A success is cached until the next insertion,
-  reset or database load;
+- before a keyword rule or version 3 plan runs, the backend's `runtime.validate_fulltext`
+  checks that every row holds TEXT and `fulltext.require_provenance` that the provenance
+  matches. A success is cached until the next insertion, reset or database load;
 - neither the lazy repair below nor the schema preflight adds the column, and the preflight
   validates a keyword rule before adding its other fields;
 - rows, correlation evidence, CSV headers, `--keepflat` and the `--package` spool drop it.
@@ -879,10 +866,11 @@ pySigma produced it. A repaired query can return the same events in another orde
 
 ### Reading a statement
 
-Five questions are asked of every statement: which channels, which EventIDs, which columns,
-which `REGEXP` patterns, and whether it keeps one output row per matching event
-(`row_preserving`, which census pruning and EVTX slicing, through `is_per_row`, rely on).
-All need the same quote-aware lexer, and lexing is most of what reading a ruleset costs.
+Six facts are read from every statement: its channels, its EventIDs, its columns, its
+`REGEXP` patterns, whether it is a plain `SELECT *` that an empty input leaves empty
+(`row_preserving`, which census pruning relies on), and whether each row is selected on its
+own merits (`per_row`, which EVTX slicing requires through `is_per_row`; an
+`ORDER BY … LIMIT` fails it). All need the same quote-aware lexer, and lexing is most of what reading a ruleset costs.
 `sqlscan.scan_query` lexes each statement once and caches the result by text; the other
 readers (`column_refs`, `regex_literals`, `channel_constraints`, `eventid_constraints`) are
 folds over it. `empty_value_columns` lexes on its own: it runs once per rule at startup, and
@@ -890,7 +878,8 @@ only when the field configuration drops empty strings, to name the rules that th
 match (see [field mappings](Usage.md#field-mappings-exclusions-and-aliases)).
 
 The lexer, not a regex, finds column names because the backend backtick-quotes every name
-outside `^[a-zA-Z0-9_]*$` (every ECS name, such as `event.code` or `@timestamp`), because a
+that is not a plain identifier (every ECS name, such as `event.code` or `@timestamp`, and
+any SQL keyword), because a
 name inside a string literal is not a column (`CommandLine LIKE '%user=bob%'` must not
 invent `user`), and because a name bound with `AS` is not one either: a NULL `event_count`
 column would otherwise shadow a correlation's `HAVING event_count >= 3`.
@@ -905,5 +894,6 @@ and `NOT NULL` is `NULL`, so the row would be dropped: a Sysmon network event wi
 This rewrite applies to every statement before it runs. `sqlscan.normalize_rule_sql` wraps
 the operand of each prefix `NOT` in `COALESCE((…), 0)`, turning that `NULL` back into the
 false Sigma means. `NOT LIKE`, `NOT IN` and `IS NOT NULL` compare rather than negate and are
-left alone, as is a `NOT` over a `BETWEEN` or `CASE`. The prefilter plans the rewritten
-form, and the event filter bounds read from it are unchanged.
+left alone, as is a `NOT` over a `BETWEEN` or `CASE`. The same pass turns double-quoted
+identifiers into backtick-quoted ones. The prefilter plans the rewritten form, and the
+event filter bounds read from it are unchanged.

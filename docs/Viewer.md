@@ -24,9 +24,9 @@ the keys are `output.package` and `output.package_dir`.
 
 `--package-explore-index` (it implies `--package`; YAML `output.package_explore_index`)
 adds a chronological index of event ids, times, hosts, channels and EventIDs. Explore uses it
-in time order, with no column sort, when every search term is one the index covers. On the
-1.87-million-event T001 capture it made paging through all events about 3.5 times faster and
-host, channel or EventID pivots up to 2 times faster, for 4.6% more zip.
+in time order, with no column sort, when every search term is one the index covers: paging
+through all events and pivoting on a host, channel or EventID get faster, for a slightly
+larger zip ([figures](Benchmark.md#packages-and-the-viewer)).
 
 - **Every event is kept.** The [event filter](Advanced.md#early-event-filtering) is off for
   the run. The time and file filters still apply: use them to make a smaller package.
@@ -102,7 +102,7 @@ Process, Network, File and registry, and Other. Each value has + (filter for it)
 
 A value holding encoded text gets a **Decode** button. It decodes PowerShell encoded commands
 (`-enc` and the other `-EncodedCommand` prefixes, only when they decode to UTF-16 text),
-Base64 including gzip- or deflate-packed payloads, URL escapes and hex, two levels deep.
+Base64 including gzip- or deflate-packed payloads, URL escapes and hex, three levels deep.
 Results show as plain text, only when they read as text, first 64 KiB. A payload that breaks
 off shows what it unpacked, marked **cut short**.
 
@@ -290,8 +290,7 @@ Explore; the event drawer shows the same counts under **Process activity**.
 
 ### SQL
 
-A console for one query at a time over the package's tables; see
-[The SQL console](#the-sql-console).
+A console over the package's tables: see [The SQL console](#the-sql-console).
 
 ## Search grammar
 
@@ -343,7 +342,7 @@ The SQL view runs one query at a time over these tables:
 | `hits` | rule and event it matched | `rule_idx`, `_zl_uid` |
 | `alerts` | correlation alert | `alert_idx`, `rule_idx`, `_zl_part`, `alert_id`, `group_keys`, `occurrence_time`, `window_start`, `window_end`, `metric_name`, `metric_value`, `event_count`, `child_alert_ids` |
 | `alert_events` | evidence event of an alert | `alert_idx`, `_zl_uid`, `ord` |
-| `explore` | event, in time order; only with `--package-explore-index` | `_zl_pos`, `_zl_uid`, `_zl_time`, the host, channel and EventID fields |
+| `explore` | event, in time order; only with `--package-explore-index` | `_zl_uid`, `_zl_time`, the host, channel and EventID fields, then the row's position as `file_row_number` and `_zl_pos` |
 
 ```sql
 -- Hosts by events with detections
@@ -375,24 +374,7 @@ ORDER BY e._zl_time
 
 ## For developers
 
-- The sources are in `gui/source/` (Svelte, TypeScript and Vite over DuckDB-WASM). The build
-  in `gui/viewer/` is committed and copied into every package. `task gui-build` runs `npm ci`,
-  `npm run check`, `npm test` and `npm run build`; commit `gui/viewer/` with any source
-  change. CI fails when a rebuild differs from it by a single byte.
-- The scripts in `gui/source/e2e/` drive an extracted package from `file://`:
-  `npm run smoke -- <dir>` (opens it in Chromium and Firefox), `npm run e2e -- <dir>`
-  and `npm run views -- <dir>` (cross-check Explore and every view), `npm run perf -- <dir>`
-  and `npm run shot -- <dir> <out.png>`. They need `npx playwright install chromium firefox`.
-  `smoke`, `e2e` and `views` drive both browsers at the same time. `ZL_BROWSERS=firefox`
-  picks one, `ZL_BROWSERS=webkit` adds WebKit (which CI does not drive), and
-  `ZL_BROWSER_JOBS=1` runs them one after another. CI gives each browser a job of its own.
-- `npm run wasm-pivots -- <dir> [--full]` checks and times an Explore-index package in
-  Node's DuckDB-WASM, without a browser.
-- The ATT&CK catalogue is MITRE ATT&CK Enterprise 19.2; MITRE's notice travels in every
-  package as `THIRD_PARTY_NOTICES.txt`. To update it, run
-  `node scripts/attack-catalog.mjs enterprise-attack-X.Y.json` in `gui/source/`, refresh
-  `scripts/attack-terms.txt` from MITRE's
-  [terms of use](https://attack.mitre.org/resources/legal-and-branding/terms-of-use/), then
-  rebuild and commit.
-- [Internals → Package pipeline](Internals.md#package-pipeline) describes how a package is
-  written and read.
+Building, testing and updating the viewer are covered in
+[CONTRIBUTING.md](https://github.com/wagga40/Zircolite/blob/master/CONTRIBUTING.md#working-on-the-zircolite-viewer).
+[Internals → Package pipeline](Internals.md#package-pipeline) describes how a package is
+written and read.

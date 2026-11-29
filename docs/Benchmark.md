@@ -13,7 +13,8 @@ the median peak of the whole process tree.
 
 ### One channel
 
-4 Sysmon EVTX files, 478 MB, 452,554 events.
+4 Sysmon EVTX files, 478 MB, 454,806 events, of which Zircolite's event filter keeps
+452,554.
 
 | Tool | Rules loaded | Wall time | Peak memory | Detections | Rules matched |
 |------|-------------:|----------:|------------:|-----------:|--------------:|
@@ -48,38 +49,17 @@ PowerShell channels, Sysmon, WMI-Activity, TaskScheduler and five more.
   as one process. `--no-parallel` runs one file at a time.
 - **Start-up is included.** Python and the 9.4 MB default ruleset take most of the 0.40 s
   Zircolite needs for a 68 KiB EVTX file.
-
-## EVTX prefilter
-
-For a fresh EVTX database, the [literal prefilter](Internals.md#rule-execution) reads only
-the fields that occur with each Channel and EventID rather than every column. The same build
-was run with and without that grouping on the same two corpora.
-
-| Median of five, same harness | One channel | Eleven channels |
-|---|---:|---:|
-| Values the prefilter reads, grouped | 18% of a full scan | 15% of a full scan |
-| CPU time, full scan | 20.5 s | 164.9 s |
-| CPU time, grouped | 19.4 s | 157.7 s |
-| Wall time, full scan / grouped | 5.07 s / 4.92 s | 20.06 s / 20.14 s |
-
-CPU time is user plus system time of the whole process tree; the five runs of each setting
-did not overlap on either corpus. Building the prefilter, summed over the workers, went from
-4.4 to 3.2 s on one channel and from 43.4 to 35.2 s on eleven. On eleven channels the run
-waits on its slowest worker, and wall time stayed within run-to-run noise. Detections were
-identical: 162,224 and 264,200 matches.
-
-The machine was shared with other work. Runs alternated between the two settings, and each
-started only once other processes had used less than half a core for three seconds, but
-some still overlapped other work. CPU time is the figure to read.
+- **Zircolite has changed since.** The comparison was run before slices were bounded by
+  size and sized for the input: [Large EVTX files](#large-evtx-files) gives today's time on
+  one channel and memory on eleven.
 
 ## Large EVTX files
 
-A [slice](Internals.md#slices-of-large-evtx-files) closes at 128 MiB of file as well as at
-65,536 records, and a file read alone is cut into slices like one of many. Commit `b9cf527`
-against the changes that brought both, on the two corpora above and on 450 EVTX files of
-16 MiB each:
+A [slice](Internals.md#slices-of-large-evtx-files) now closes at 128 MiB of file as well as
+at 65,536 records, and a file read alone is cut into slices like one of many. Before and
+after those two changes, on the two corpora above and on 450 EVTX files of 16 MiB each:
 
-| Median of five, same harness | Before | After |
+| Median of five | Before | After |
 |---|---:|---:|
 | One channel | 5.1 s, 1.6 GiB | 4.5 s, 1.6 GiB |
 | Eleven channels | 19.8 s, 6.0 GiB | 18.2 s, 2.7 GiB |
@@ -93,8 +73,7 @@ size bound turns 33 working databases into 107, and the heaviest shrink from 330
 [prefilter](Internals.md#rule-execution) between two databases.
 
 A file read alone used one core for everything but its parsing. In slices it holds one
-database per worker rather than its own whole, so its peak follows the worker count, ten by
-default on this machine:
+database per worker, so its peak follows the worker count, ten by default on this machine:
 
 | Median of three, one file alone | Read whole | In slices | In slices, `-w 4` |
 |---|---:|---:|---:|
@@ -102,9 +81,7 @@ default on this machine:
 | Forwarded events, 2 GiB | 16.8 s, 1.2 GiB | 4.3 s, 2.2 GiB | 5.2 s, 1.0 GiB |
 | Sysmon log, 157 MiB, in 3 slices | 4.1 s, 0.3 GiB | 2.7 s, 0.7 GiB | |
 
-Detections were identical in every run. The machine was shared with other work, as for the
-[prefilter](#evtx-prefilter) figures, and the comparison at the top of this page was
-measured before these changes.
+Detections were identical in every run.
 
 ### Slice size
 
@@ -147,7 +124,7 @@ section.
 `--package` keeps every event for the [Zircolite Viewer](Viewer.md), so the event filter is
 off and the run also writes Parquet.
 
-| Median of three, same harness | One channel | Eleven channels |
+| Median of three | One channel | Eleven channels |
 |---|---:|---:|
 | Events packaged | 454,806 | 1,868,682 |
 | Detections only | 4.9 s, 1.6 GiB | 19.2 s, 5.9 GiB |
@@ -155,7 +132,27 @@ off and the run also writes Parquet.
 | Package zip | 32 MiB | 181 MiB |
 | Viewer ready in Chromium | 1.9 s | 1.9 s |
 
-The viewer loads its tables incrementally, so it is ready as fast on either package.
+The viewer is ready as fast on either package. With `--package-explore-index`, paging
+through all events of the eleven-channel package is about 3.5 times faster, and pivoting on
+a host, channel or EventID up to 2 times faster, for a zip 4.6% larger.
+
+## All-events timeline export
+
+`--timeline` writes every ingested record by default, so the event filter is off as it is
+for packages. CSV in the standard profile, on the same two corpora:
+
+| Median of three | One channel | Eleven channels |
+|---|---:|---:|
+| Records ingested | 454,806 | 1,868,682 |
+| No timeline | 4.9 s, 1.6 GiB | 20.6 s, 6.0 GiB |
+| `--timeline-scope detections` | 7.4 s, 1.6 GiB, 126 MB | 22.0 s, 6.3 GiB, 825 MB |
+| `--timeline` (all events) | 8.5 s, 1.8 GiB, 421 MB | 42.9 s, 6.7 GiB, 6.25 GB |
+
+Each cell gives wall time, peak memory of the process tree and the size of the timeline file
+in decimal units. The detection timeline holds 162,224 and 263,999 rows. Wall times stayed
+within 0.6 s of the median. The merge does not grow with its input: merging 20,000, 200,000
+and 2,000,000 rows sharing a timestamp peaked at 1.19 MB of traced Python allocations each
+time.
 
 ## Setup and method
 
@@ -163,9 +160,16 @@ Apple M1 Max (10 cores, 64 GB), macOS, Python 3.14.10 and SQLite 3.54.1 for Zirc
 (commit `a790666`), with the compiled flattening kernel. Logs and outputs on the internal SSD,
 nothing else running.
 
+The sections after the comparison were measured later, on that machine while it was shared
+with other work. Runs alternated between the settings compared, and each started only once
+other processes had used less than half a core for three seconds; some still overlapped
+other work. Where CPU time is given, the user plus system time of the whole process tree,
+it is the figure to read. Each section ran the default ruleset as shipped when it was
+measured, so detection counts differ slightly from one section to another.
+
 | Tool | Rules |
 |------|-------|
-| Zircolite | `rules/rules_windows_merged.json`, the default ruleset as shipped (SigmaHQ `05d1031`, 2026-10-21) |
+| Zircolite | `rules/rules_windows_merged.json`, the default ruleset as shipped at that commit (SigmaHQ `05d1031`, 2026-10-21) |
 | Hayabusa 4.4.0 | hayabusa-rules `97b3fd9` (2026-10-28) in its `rules/` directory |
 | Chainsaw 2.18.0 | SigmaHQ `05d1031`: `rules`, `rules-emerging-threats` and `rules-threat-hunting`, plus Chainsaw's own `rules/`, through `mappings/sigma-event-logs-all.yml` |
 
@@ -195,40 +199,10 @@ python3 zircolite.py -e TEST_CORPUS/ -r rules/rules_windows_merged.json -o zirco
 Hayabusa's `-w` only skips its rule-selection prompt, keeping every level and the `standard`
 profile; `-q`, `-Q` and `-K` drop the banner, error logs and colour.
 
-The script runs the whole comparison on any logs and writes a JSON report with every pass,
-each tool's version and rule count, and every rule checkout's commit:
-
-```shell
-pdm run python tools/tool-benchmark.py --events /path/to/evtx \
-    --hayabusa /opt/hayabusa/hayabusa \
-    --chainsaw /opt/chainsaw/chainsaw \
-    --chainsaw-sigma /opt/sigma/rules \
-    --chainsaw-sigma /opt/sigma/rules-emerging-threats \
-    --chainsaw-sigma /opt/sigma/rules-threat-hunting \
-    --chainsaw-rules /opt/chainsaw/rules \
-    --chainsaw-mapping /opt/chainsaw/mappings/sigma-event-logs-all.yml
-```
-
-To compare Zircolite's own settings or two checkouts, use `tools/throughput-benchmark.py`.
-[`tools/README.md`](https://github.com/wagga40/Zircolite/tree/master/tools) documents both.
+`tools/tool-benchmark.py` runs the whole comparison on any logs and writes a JSON report
+with every pass, each tool's version and rule count, and the commit of the Hayabusa and
+Sigma rule checkouts. `tools/throughput-benchmark.py` compares Zircolite's own settings or
+two checkouts. [`tools/README.md`](https://github.com/wagga40/Zircolite/tree/master/tools)
+documents both.
 
 </details>
-
-## All-events timeline export
-
-`--timeline` writes every ingested record by default, so the event filter is off as it is
-for packages. CSV in the standard profile, on the same two corpora:
-
-| Median of three, same harness | One channel | Eleven channels |
-|---|---:|---:|
-| Records ingested | 454,806 | 1,868,682 |
-| No timeline | 4.9 s, 1.6 GiB | 20.6 s, 6.0 GiB |
-| `--timeline-scope detections` | 7.4 s, 1.6 GiB, 126 MB | 22.0 s, 6.3 GiB, 825 MB |
-| `--timeline` (all events) | 8.5 s, 1.8 GiB, 421 MB | 42.9 s, 6.7 GiB, 6.25 GB |
-
-Each cell gives wall time, peak memory of the process tree and the size of the timeline file
-in decimal units. The detection timeline holds 162,224 and 263,999 rows. Runs rotated
-through the three settings and waited for an idle machine, as for the
-[prefilter](#evtx-prefilter); wall times stayed within 0.6 s of the median. In a separate
-eight-run merge of 20,000, 200,000 and 2,000,000 rows sharing a timestamp, peak traced
-Python allocations stayed at 1.19 MB in each run.

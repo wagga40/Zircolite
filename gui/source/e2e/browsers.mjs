@@ -5,7 +5,7 @@
 //
 // Chromium and Firefox run by default; CI gives each its own job. WebKit is not
 // driven in CI, but can still be named.
-// ZL_BROWSERS=firefox picks the browsers, ZL_BROWSERS=webkit adds WebKit.
+// ZL_BROWSERS=firefox picks the browsers; name all three to add WebKit.
 // ZL_BROWSER_JOBS=1 drives one browser at a time.
 import { chromium, firefox, webkit } from 'playwright';
 

@@ -225,7 +225,8 @@ Each pass records wall time and the peak RSS of the process tree, sampled every 
 the same code as `throughput-benchmark.py`. Detections and distinct rules matched are
 counted after each run, outside the timed region; a tool whose count changes between
 passes stops the benchmark. The JSON report also names each tool's version, the rules it
-says it loaded, and the commit of every rule checkout. It lands in the system temporary
+says it loaded, the commit of the Hayabusa and Sigma rule checkouts, and Zircolite's
+commit with its ruleset's SHA-256. It lands in the system temporary
 directory unless `--report` names a path, and a markdown table is printed at the end.
 
 ## sigma-regression.py
