@@ -88,7 +88,7 @@ class OutputConfig:
     template_append: bool = False
     package: bool = False
     package_dir: str = DEFAULT_PACKAGE_DIR
-    keep_flat: bool | str = False
+    keep_flat: bool | str | None = False
     db_file: str | None = None
     log_file: str = DEFAULT_LOG_FILE
     no_output: bool = False
@@ -415,7 +415,7 @@ class ConfigLoader:
         if config.output.timeline_scope not in (None, *TIMELINE_SCOPES):
             issues.append(f"output.timeline_scope must be one of {', '.join(TIMELINE_SCOPES)}")
         keep_flat = config.output.keep_flat
-        if not isinstance(keep_flat, bool) and not (isinstance(keep_flat, str) and keep_flat):
+        if keep_flat is not None and not isinstance(keep_flat, bool) and not (isinstance(keep_flat, str) and keep_flat):
             issues.append("output.keep_flat must be true, false or a file name")
         for key in ("timeline", "timeline_profile", "timeline_config", "timezone"):
             value = getattr(config.output, key)

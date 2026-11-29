@@ -376,6 +376,37 @@ def test_report_path_conflict_exits_2(corpus, tmp_path, target):
     assert "Invalid Output Path" in result.stdout + result.stderr
 
 
+def test_empty_report_path_is_refused_without_a_traceback(corpus, tmp_path):
+    result = run_cli(corpus, tmp_path, "--performance-json", "")
+    output = result.stdout + result.stderr
+    assert result.returncode == 2, output
+    assert "Invalid Output Path" in output and "Traceback" not in output
+
+
+def test_report_naming_an_events_file_is_refused(tmp_path):
+    events = tmp_path / "events.jsonl"
+    events.write_text(json.dumps({"CommandLine": "needle00"}) + "\n")
+    rules = tmp_path / "rules.json"
+    rules.write_text(json.dumps([{"title": "all", "rule": ["SELECT * FROM logs"]}]))
+    before = events.read_bytes()
+    result = subprocess.run([sys.executable, str(ROOT / "zircolite.py"), "-e", str(events), "-r", str(rules),
+                             "--json-input", "--quiet", "-o", str(tmp_path / "matches.json"),
+                             "--logfile", str(tmp_path / "run.log"), "--performance-json", str(events)],
+                            cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 2, result.stderr + result.stdout
+    assert events.read_bytes() == before
+
+
+def test_report_naming_a_template_leaves_it_untouched(corpus, tmp_path):
+    template = tmp_path / "export.tmpl"
+    template.write_bytes((ROOT / "templates" / "exportForSplunk.tmpl").read_bytes())
+    before = template.read_bytes()
+    result = run_cli(corpus, tmp_path, "--performance-json", str(template),
+                     "--template", str(template), "--templateOutput", str(tmp_path / "splunk.json"))
+    assert result.returncode == 2, result.stderr + result.stdout
+    assert template.read_bytes() == before
+
+
 def test_report_naming_the_ruleset_leaves_it_untouched(corpus, tmp_path):
     _, rules = corpus
     before = rules.read_bytes()

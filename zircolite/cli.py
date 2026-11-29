@@ -22,7 +22,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 # External libs - Rich for styled terminal output
 from rich.logging import RichHandler
@@ -848,6 +848,7 @@ def _named_paths(args: argparse.Namespace) -> dict[str, list[str]]:
         "config": [args.config],
         "yaml_config": [args.yaml_config],
         "timeline_config": [args.timeline_config],
+        "template": [template for spec in args.template or () for template in spec],
         "dbfile": [args.dbfile],
         "performance_json": [args.performance_json],
         "timeline": _timeline_outputs(args),
@@ -861,20 +862,47 @@ def _named_paths(args: argparse.Namespace) -> dict[str, list[str]]:
     return {dest: [path for path in paths if isinstance(path, str) and path] for dest, paths in named.items()}
 
 
-def _check_named_output(label: str, dest: str, args: argparse.Namespace) -> None:
-    """Refuse an output that would replace, or later be read as, something else the run names.
+def _same_file(first: Path, second: Path) -> bool:
+    """Whether two paths name one file: by name or, when both exist, on disk.
 
-    ``dest`` is the option holding the path: two options given the same file
+    The second test is what sees a hard link, and another spelling of a name
+    on a filesystem that ignores case.
+    """
+    if first.resolve() == second.resolve():
+        return True
+    return first.exists() and second.exists() and first.samefile(second)
+
+
+def _shares_named_path(dest: str, path: str, args: argparse.Namespace,
+                       skip: frozenset[str] = frozenset()) -> bool:
+    """Whether another option of this run names the file ``path`` does.
+
+    ``dest`` is the option holding ``path``: two options given the same file
     are told apart by it, where comparing the paths alone would let both pass.
     """
-    named = _named_paths(args)
-    path = named[dest][0]
+    target = Path(path)
+    return any(_same_file(target, Path(other))
+               for name, paths in _named_paths(args).items() if name != dest and name not in skip
+               for other in paths)
+
+
+def _refuse_output(label: str, path: Any, problem: str, hint: str) -> NoReturn:
+    print_error_panel("Invalid Output Path", f"The {label} {literal(path)} {problem}.", hint)
+    sys.exit(2)
+
+
+_SHARED = ("is also another input, ruleset or output of this run", "Write it to a separate file.")
+
+
+def _check_named_output(label: str, dest: str, args: argparse.Namespace) -> None:
+    """Refuse an output that would replace, or later be read as, something else the run names."""
+    path = getattr(args, dest, None)
+    if not isinstance(path, str) or not path:
+        _refuse_output(label, path, "must name a file", "Give the path of the file to write.")
     try:
         target = Path(path).resolve()
-        others = {Path(other).resolve() for name, paths in named.items() if name != dest for other in paths}
-        if target in others:
-            problem = "is also another input, ruleset or output of this run"
-            hint = "Write it to a separate file."
+        if _shares_named_path(dest, path, args):
+            problem, hint = _SHARED
         elif target.is_dir() or not target.parent.is_dir():
             problem = "must name a file in an existing directory"
             hint = "Create the directory, or name a file in one."
@@ -885,8 +913,27 @@ def _check_named_output(label: str, dest: str, args: argparse.Namespace) -> None
             return
     except (TypeError, ValueError, OSError) as exc:
         problem, hint = f"cannot be used: {exc}", ""
-    print_error_panel("Invalid Output Path", f"The {label} {literal(path)} {problem}.", hint)
-    sys.exit(2)
+    _refuse_output(label, path, problem, hint)
+
+
+def _check_outputs_replace_nothing(args: argparse.Namespace) -> None:
+    """Refuse a detections file or a template output that another option also names.
+
+    The input files are left to ``check_output_paths``, which compares them
+    once they are discovered and says which input an output would replace.
+    """
+    inputs = frozenset({"evtx"})
+    outputs = [("template output", "templateOutput", output) for output in _template_outputs(args)]
+    if not args.nolog:
+        outputs.append(("detections file", "outfile", args.outfile))
+    for label, dest, path in outputs:
+        try:
+            shared = isinstance(path, str) and bool(path) and _shares_named_path(dest, path, args, inputs)
+        except (TypeError, ValueError, OSError):
+            # An unusable path fails where it is opened, with the error that says why.
+            continue
+        if shared:
+            _refuse_output(label, path, *_SHARED)
 
 
 def _timeline_flags_given(args: argparse.Namespace) -> list[str]:
@@ -2133,6 +2180,7 @@ def _main(memory_tracker, start_time) -> None:
         memory_tracker.start()
     else:
         memory_tracker.sample()
+    _check_outputs_replace_nothing(args)
     if args.performance_json is not None:
         _check_named_output("performance report", "performance_json", args)
     # Database input never flattens, so it has no such file to place.

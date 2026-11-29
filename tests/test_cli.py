@@ -5860,3 +5860,64 @@ class TestKeepflatFile:
         assert completed.returncode == 2, completed.stdout + completed.stderr
         assert 'Invalid Output Path' in completed.stdout + completed.stderr
         assert (tmp_path / 'rules.json').read_bytes() == before
+
+    def test_keepflat_naming_a_template_leaves_it_untouched(self, tmp_path):
+        inputs = self._inputs(tmp_path)
+        template = tmp_path / 'export.tmpl'
+        template.write_bytes((ROOT / 'templates' / 'exportForSplunk.tmpl').read_bytes())
+        before = template.read_bytes()
+
+        completed = self._run(tmp_path, inputs, '-o', tmp_path / 'd.json', '--keepflat', template,
+                              '--template', template, '--templateOutput', tmp_path / 'splunk.json')
+
+        assert completed.returncode == 2, completed.stdout + completed.stderr
+        assert template.read_bytes() == before
+
+    def test_keepflat_naming_a_hard_link_of_the_ruleset_leaves_it_untouched(self, tmp_path):
+        inputs = self._inputs(tmp_path)
+        before = (tmp_path / 'rules.json').read_bytes()
+        os.link(tmp_path / 'rules.json', tmp_path / 'other-name.json')
+
+        completed = self._run(tmp_path, inputs, '-o', tmp_path / 'd.json', '--keepflat', tmp_path / 'other-name.json')
+
+        assert completed.returncode == 2, completed.stdout + completed.stderr
+        assert (tmp_path / 'rules.json').read_bytes() == before
+
+
+class TestOutputsCannotReplaceTheRuleset:
+    """The detections file and a template output are refused when they name the ruleset."""
+
+    def _run(self, tmp_path, *options):
+        events = tmp_path / 'events.json'
+        events.write_text(json.dumps({'EventID': 1, 'Value': 'x'}) + '\n')
+        rules = tmp_path / 'rules.json'
+        rules.write_text(json.dumps([{'title': 'all', 'rule': ['SELECT * FROM logs']}]))
+        before = rules.read_bytes()
+        completed = subprocess.run(
+            [sys.executable, str(ROOT / 'zircolite.py'), '-e', str(events), '--json-input', '-r', str(rules),
+             '-l', str(tmp_path / 'run.log'), '--quiet', *map(str, options)],
+            cwd=tmp_path, capture_output=True, text=True, timeout=120,
+        )
+        return completed, rules.read_bytes() == before
+
+    def test_detections_file_naming_the_ruleset_is_refused(self, tmp_path):
+        completed, untouched = self._run(tmp_path, '-o', tmp_path / 'rules.json')
+
+        assert completed.returncode == 2, completed.stdout + completed.stderr
+        assert 'Invalid Output Path' in completed.stdout + completed.stderr
+        assert untouched
+
+    def test_template_output_naming_the_ruleset_is_refused(self, tmp_path):
+        completed, untouched = self._run(
+            tmp_path, '-o', tmp_path / 'd.json',
+            '--template', ROOT / 'templates' / 'exportForSplunk.tmpl', '--templateOutput', tmp_path / 'rules.json')
+
+        assert completed.returncode == 2, completed.stdout + completed.stderr
+        assert untouched
+
+    def test_detections_file_beside_the_ruleset_is_written(self, tmp_path):
+        completed, untouched = self._run(tmp_path, '-o', tmp_path / 'd.json')
+
+        assert completed.returncode == 0, completed.stdout + completed.stderr
+        assert untouched and json.loads((tmp_path / 'd.json').read_text())[0]['count'] == 1
+

@@ -340,7 +340,7 @@ class TestConfigLoaderValidate:
 
         assert "output.keep_flat must be true, false or a file name" in issues
 
-    @pytest.mark.parametrize("value", [True, False, "flat.jsonl"])
+    @pytest.mark.parametrize("value", [True, False, None, "flat.jsonl"])
     def test_validate_keep_flat_accepts_a_switch_or_a_file_name(self, test_logger, value):
         config = ConfigLoader(logger=test_logger).parse_config({"output": {"keep_flat": value}})
 
