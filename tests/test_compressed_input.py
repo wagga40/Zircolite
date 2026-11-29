@@ -567,3 +567,76 @@ class TestZipMacOSMetadata:
         with open_maybe_compressed(zip_path) as f:
             data = f.read()
         assert data == b'{"EventID": 1}\n'
+
+
+@pytest.mark.requires_py7zr
+@pytest.mark.skipif(not _HAS_PY7ZR, reason="py7zr not installed")
+class TestDetectorSevenZipPasswords:
+    """A wrong 7-Zip password stops detection, as a wrong zip password does."""
+
+    EVENTS = b'{"EventID": 1, "CommandLine": "cmd.exe"}\n' * 2000
+
+    def _encrypted(self, path, *, header):
+        import py7zr
+
+        with py7zr.SevenZipFile(path, "w", password="correct", header_encryption=header) as szf:
+            szf.writestr(self.EVENTS, "data.json")
+
+    @pytest.mark.parametrize("header", [False, True], ids=["data", "header"])
+    def test_wrong_password_is_a_password_error(self, tmp_path, header):
+        from zircolite.detector import LogTypeDetector
+
+        archive = tmp_path / "secure.json.7z"
+        self._encrypted(archive, header=header)
+
+        with pytest.raises(ValueError, match=ARCHIVE_PASSWORD_ERROR_MESSAGE):
+            LogTypeDetector(archive_password="wrong").detect(archive)
+
+    @pytest.mark.parametrize("header", [False, True], ids=["data", "header"])
+    def test_right_password_reads_the_member(self, tmp_path, header):
+        from zircolite.detector import LogTypeDetector
+
+        archive = tmp_path / "secure.json.7z"
+        self._encrypted(archive, header=header)
+
+        assert LogTypeDetector(archive_password="correct").detect(archive).input_type == "json"
+
+    @pytest.mark.parametrize("password", [None, "anything"])
+    def test_a_damaged_plain_7z_still_falls_back_to_its_name(self, tmp_path, password):
+        import py7zr
+
+        from zircolite.detector import LogTypeDetector
+
+        archive = tmp_path / "events.json.7z"
+        with py7zr.SevenZipFile(archive, "w") as szf:
+            szf.writestr(self.EVENTS, "data.json")
+        damaged = bytearray(archive.read_bytes())
+        # Past the 32-byte signature header, inside the compressed stream.
+        for offset in range(40, 72):
+            damaged[offset] ^= 0xFF
+        archive.write_bytes(bytes(damaged))
+
+        assert LogTypeDetector(archive_password=password).detect(archive).input_type == "json"
+
+    def test_wrong_password_stops_the_run(self, tmp_path):
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        archive = tmp_path / "secure.json.7z"
+        self._encrypted(archive, header=False)
+        rules = tmp_path / "rules.json"
+        rules.write_text(json.dumps([{"title": "all", "rule": ["SELECT * FROM logs"]}]))
+        root = Path(__file__).resolve().parent.parent
+
+        completed = subprocess.run(
+            [sys.executable, str(root / "zircolite.py"), "-e", str(archive), "-r", str(rules),
+             "-o", str(tmp_path / "results.json"), "-l", str(tmp_path / "run.log"),
+             "--archive-password", "wrong"],
+            cwd=tmp_path, capture_output=True, text=True, timeout=120,
+        )
+
+        output = completed.stdout + completed.stderr
+        assert completed.returncode == 1, output
+        assert "Wrong or missing archive password" in output
+        assert "Error streaming" not in output

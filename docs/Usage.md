@@ -602,8 +602,9 @@ python3 zircolite.py --events export.json.7z --ask-archive-password
 The password of an encrypted archive comes from `--ask-archive-password` (a prompt that
 does not echo) or `--archive-password`, otherwise from the `ZIRCOLITE_ARCHIVE_PASSWORD`
 environment variable, which suits unattended runs. A missing or wrong password is reported,
-never guessed at: the run stops with exit `1`, except after a wrong `.7z` password, which
-leaves that file unread and the run partial.
+never guessed at. Met while the format is detected (on the first files of the input, when
+no format flag is given), it stops the run with exit `1`; an archive that fails on its
+password later is reported and leaves the run partial.
 
 > [!WARNING]
 > Avoid `--archive-password` on shared hosts: other local users can read a running

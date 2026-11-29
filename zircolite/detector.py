@@ -491,7 +491,33 @@ class LogTypeDetector:
         except PasswordRequired:
             raise ValueError(ARCHIVE_PASSWORD_ERROR_MESSAGE) from None
         except Exception:
+            if self._sevenzip_password_refused(file_path):
+                raise ValueError(ARCHIVE_PASSWORD_ERROR_MESSAGE) from None
             return fallback
+
+    def _sevenzip_password_refused(self, file_path: Path) -> bool:
+        """Whether a failed read of this archive is the password's doing.
+
+        A wrong password and a damaged archive fail alike, somewhere in the
+        decompression, and only one of them is the user's to fix. What tells
+        them apart is in the headers: a password was given, and the archive
+        is encrypted.
+        """
+        if self._archive_password is None:
+            return False
+        try:
+            import py7zr
+            from py7zr.exceptions import PasswordRequired
+        except ImportError:
+            return False
+        try:
+            with py7zr.SevenZipFile(file_path, "r") as szf:
+                return bool(szf.needs_password())
+        except PasswordRequired:
+            # The headers themselves are encrypted.
+            return True
+        except Exception:
+            return False
 
     def _sevenzip_sample(self, file_path: Path) -> bytes:
         """First bytes of the archive's first member, empty when unreadable.
@@ -564,8 +590,9 @@ class LogTypeDetector:
         except PasswordRequired:
             raise ValueError(ARCHIVE_PASSWORD_ERROR_MESSAGE) from None
         except Exception:
-            # e.g. corrupt or wrong password (LZMAError) -- fall back to an
-            # empty sample and let detection work from the file name
+            if self._sevenzip_password_refused(file_path):
+                raise ValueError(ARCHIVE_PASSWORD_ERROR_MESSAGE) from None
+            # A damaged archive: detection works from the file name.
             return b""
         if factory.writer is None:
             return b""
