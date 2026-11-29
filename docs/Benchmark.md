@@ -106,6 +106,42 @@ Detections were identical in every run. The machine was shared with other work, 
 [prefilter](#evtx-prefilter) figures, and the comparison at the top of this page was
 measured before these changes.
 
+### Slice size
+
+`--slice-size auto` cuts smaller than 128 MiB when the input holds less than one
+[slice per core](Internals.md#slices-of-large-evtx-files). Against `--slice-size 128`, the
+cut every run had before, on ten cores:
+
+| Median of four, one file alone | 128 MiB | `auto` |
+|---|---:|---:|
+| Sysmon, 157 MiB, 144,795 records | 2.6 s, 0.7 GiB, 3 slices | 1.8 s, 1.5 GiB, 10 slices |
+| Sysmon, 64 MiB, 49,400 records | 2.0 s, 0.2 GiB, whole | 1.4 s, 0.7 GiB, 4 slices |
+| Security, 42 MiB, 67,180 records | 1.8 s, 0.2 GiB, whole | 1.5 s, 0.5 GiB, 3 slices |
+| One channel, four files, 478 MiB, median of three | 4.9 s, 1.6 GiB, 8 databases | 3.5 s, 1.8 GiB, 15 databases |
+
+The time is bought with CPU time, since each worker loads the ruleset: 5.8 against 11.5
+CPU-seconds on the first row, 20.2 against 22.4 on the last. Cut finer still, the 64 MiB
+file takes 1.4 s in seven slices and 1.5 s in twelve, which is why `auto` stops at 16 MiB.
+Eleven channels and the 1,692 mixed files hold more than a slice per core on this machine:
+they are cut at 128 MiB as before and take the same time (19.4 against 19.6 s on the 1,692
+files).
+
+For a machine short of memory, Zircolite was told it had 8 cores, 8 GiB of memory and 3 GiB
+free, on eleven channels:
+
+| Median of two | Databases | Wall time | Peak memory |
+|---|---:|---:|---:|
+| Before, the run judged by its largest file | 8 | 107 s | 1.5 GiB |
+| Judged by its slices, `--slice-size 128` | 107 | 26.7 s | 1.5 GiB |
+| Judged by its slices, `auto`, here 64 MiB | 214 | 21.3 s | 1.8 GiB |
+
+A 2 GiB file is more than a worker can be given with 3 GiB free, so the files used to be
+read one at a time, each in one database. Their slices fit: five workers read them at
+128 MiB, and at 64 MiB the memory estimate lets seven start. Only the figures the tool read
+were changed. The machine itself was short of nothing, so this shows the scheduling and not
+the paging a smaller machine could add. Detections were identical in every run of this
+section.
+
 ## Packages and the viewer
 
 `--package` keeps every event for the [Zircolite Viewer](Viewer.md), so the event filter is
