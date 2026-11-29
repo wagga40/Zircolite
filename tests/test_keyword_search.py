@@ -448,3 +448,56 @@ def test_native_capture_matches_the_reference():
     for _ in range(500):
         event = node(0)
         assert native.source_values(event) == flatten_kernel.source_values(event)
+
+
+def test_reserved_name_users_lists_every_configured_use():
+    from zircolite.fulltext import reserved_name_users
+
+    config = {
+        "mappings": {"Event.EventData.Text": "_SIGMA_FULLTEXT", "Event.System.Channel": "Channel"},
+        "alias": {"CommandLine": "_sigma_fulltext"},
+        "transforms": {"Image": [{"alias": True, "alias_name": "_Sigma_Fulltext"}, {"alias": False}]},
+    }
+
+    assert reserved_name_users(config) == [
+        "mappings: Event.EventData.Text", "alias: CommandLine", "transforms: Image",
+    ]
+    assert reserved_name_users({"mappings": {"a": "b"}, "alias": {}, "transforms": {}}) == []
+
+
+def _run_with_reserved_alias(tmp_path, rule):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    events = tmp_path / "events.json"
+    events.write_text(json.dumps({"CommandLine": "whoami /all"}) + "\n")
+    rules = tmp_path / "rules.json"
+    rules.write_text(json.dumps([rule]))
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({
+        "exclusions": [], "useless": [None], "mappings": {}, "alias": {"CommandLine": "_sigma_fulltext"},
+        "split": {}, "transforms_enabled": False, "transforms": {},
+    }))
+    root = Path(__file__).resolve().parent.parent
+    return subprocess.run(
+        [sys.executable, str(root / "zircolite.py"), "-e", str(events), "--json-input", "-r", str(rules),
+         "-c", str(config), "-o", str(tmp_path / "results.json"), "-l", str(tmp_path / "run.log")],
+        cwd=tmp_path, capture_output=True, text=True, timeout=120,
+    )
+
+
+def test_reserved_alias_is_refused_without_a_traceback(tmp_path):
+    completed = _run_with_reserved_alias(tmp_path, _rule("SELECT * FROM logs WHERE _sigma_fulltext LIKE '%whoami%'"))
+
+    output = completed.stdout + completed.stderr
+    assert completed.returncode == 1, output
+    assert "Traceback" not in output
+    assert "_sigma_fulltext" in output and "alias: CommandLine" in output
+
+
+def test_reserved_alias_is_accepted_without_keyword_rules(tmp_path):
+    completed = _run_with_reserved_alias(
+        tmp_path, _rule("SELECT * FROM logs WHERE CommandLine LIKE '%whoami%'", keyword=False))
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr

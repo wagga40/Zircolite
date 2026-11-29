@@ -99,6 +99,8 @@ from zircolite.exports import ExportError, ExportSpool, write_spooled
 
 # Input format registry
 from zircolite.formats import ALIAS_EXTENSIONS, DEFAULT_EXTENSION, EXTENSION_FALLBACKS
+from zircolite.fulltext import FIELD as FULLTEXT_FIELD
+from zircolite.fulltext import needs_fulltext, reserved_name_users
 from zircolite.package_spool import PackageError, PackageSpool, rule_index
 from zircolite.parallel import slice_chunks_for
 from zircolite.performance import STAGE_LABELS, aggregate_stages, write_performance_report
@@ -1535,6 +1537,14 @@ def _run_processing(
     # Only now is a SQLite file known for what it is: its values were stored by
     # the run that built it, so useless never applied to them.
     _warn_empty_value_rules(field_mappings_config, ctx.rulesets, args.config, logger)
+    if field_mappings_config and needs_fulltext(ctx.rulesets):
+        reserved = reserved_name_users(field_mappings_config)
+        if reserved:
+            quit_on_error(
+                f"[red]    [-] {FULLTEXT_FIELD} is reserved for keyword search, which the loaded rules use: "
+                f"rename it in {literal(args.config)} ({literal('; '.join(reserved))})[/]",
+                logger,
+            )
 
     ctx.slice_chunks = _slice_chunks(args, input_type, file_list)
 

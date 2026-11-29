@@ -9,7 +9,7 @@ FIELD = "_sigma_fulltext"
 PROVENANCE = "_zircolite_fulltext"
 REPRESENTATION = "source-values-v1"
 
-__all__ = ["FIELD", "PROVENANCE", "REPRESENTATION", "source_values"]
+__all__ = ["FIELD", "PROVENANCE", "REPRESENTATION", "needs_fulltext", "reserved_name_users", "source_values"]
 
 
 def _provenance_exists(connection: sqlite3.Connection) -> bool:
@@ -62,6 +62,30 @@ def require_provenance(connection: sqlite3.Connection, requirements: list[dict])
             raise ValueError("Keyword search source is unavailable; re-ingest events with Zircolite")
     if not _provenance_exists(connection):
         raise ValueError("Keyword search provenance is unavailable; re-ingest events with Zircolite")
+
+
+def needs_fulltext(rulesets: list) -> bool:
+    """Whether any loaded rule or correlation plan searches the original event values."""
+    return any(rule.get("fulltext") or
+               (isinstance(rule.get("correlation_plan"), dict) and rule["correlation_plan"].get("fulltext"))
+               for rule in rulesets)
+
+
+def reserved_name_users(field_config: dict) -> list[str]:
+    """The mappings, aliases and transforms of a field configuration that claim the reserved name.
+
+    A transform is listed whether it is enabled or not: the name is refused
+    wherever it is configured, so that enabling a transform later cannot turn
+    a working configuration into a failing one.
+    """
+    def reserved(name: Any) -> bool:
+        return isinstance(name, str) and name.lower() == FIELD
+
+    users = [f"mappings: {source}" for source, target in (field_config.get("mappings") or {}).items() if reserved(target)]
+    users += [f"alias: {source}" for source, target in (field_config.get("alias") or {}).items() if reserved(target)]
+    users += [f"transforms: {field}" for field, specs in (field_config.get("transforms") or {}).items()
+              if any(isinstance(spec, dict) and reserved(spec.get("alias_name")) for spec in specs or ())]
+    return users
 
 
 def clean(value: Any) -> Any:

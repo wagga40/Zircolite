@@ -68,6 +68,7 @@ from .evtx_slices import (
 from .exports import ExportError, ExportPart, ExportPartRecord, ExportSpool
 from .extractor import EvtxExtractor
 from .formats import format_by_name
+from .fulltext import needs_fulltext as _needs_fulltext
 from .package_spool import PackageError, PackageSpool, PartRecord, PartWriter
 from .parallel import MemoryAwareParallelProcessor, ParallelConfig
 from .performance import FileMetrics
@@ -184,12 +185,6 @@ class ProcessingContext:
 # ============================================================================
 # FACTORY HELPERS
 # ============================================================================
-
-def _needs_fulltext(rulesets: list) -> bool:
-    return any(rule.get("fulltext") or
-               (isinstance(rule.get("correlation_plan"), dict) and rule["correlation_plan"].get("fulltext"))
-               for rule in rulesets)
-
 
 def create_zircolite_core(
     ctx: ProcessingContext,
