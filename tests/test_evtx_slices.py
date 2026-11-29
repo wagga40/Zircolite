@@ -255,6 +255,12 @@ class TestPlan:
         assert plan_slices(path, records=100, chunks=2) == []
         assert [s.chunks for s in plan_slices(path, records=100, chunks=1)] == [(0,), (1,), (2,)]
 
+    def test_a_file_without_one_trustworthy_chunk_header_is_read_whole(self, tmp_path):
+        """Nothing says where the parser starts, however many chunks there are."""
+        path = _evtx(tmp_path / "untrusted.evtx", ["insane"] * 5)
+        assert plan_slices(path, records=100, chunks=2) == []
+        assert plan_slices(path, records=2, chunks=2) == []
+
     def test_a_file_big_enough_for_two_slices_by_size_is_scanned(self, tmp_path):
         short = _evtx(tmp_path / "short.evtx", [(1, 2), (3, 4), (5, 6)])
         roomy = _evtx(tmp_path / "roomy.evtx", [(1, 2), (3, 4), (5, 6), (7, 8)])

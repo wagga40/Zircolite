@@ -182,6 +182,9 @@ def _plan(path: str | PathLike[str], chunks: list[tuple[int, int, int, bool]], r
     oldest events, so the slices follow that order.
     """
     sane = [chunk for chunk in chunks if chunk[3]]
+    if not sane:
+        # No header says which chunk the parser starts at.
+        return []
     if sum(last - first + 1 for _, first, last, _ in sane) < 2 * records and len(chunks) < 2 * size:
         return []
     start = min(sane, key=lambda chunk: chunk[1])[0]
