@@ -86,6 +86,25 @@ def test_a_reloaded_ruleset_analysis_equals_a_fresh_one(cache_dir):
     assert len(sqlscan._SCANS) == len(fresh[2])
 
 
+def test_a_reloaded_analysis_says_which_statements_are_per_row(cache_dir, monkeypatch):
+    """Slicing asks it of every statement before any worker starts; it must not read the SQL again."""
+    rules = [{"rule": ["SELECT * FROM logs WHERE EventID=1 AND x LIKE '%group by%'",
+                       "SELECT * FROM logs WHERE EventID=1 LIMIT 5",
+                       "SELECT User, count(*) AS n FROM logs GROUP BY User"]}]
+    queries = prefilter.rule_queries(rules)
+    forget()
+    analysis_cache.warm(rules)
+    assert [sqlscan.is_per_row(query) for query in queries] == [True, False, False]
+    forget()
+    assert analysis_cache.warm(rules) is True
+
+    def lexed_again(*_args, **_kwargs):
+        raise AssertionError("the statement was read again")
+
+    monkeypatch.setattr(sqlscan, "_typed_tokens", lexed_again)
+    assert [sqlscan.is_per_row(query) for query in queries] == [True, False, False]
+
+
 def test_overlap_reuses_only_matching_statements_and_saves_the_new_selection(cache_dir, monkeypatch):
     first = "  SELECT * FROM logs WHERE Image LIKE '%editor.exe'; "
     second = "SELECT * FROM logs WHERE EventID=2"
