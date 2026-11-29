@@ -141,10 +141,11 @@ output:
   # or a name such as Europe/Paris. Rows are ordered by instant whatever it is.
   timezone: UTC
 
-  # Also write the flattened events as JSONL. Only events Zircolite actually
-  # processed are included, so events dropped by early event filtering or by
-  # the time filter are absent; combine with event_filter_enabled: false to
-  # capture everything.
+  # Also write the flattened events as JSONL: true for flattened_events_<RAND>.json
+  # in the working directory, or the name of the file to write. Only events
+  # Zircolite actually processed are included, so events dropped by early event
+  # filtering or by the time filter are absent; combine with
+  # event_filter_enabled: false to capture everything.
   keep_flat: false
 
   # Keep the SQLite database, for debugging or to re-analyse with input

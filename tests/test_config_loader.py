@@ -332,6 +332,20 @@ class TestConfigLoaderValidate:
 
         assert any("Invalid input format" in issue for issue in issues)
 
+    @pytest.mark.parametrize("value", [3, "", ["flat.jsonl"]])
+    def test_validate_keep_flat_is_a_switch_or_a_file_name(self, test_logger, value):
+        config = ConfigLoader(logger=test_logger).parse_config({"output": {"keep_flat": value}})
+
+        issues = ConfigLoader(logger=test_logger).validate_config(config)
+
+        assert "output.keep_flat must be true, false or a file name" in issues
+
+    @pytest.mark.parametrize("value", [True, False, "flat.jsonl"])
+    def test_validate_keep_flat_accepts_a_switch_or_a_file_name(self, test_logger, value):
+        config = ConfigLoader(logger=test_logger).parse_config({"output": {"keep_flat": value}})
+
+        assert not [issue for issue in ConfigLoader(logger=test_logger).validate_config(config) if "keep_flat" in issue]
+
     @pytest.mark.parametrize("key,value", [("timeline", 5), ("timeline_profile", ""), ("timeline_config", ["a"])])
     def test_validate_timeline_settings_are_names(self, test_logger, key, value):
         config = ConfigLoader(logger=test_logger).parse_config({"output": {key: value}})

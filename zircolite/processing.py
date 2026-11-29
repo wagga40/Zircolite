@@ -134,6 +134,8 @@ class ProcessingContext:
     # EVTX files the run cut into slices
     sliced_files: int = 0
     profile_rules: bool = False
+    # Where --keepflat writes; None for a generated name in the working directory.
+    keepflat_output: str | None = None
     archive_password: str | None = None
     add_index: list = field(default_factory=list)
     remove_index: list = field(default_factory=list)
@@ -540,7 +542,7 @@ def _keepflat_context(ctx: 'ProcessingContext', *, thread_safe: bool = False):
     if not ctx.keepflat:
         yield None
         return
-    filename = f"flattened_events_{random_suffix(4)}.json"
+    filename = ctx.keepflat_output or f"flattened_events_{random_suffix(4)}.json"
     ctx.logger.info(f"[+] Saving flattened events to: {make_file_link(filename)}")
     # This *is* the context manager; the finally below closes the handle.
     fh = open(filename, 'wb', buffering=1048576)  # noqa: SIM115

@@ -266,7 +266,8 @@ def parse_arguments() -> argparse.Namespace:
         action="store_true",
     )
     output_formats_args.add_argument("--csv-delimiter", help=f"Delimiter for CSV output (default: '{DEFAULTS['csv_delimiter']}')", type=str, default=None)
-    output_formats_args.add_argument("--keepflat", "--keep-flat", help="Save the flattened events as JSONL to flattened_events_<RAND>.json", action='store_true')
+    output_formats_args.add_argument("--keepflat", "--keep-flat", nargs="?", const=True, default=None, metavar="FILE",
+                                     help="Save the flattened events as JSONL, to FILE or to flattened_events_<RAND>.json")
     output_formats_args.add_argument("--profile-rules", help="Time each rule execution and print a performance report at the end", action='store_true')
     output_formats_args.add_argument("-d", "--dbfile", "--db-file", help="Save all logs to a SQLite database file", type=str)
     output_formats_args.add_argument("-l", "--logfile", "--log-file", help=f"Log file name (default: {DEFAULTS['logfile']})", default=None, type=str)
@@ -851,6 +852,8 @@ def _named_paths(args: argparse.Namespace) -> dict[str, list[str]]:
         "performance_json": [args.performance_json],
         "timeline": _timeline_outputs(args),
         "templateOutput": _template_outputs(args),
+        # True when the name is left to Zircolite; only a name can collide.
+        "keepflat": [getattr(args, "keepflat", None)],
     }
     if not args.nolog:
         named["outfile"] = [args.outfile]
@@ -2132,6 +2135,13 @@ def _main(memory_tracker, start_time) -> None:
         memory_tracker.sample()
     if args.performance_json is not None:
         _check_named_output("performance report", "performance_json", args)
+    # Database input never flattens, so it has no such file to place.
+    if isinstance(args.keepflat, str) and not args.db_input:
+        if args.keepflat == "-":
+            print_error_panel("Invalid Output Path", "The flattened events cannot go to standard output.",
+                              "Name a file, or use --keepflat alone for a generated name.")
+            sys.exit(2)
+        _check_named_output("flattened events file", "keepflat", args)
 
     package_spool = _prepare_package(args, rulesets_manager.rulesets, logger) if args.package else None
     timeline_spool = (_prepare_timeline(args, rulesets_manager.rulesets, *timeline_choice, logger)
@@ -2172,7 +2182,8 @@ def _main(memory_tracker, start_time) -> None:
         ready_for_templating=ready_for_templating,
         package=args.package,
         dbfile=args.dbfile,
-        keepflat=args.keepflat,
+        keepflat=bool(args.keepflat),
+        keepflat_output=args.keepflat if isinstance(args.keepflat, str) else None,
         memory_tracker=memory_tracker,
         event_filter=active_event_filter,
         profile_rules=getattr(args, 'profile_rules', False),

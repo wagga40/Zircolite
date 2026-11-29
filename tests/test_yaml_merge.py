@@ -687,3 +687,19 @@ class TestGeneratedConfigRoundTrip:
             != getattr(with_file, setting.dest, None)
         }
         assert differences == {}
+
+
+class TestKeepFlatResolution:
+    """output.keep_flat and --keepflat: on, or the name of the file."""
+
+    @pytest.mark.parametrize("cli, yaml_value, expected", [
+        (None, None, False), (None, False, False), (None, True, True), (True, False, True),
+        (None, "y.jsonl", "y.jsonl"), (True, "y.jsonl", "y.jsonl"),
+        ("c.jsonl", "y.jsonl", "c.jsonl"), ("c.jsonl", True, "c.jsonl"), ("c.jsonl", None, "c.jsonl"),
+    ])
+    def test_a_path_from_either_side_survives_a_bare_switch(self, cli, yaml_value, expected):
+        raw = {} if yaml_value is None else {"output": {"keep_flat": yaml_value}}
+
+        args = resolve(_args(keepflat=cli), raw)
+
+        assert args.keepflat == expected and type(args.keepflat) is type(expected)

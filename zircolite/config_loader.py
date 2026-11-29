@@ -88,7 +88,7 @@ class OutputConfig:
     template_append: bool = False
     package: bool = False
     package_dir: str = DEFAULT_PACKAGE_DIR
-    keep_flat: bool = False
+    keep_flat: bool | str = False
     db_file: str | None = None
     log_file: str = DEFAULT_LOG_FILE
     no_output: bool = False
@@ -414,6 +414,9 @@ class ConfigLoader:
             issues.append("CSV output is not supported with multiple rulesets")
         if config.output.timeline_scope not in (None, *TIMELINE_SCOPES):
             issues.append(f"output.timeline_scope must be one of {', '.join(TIMELINE_SCOPES)}")
+        keep_flat = config.output.keep_flat
+        if not isinstance(keep_flat, bool) and not (isinstance(keep_flat, str) and keep_flat):
+            issues.append("output.keep_flat must be true, false or a file name")
         for key in ("timeline", "timeline_profile", "timeline_config", "timezone"):
             value = getattr(config.output, key)
             if key == "timezone" and isinstance(value, int) and not isinstance(value, bool):
@@ -638,10 +641,11 @@ output:
   # or a name such as Europe/Paris. Rows are ordered by instant whatever it is.
   timezone: {DEFAULT_TIMEZONE}
 
-  # Also write the flattened events as JSONL. Only events Zircolite actually
-  # processed are included, so events dropped by early event filtering or by
-  # the time filter are absent; combine with event_filter_enabled: false to
-  # capture everything.
+  # Also write the flattened events as JSONL: true for flattened_events_<RAND>.json
+  # in the working directory, or the name of the file to write. Only events
+  # Zircolite actually processed are included, so events dropped by early event
+  # filtering or by the time filter are absent; combine with
+  # event_filter_enabled: false to capture everything.
   keep_flat: false
 
   # Keep the SQLite database, for debugging or to re-analyse with input

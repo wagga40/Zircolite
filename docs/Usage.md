@@ -133,10 +133,10 @@ docker run --rm --tty --user "$(id -u):$(id -g)" \
 ```
 
 - Put your own rules in a mounted directory: `--ruleset /case/input/my_rules.yml`.
-- Outputs that go to the working directory by default, such as `--package` or
-  `--timeline`, disappear with the container: name a place under `/case/output`, as in
-  `--package-dir /case/output` or `--timeline /case/output/timeline.csv`. `--keepflat` has
-  no such option, so its file stays in the container.
+- Outputs that go to the working directory by default, such as `--package`, `--timeline`
+  or `--keepflat`, disappear with the container: name a place under `/case/output`, as in
+  `--package-dir /case/output`, `--timeline /case/output/timeline.csv` or
+  `--keepflat /case/output/flattened.jsonl`.
 - Every bundled rule is [analysed](Internals.md#rule-execution) when the image is built,
   which saves each run about 2 seconds with the default ruleset. Your own rules are analysed
   on every run, unless a named volume keeps the result
@@ -802,7 +802,10 @@ Skip what is too slow with `--rulefilter`.
   browser; see [Zircolite Viewer](Viewer.md).
 - `--dbfile` keeps the SQLite database, to query later or re-run rules with `--db-input`
   ([SQLite database files](#sqlite-database-files)).
-- `--keepflat` saves the flattened events as JSON lines in `flattened_events_<RAND>.json`.
+- `--keepflat` saves the flattened events as JSON lines, in `flattened_events_<RAND>.json`
+  or in the file you name (`--keepflat flat.jsonl`; `output.keep_flat` takes `true` or a
+  file name). The file must not be an input, a ruleset or another output, nor sit inside
+  the input directory, where a later run would read it as events.
   It holds only events that passed the event and time filters; use `--no-event-filter` and
   drop the time bounds to keep everything.
 
@@ -1022,7 +1025,7 @@ Directories are searched for these extensions plain and as `.gz`, `.bz2`, `.zip`
 | `--csv` | Write detections as CSV; one ruleset only |
 | `--csv-delimiter` | CSV delimiter, one character (default `;`) |
 | `-L`, `--limit` | Drop the results of any rule matching more than this many events (alerts, for a correlation), counted per database; `-1` disables it |
-| `--keepflat` | Save the flattened events to `flattened_events_<RAND>.json` (JSON lines) |
+| `--keepflat` | Save the flattened events as JSON lines, to `flattened_events_<RAND>.json` or to the file named after it |
 | `-d`, `--dbfile` | Save the logs to an SQLite database |
 | `-l`, `--logfile` | Log file name |
 | `-n`, `--nolog` | Write neither the log file nor the detections file. Outputs asked for by name (`--template`, `--dbfile`, `--keepflat`, `--package`, `--timeline`) are still written |

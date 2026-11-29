@@ -5765,3 +5765,98 @@ class TestDetectedTimeFieldAnnouncement:
 
         assert "Auto-detected log type" in log
         assert "Auto-detected timestamp field" not in log
+
+
+class TestKeepflatFile:
+    """--keepflat names its file when given one, and keeps the generated name otherwise."""
+
+    RULES = ({'title': 'all', 'rule': ['SELECT * FROM logs']},)
+
+    def _inputs(self, tmp_path, files=1, events=3):
+        inputs = tmp_path / 'inputs'
+        inputs.mkdir()
+        for index in range(files):
+            (inputs / f'events{index}.json').write_text(
+                ''.join(json.dumps({'EventID': 1, 'Value': f'{index}-{n}'}) + '\n' for n in range(events)))
+        (tmp_path / 'rules.json').write_text(json.dumps(self.RULES))
+        return inputs
+
+    def _run(self, tmp_path, source, *options):
+        return subprocess.run(
+            [sys.executable, str(ROOT / 'zircolite.py'), '-e', str(source), '--json-input',
+             '-r', str(tmp_path / 'rules.json'), '-l', str(tmp_path / 'run.log'), '--quiet', *map(str, options)],
+            cwd=tmp_path, capture_output=True, text=True, timeout=120,
+        )
+
+    @staticmethod
+    def _generated(tmp_path):
+        return sorted(tmp_path.glob('flattened_events_*.json'))
+
+    def test_keepflat_takes_a_file(self, tmp_path):
+        inputs = self._inputs(tmp_path)
+        (tmp_path / 'out').mkdir()
+        flat = tmp_path / 'out' / 'flat.jsonl'
+
+        completed = self._run(tmp_path, inputs, '-o', tmp_path / 'd.json', '--keepflat', flat)
+
+        assert completed.returncode == 0, completed.stdout + completed.stderr
+        assert [json.loads(line)['Value'] for line in flat.read_text().splitlines()] == ['0-0', '0-1', '0-2']
+        assert not self._generated(tmp_path)
+
+    def test_bare_keepflat_keeps_the_generated_name(self, tmp_path):
+        inputs = self._inputs(tmp_path)
+
+        completed = self._run(tmp_path, inputs, '-o', tmp_path / 'd.json', '--keepflat')
+
+        assert completed.returncode == 0, completed.stdout + completed.stderr
+        assert len(self._generated(tmp_path)) == 1
+
+    def test_keepflat_before_another_option_is_bare(self, tmp_path):
+        inputs = self._inputs(tmp_path)
+
+        completed = self._run(tmp_path, inputs, '--keepflat', '-o', tmp_path / 'd.json')
+
+        assert completed.returncode == 0, completed.stdout + completed.stderr
+        assert len(self._generated(tmp_path)) == 1
+        assert json.loads((tmp_path / 'd.json').read_text())[0]['count'] == 3
+
+    def test_keepflat_file_holds_every_part_of_a_process_run(self, tmp_path):
+        inputs = self._inputs(tmp_path, files=3, events=40)
+        flat = tmp_path / 'flat.jsonl'
+
+        completed = self._run(tmp_path, inputs, '-o', tmp_path / 'd.json', '--keepflat', flat,
+                              '--executor', 'process', '--parallel-workers', 2)
+
+        assert completed.returncode == 0, completed.stdout + completed.stderr
+        values = sorted(json.loads(line)['Value'] for line in flat.read_text().splitlines())
+        assert values == sorted(f'{index}-{n}' for index in range(3) for n in range(40))
+
+    def test_keepflat_replaces_an_existing_file(self, tmp_path):
+        inputs = self._inputs(tmp_path)
+        flat = tmp_path / 'flat.jsonl'
+        flat.write_text('left over from another run\n')
+
+        completed = self._run(tmp_path, inputs, '-o', tmp_path / 'd.json', '--keepflat', flat)
+
+        assert completed.returncode == 0, completed.stdout + completed.stderr
+        assert len(flat.read_text().splitlines()) == 3 and 'left over' not in flat.read_text()
+
+    @pytest.mark.parametrize('target', ['input_file', 'ruleset', 'outfile', 'inside_input_dir', 'missing_dir', 'dash'])
+    def test_keepflat_path_conflict_exits_2(self, tmp_path, target):
+        inputs = self._inputs(tmp_path)
+        source = inputs / 'events0.json' if target == 'input_file' else inputs
+        flat = {
+            'input_file': inputs / 'events0.json',
+            'ruleset': tmp_path / 'rules.json',
+            'outfile': tmp_path / 'd.json',
+            'inside_input_dir': inputs / 'flat.jsonl',
+            'missing_dir': tmp_path / 'nowhere' / 'flat.jsonl',
+            'dash': '-',
+        }[target]
+        before = (tmp_path / 'rules.json').read_bytes()
+
+        completed = self._run(tmp_path, source, '-o', tmp_path / 'd.json', '--keepflat', flat)
+
+        assert completed.returncode == 2, completed.stdout + completed.stderr
+        assert 'Invalid Output Path' in completed.stdout + completed.stderr
+        assert (tmp_path / 'rules.json').read_bytes() == before

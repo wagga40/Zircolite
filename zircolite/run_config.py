@@ -58,6 +58,7 @@ class Merge(Enum):
     OR = auto()  # booleans: set when either source sets it
     CLI_REPLACES = auto()  # selective lists: a CLI value discards the YAML one
     CONCAT = auto()  # additive lists: YAML then CLI, order-preserving dedup
+    SWITCH_OR_PATH = auto()  # on, or the name of its file: a name survives a bare "on"
 
 
 @dataclass(frozen=True)
@@ -133,7 +134,7 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("package", "output", "package", False, Merge.OR),
     Setting("package_explore_index", "output", "package_explore_index", False, Merge.OR),
     Setting("package_dir", "output", "package_dir", DEFAULT_PACKAGE_DIR),
-    Setting("keepflat", "output", "keep_flat", False, Merge.OR),
+    Setting("keepflat", "output", "keep_flat", False, Merge.SWITCH_OR_PATH),
     Setting("dbfile", "output", "db_file"),
     Setting("performance_json", "output", "performance_json"),
     Setting("logfile", "output", "log_file", DEFAULT_LOG_FILE),
@@ -246,6 +247,14 @@ def _combine(setting: Setting, cli: Any, yaml_value: Any) -> Any:
             yaml_value is False if setting.invert else bool(yaml_value)
         )
         return bool(cli) or yaml_sets
+
+    if setting.merge is Merge.SWITCH_OR_PATH:
+        # Switching the option on must not erase the file the other side
+        # named, and the command line's name comes first.
+        for value in (cli, yaml_value if has_yaml else None):
+            if isinstance(value, str) and value:
+                return value
+        return bool(cli) or (has_yaml and bool(yaml_value))
 
     if setting.merge is Merge.CONCAT:
         yaml_items = as_list(yaml_value) if has_yaml else []
