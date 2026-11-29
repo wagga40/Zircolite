@@ -837,6 +837,53 @@ def _timeline_outputs(args: argparse.Namespace) -> list[str]:
     return [args.timeline] if args.timeline and args.timeline != "-" else []
 
 
+def _named_paths(args: argparse.Namespace) -> dict[str, list[str]]:
+    """The paths this run was told to read or write, by the option that names them."""
+    named = {
+        "evtx": [args.evtx],
+        "ruleset": list(args.ruleset or ()),
+        "config": [args.config],
+        "yaml_config": [args.yaml_config],
+        "timeline_config": [args.timeline_config],
+        "dbfile": [args.dbfile],
+        "performance_json": [args.performance_json],
+        "timeline": _timeline_outputs(args),
+        "templateOutput": _template_outputs(args),
+    }
+    if not args.nolog:
+        named["outfile"] = [args.outfile]
+        named["logfile"] = [args.logfile]
+    return {dest: [path for path in paths if isinstance(path, str) and path] for dest, paths in named.items()}
+
+
+def _check_named_output(label: str, dest: str, args: argparse.Namespace) -> None:
+    """Refuse an output that would replace, or later be read as, something else the run names.
+
+    ``dest`` is the option holding the path: two options given the same file
+    are told apart by it, where comparing the paths alone would let both pass.
+    """
+    named = _named_paths(args)
+    path = named[dest][0]
+    try:
+        target = Path(path).resolve()
+        others = {Path(other).resolve() for name, paths in named.items() if name != dest for other in paths}
+        if target in others:
+            problem = "is also another input, ruleset or output of this run"
+            hint = "Write it to a separate file."
+        elif target.is_dir() or not target.parent.is_dir():
+            problem = "must name a file in an existing directory"
+            hint = "Create the directory, or name a file in one."
+        elif (source := Path(args.evtx).resolve()).is_dir() and target.is_relative_to(source):
+            problem = "is inside the input directory, where a later run would read it as events"
+            hint = "Write it outside the logs."
+        else:
+            return
+    except (TypeError, ValueError, OSError) as exc:
+        problem, hint = f"cannot be used: {exc}", ""
+    print_error_panel("Invalid Output Path", f"The {label} {literal(path)} {problem}.", hint)
+    sys.exit(2)
+
+
 def _timeline_flags_given(args: argparse.Namespace) -> list[str]:
     """The flags depending on ``--timeline`` typed on the command line.
 
@@ -2074,19 +2121,7 @@ def _main(memory_tracker, start_time) -> None:
     else:
         memory_tracker.sample()
     if args.performance_json is not None:
-        try:
-            report_path = Path(args.performance_json).resolve()
-            protected = [args.evtx, args.config, args.yaml_config, args.outfile, args.dbfile, args.logfile]
-            protected.extend(flatten_groups(args.ruleset))
-            if any(report_path == Path(path).resolve() for path in protected if path):
-                raise ValueError("performance report must be separate from inputs, rules and other outputs")
-            source = Path(args.evtx).resolve()
-            if source.is_dir() and report_path.is_relative_to(source):
-                raise ValueError("performance report must be outside the input directory")
-            if not report_path.parent.is_dir() or report_path.is_dir():
-                raise ValueError("performance report must name a file in an existing directory")
-        except (TypeError, ValueError, OSError) as exc:
-            quit_on_error(f"Invalid --performance-json: {exc}", logger)
+        _check_named_output("performance report", "performance_json", args)
 
     package_spool = _prepare_package(args, rulesets_manager.rulesets, logger) if args.package else None
     timeline_spool = (_prepare_timeline(args, rulesets_manager.rulesets, *timeline_choice, logger)

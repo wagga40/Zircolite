@@ -351,8 +351,37 @@ def test_report_cannot_overwrite_detection_output(corpus, tmp_path):
     output = tmp_path / "matches.json"
     output.write_text("preserve this")
     result = run_cli(corpus, tmp_path, "--performance-json", str(output))
-    assert result.returncode != 0
+    assert result.returncode == 2, result.stderr + result.stdout
     assert output.read_text() == "preserve this"
+
+
+@pytest.mark.parametrize("target", ["input_file", "ruleset", "logfile", "template_output",
+                                    "inside_input_dir", "missing_dir", "directory"])
+def test_report_path_conflict_exits_2(corpus, tmp_path, target):
+    inputs, rules = corpus
+    template_output = tmp_path / "splunk.json"
+    report = {
+        "input_file": inputs / "first.jsonl",
+        "ruleset": rules,
+        "logfile": tmp_path / "run.log",
+        "template_output": template_output,
+        "inside_input_dir": inputs / "metrics.json",
+        "missing_dir": tmp_path / "nowhere" / "metrics.json",
+        "directory": tmp_path,
+    }[target]
+    result = run_cli(corpus, tmp_path, "--performance-json", str(report),
+                     "--template", str(ROOT / "templates" / "exportForSplunk.tmpl"),
+                     "--templateOutput", str(template_output))
+    assert result.returncode == 2, result.stderr + result.stdout
+    assert "Invalid Output Path" in result.stdout + result.stderr
+
+
+def test_report_naming_the_ruleset_leaves_it_untouched(corpus, tmp_path):
+    _, rules = corpus
+    before = rules.read_bytes()
+    result = run_cli(corpus, tmp_path, "--performance-json", str(rules))
+    assert result.returncode == 2, result.stderr + result.stdout
+    assert rules.read_bytes() == before
 
 
 def test_partial_ingestion_is_recorded(corpus, tmp_path):
