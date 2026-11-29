@@ -1568,7 +1568,7 @@ def _run_processing(
             and not args.unified_db and not args.no_parallel and not force_sequential):
         use_parallel = True
     if work_list is not None and not (use_parallel and stats.get("executor") == "process"):
-        # No process pool for its slices: the file is read whole, as before.
+        # No process pool for its slices: the file is read whole.
         work_list = None
         use_parallel = False
     if use_parallel:

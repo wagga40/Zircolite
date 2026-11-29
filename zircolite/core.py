@@ -395,8 +395,8 @@ class ZircoliteCore:
         self._auto_index_applied = False
         self.strict_evtx = proc.strict_evtx
         self.evtx_threads = proc.evtx_threads
-        # Fields the admitted rules of the loaded ruleset declare (see _declared_fields)
-        self._declarations: tuple[tuple[int, int], dict[bytes, Any]] = ((0, 0), {})
+        # (ruleset list, its length, fields each set of its admitted rules declares)
+        self._declarations: tuple[list | None, int, dict[bytes, Any]] = (None, 0, {})
         # Rules whose SQL cannot run at all, by title: reported once, then counted
         # in the summary so a broken rule is never mistaken for a quiet one
         self.rules_in_error: dict[str, str] = {}
@@ -930,10 +930,10 @@ class ZircoliteCore:
         these rules among the loaded ones, so a worker reads them once for all
         the databases that admit the same rules.
         """
-        ruleset = (id(self.ruleset), len(self.ruleset))
-        if self._declarations[0] != ruleset or len(self._declarations[1]) > 64:
-            self._declarations = (ruleset, {})
-        known = self._declarations[1]
+        loaded, size, known = self._declarations
+        if loaded is not self.ruleset or size != len(self.ruleset) or len(known) > 64:
+            known = {}
+            self._declarations = (self.ruleset, len(self.ruleset), known)
         if key is not None and key in known:
             return known[key]
         declared: dict[str, str] | bool | None = {}
@@ -1861,8 +1861,8 @@ class ZircoliteCore:
                         progress_callback(i + 1, total_rules)
                     elif (report is not None and not _disable
                           and (rule_results is not None or not (i + 1) % 32 or i + 1 == total_rules)):
-                        # A report redraws a line or writes shared memory: one
-                        # per rule would be much of what a small database costs.
+                        # A report redraws the progress line: one per rule
+                        # would be much of what a small database costs.
                         report("rules", i + 1, total_rules, item=source_label)
 
                     if rule_results is not None:

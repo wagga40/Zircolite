@@ -10,6 +10,7 @@ import sqlite3
 import sys
 import threading
 from collections import OrderedDict, defaultdict
+from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -520,7 +521,7 @@ def _bind_equalities(expression: Any, text_columns: set[str]) -> Any:
     return _combine(kind, tuple(_bind_equalities(node, text_columns) for node in value))
 
 
-def _equality_columns(expression):
+def _equality_columns(expression: Any) -> Iterator[str]:
     kind, value = expression
     if kind == "equality":
         yield value[0]
@@ -549,7 +550,7 @@ _AUTOMATA_LOCK = threading.Lock()
 _AUTOMATA_CHARS = 600_000
 
 
-def forget_databases():
+def forget_databases() -> None:
     """Drop what earlier databases taught about the plans."""
     _EQUALITIES.clear()
     _BINDINGS.clear()
@@ -999,11 +1000,13 @@ class LiteralPrefilter:
             self.unbounded_bypasses += 1
             return sql
         if not candidates:
-            # _runnable_plan already compiled this WHERE clause on this
-            # connection, and a plan that failed there was never indexed, so
-            # compiling it again would find no new error. Most rules have no
-            # candidates in most files: compiling each one again would be most
-            # of the rule phase on many small files.
+            # _runnable_plan compiled this WHERE clause, on this connection
+            # or on one whose table had every column it names, and a plan
+            # that failed there was never indexed, so compiling it again
+            # would find no new error. No row holds what the rule needs
+            # either way. Most rules have no candidates in most files:
+            # compiling each one again would be most of the rule phase on
+            # many small files.
             self.accelerated += 1
             return NO_ROWS
         if len(candidates) >= BROAD_FRACTION * self._rows_within_bounds(plan.sql):

@@ -1100,7 +1100,7 @@ def analyze_files_and_recommend_mode(
 
     # Rule 1: Single file - no benefit from unified mode
     if file_count == 1:
-        if unit_count > 1:
+        if unit_count > 1 and parallel_recommended and resolved_executor == "process":
             return ("per-file", f"Single file, read as {unit_count} slices", stats)
         return ("per-file", "Single file detected", stats)
 

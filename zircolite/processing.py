@@ -1266,7 +1266,9 @@ def process_single_file_worker(
         core.load_ruleset_from_var(ctx.rulesets)
         core.full_results = []
 
-        progress_callback = None if slot is None else (lambda done, total: slot("rules", done, total))
+        # One write to the board per rule would be much of what a small database costs.
+        progress_callback = None if slot is None else (
+            lambda done, total: slot("rules", done, total) if not done % 32 or done == total else None)
         spool_output = spool_dir is not None
         file_results = []
         result_path = None

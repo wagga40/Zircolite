@@ -456,6 +456,11 @@ class TestAnalyzeFilesAndRecommendMode:
         assert stats["file_count"] == 1 and stats["total_size"] == path.stat().st_size
         assert stats["executor"] == "process"
         assert stats["parallel_recommended"] and stats["parallel_workers"] == 4
+        # One worker reads no slices side by side, and the panel must not say it does.
+        with patch("zircolite.utils.psutil.virtual_memory", return_value=vm), \
+             patch("zircolite.utils.os.cpu_count", return_value=8):
+            _, reason, stats = analyze_files_and_recommend_mode([path], "auto", max_workers=1, work_items=slices)
+        assert reason == "Single file detected" and stats["executor"] == "thread"
 
     def test_psutil_failure_fallback(self, tmp_path):
         """Cover lines 362-366: psutil failure fallback."""
