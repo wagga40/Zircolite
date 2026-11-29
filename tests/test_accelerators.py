@@ -297,6 +297,28 @@ def test_cython_ingestion_matches_python_with_transforms(tmp_path):
     assert results[0] == results[1]
 
 
+@pytest.mark.parametrize("useless", [[], [None], [""], [None, ""], [0], [None, 0.0, "x"], [False]])
+def test_useless_values_drop_the_same_fields_on_both_backends(tmp_path, useless):
+    """A value is useless when the configured set holds it, whichever way the kernel finds that out."""
+    native("zircolite._flatten_native")
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"exclusions": [], "useless": useless, "mappings": {}, "alias": {"Image": "img"},
+                                  "split": {}, "transforms_enabled": False, "transforms": {}}))
+    values = {"Null": None, "Empty": "", "Zero": 0, "Float": 0.0, "Text": "x", "Other": "kept", "Flag": False,
+              "One": 1, "Image": "", "List": []}
+    flattened = []
+    for backend in ("python", "cython"):
+        processor = StreamingEventProcessor(str(config), argparse.Namespace(),
+                                            ProcessingConfig(flatten_backend=backend))
+        flattened.append(processor._flatten_event({"Event": dict(values)}, "events.json"))
+    assert flattened[0] == flattened[1]
+    expected = {name: ("false" if value is False else "[]" if value == [] else value) for name, value in values.items()}
+    kept = {name: value for name, value in expected.items() if value not in useless}
+    if "Image" in kept:
+        kept["img"] = kept["Image"]
+    assert flattened[0] == {**kept, "OriginalLogfile": "events.json"}
+
+
 def test_path_trie_keeps_paths_apart_on_both_backends(monkeypatch):
     """The kernel caches each field path in a trie; its answers must not depend on it.
 

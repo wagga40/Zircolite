@@ -304,36 +304,6 @@ def _field_path_plan(field_paths: tuple) -> dict:
     return {key: tuple(entries) for key, entries in plan.items()}
 
 
-def _join_unnamed_event_data(event_dict: Any) -> None:
-    """Store an event's unnamed ``<Data>`` values as one string, in place.
-
-    Application-log sources such as MsiInstaller, MSSQL or classic
-    PowerShell write their payload as unnamed ``<Data>`` elements, which
-    pyevtx-rs reads as ``{"#text": [...]}`` and the XML reader as a list.
-    Flattened as they are, either would become the repr of a Python list,
-    with every backslash doubled, which rules on ``Data`` cannot match
-    reliably. The values are joined with newlines instead: every such rule
-    tests ``Data|contains``, which then holds when any one value does.
-    Message gets the same text unless the event has one of its own, for the
-    rules that read it there.
-    """
-    event = event_dict.get("Event") if isinstance(event_dict, dict) else None
-    section = event.get("EventData") if isinstance(event, dict) else None
-    if not isinstance(section, dict):
-        return
-    data = section.get("Data")
-    if isinstance(data, dict) and data.keys() == {"#text"}:
-        data = data["#text"]
-        values = data if isinstance(data, list) else [data]
-    elif isinstance(data, list):
-        values = data
-    else:
-        return
-    joined = "\n".join("" if value is None else str(value) for value in values)
-    section["Data"] = joined
-    section.setdefault("Message", joined)
-
-
 class StrictParseError(Exception):
     """A parse error that --strict asked us to stop on.
 
@@ -373,14 +343,6 @@ def marks_degraded(label: str):
 
     return decorate
 
-# SQLite matches column names whatever the case of their ASCII letters, and no other.
-_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
-
-
-def _populated(columns: Iterable[str]) -> frozenset[str]:
-    """The columns an event keyed by ``columns`` fills, however it spells them."""
-    return frozenset(column.translate(_ASCII_LOWER) for column in columns)
-
 
 def _quote_identifier(name: str) -> str:
     """Quote a SQL identifier, escaping embedded double quotes.
@@ -412,6 +374,14 @@ _MAX_SHAPE_INSERTS = 4096
 # Past these, grouping the prefilter scan by source would not pay off.
 _MAX_SOURCES_PER_SHAPE = 128
 _MAX_SOURCE_SHAPES = 256
+
+# SQLite matches column names whatever the case of their ASCII letters, and no other.
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _populated(columns: Iterable[str]) -> frozenset[str]:
+    """The columns an event keyed by ``columns`` fills, however it spells them."""
+    return frozenset(column.translate(_ASCII_LOWER) for column in columns)
 
 
 def _source_getter(columns: Iterable[str]) -> Callable[[dict], tuple]:
@@ -1495,7 +1465,6 @@ class StreamingEventProcessor:
         # Keyword search reads the source values, before mapping, exclusions
         # and transforms change them.
         text = self._source_values(event_dict) if self.fulltext_capture else None
-        _join_unnamed_event_data(event_dict)
         flat = self._flatten_impl(self, event_dict, filename)
         if flat is not None and text is not None:
             reserved = [key for key in flat if key.lower() == FIELD]
