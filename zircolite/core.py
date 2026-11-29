@@ -153,6 +153,19 @@ class _RegexTimeouts:
             )
 
 
+# What a run reports once for all its databases. A worker's own copy is
+# marked, so only the main process's total reaches the user.
+SUMMARY: dict[str, Any] = {"extra": {"summary": True}}
+
+
+def regex_timeout_warning(counts: dict[str, int]) -> str:
+    """The one warning a run prints for events its rule regexes gave up on."""
+    return (
+        f"[yellow]   [!] {sum(counts.values())} event(s) exceeded the {REGEX_TIMEOUT_SECONDS:g}s "
+        f"regex limit in {len(counts)} rule(s) and were treated as not matching[/]"
+    )
+
+
 def _uncompilable_regex(query: str) -> str | None:
     """Why ``query``'s REGEXP patterns cannot compile, or None if they all can.
 
@@ -1890,15 +1903,10 @@ class ZircoliteCore:
                 shown = ", ".join(names[:3]) + (" ..." if len(names) > 3 else "")
                 self.logger.warning(
                     f"[yellow]   [!] {len(names)} rule(s) could not be evaluated and "
-                    f"matched nothing: {shown} (use --debug for the SQL error)[/]"
+                    f"matched nothing: {shown} (use --debug for the SQL error)[/]", **SUMMARY,
                 )
             if self.regex_timeouts:
-                total = sum(self.regex_timeouts.values())
-                self.logger.warning(
-                    f"[yellow]   [!] {total} event(s) exceeded the {REGEX_TIMEOUT_SECONDS:g}s "
-                    f"regex limit in {len(self.regex_timeouts)} rule(s) and were treated "
-                    f"as not matching[/]"
-                )
+                self.logger.warning(regex_timeout_warning(self.regex_timeouts), **SUMMARY)
         finally:
             # Close output file handle if needed (always run, including on exception)
             if self._prefilter is not None:
@@ -2272,7 +2280,7 @@ class ZircoliteCore:
             new_rounded = processor.rounded_integer_fields - self.rounded_integer_fields
             if new_rounded:
                 self.rounded_integer_fields |= new_rounded
-                self.logger.warning(rounded_integer_warning(new_rounded))
+                self.logger.warning(rounded_integer_warning(new_rounded), **SUMMARY)
 
             # Create index after all data is inserted
             self.logger.info("[+] Creating indexes")

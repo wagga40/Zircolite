@@ -180,10 +180,19 @@ class TestCreateZircoliteCore:
 class TestCreateWorkerCore:
     """Tests for create_worker_core."""
 
-    def test_creates_silent_logger(self, dummy_ctx):
+    def test_creates_silent_logger(self, dummy_ctx, capsys):
+        """A worker prints nothing and keeps its warnings, summaries apart, for the main process."""
         core = create_worker_core(dummy_ctx, worker_id=0)
-        # Silent loggers have level above CRITICAL
-        assert core.logger.level > logging.CRITICAL
+        core.logger.error("an error")
+        core.logger.warning("a warning")
+        core.logger.warning("a warning")
+        core.logger.warning("a total the main process draws up", extra={"summary": True})
+        core.logger.info("progress")
+        captured = capsys.readouterr()
+        assert captured.out == "" and captured.err == ""
+        assert not core.logger.propagate
+        kept = [handler.messages for handler in core.logger.handlers if hasattr(handler, "messages")]
+        assert kept == [["a warning"]]
         core.close()
 
     def test_worker_cores_are_independent(self, dummy_ctx):
@@ -624,6 +633,64 @@ class TestProcessSingleFileWorker:
         assert event_count == 1
         assert file_data["results"] == []
         assert file_data["events"] == 1
+
+
+class TestWorkerWarnings:
+    """A worker logs nowhere, several share one terminal; what it warned about still reaches the user."""
+
+    RUNAWAY: ClassVar[list[dict]] = [{"title": "Runaway Rule", "id": "runaway", "level": "high", "tags": [],
+                                      "rule": ["SELECT * FROM logs WHERE CommandLine REGEXP '(?:a|aa)+$'"]}]
+
+    @staticmethod
+    def _warnings(tmp_path, make_processing_context, default_args_config, test_logger, rules, events):
+        files = []
+        for index, event in enumerate(events):
+            path = tmp_path / f"events{index}.json"
+            path.write_text(json.dumps(event) + "\n")
+            files.append(path)
+        lines: list[str] = []
+        handler = logging.Handler(logging.WARNING)
+        handler.emit = lambda record: lines.append(record.getMessage())
+        test_logger.addHandler(handler)
+        try:
+            default_args_config.parallel_workers = 2
+            default_args_config.executor = "thread"
+            ctx = make_processing_context(rulesets=rules, outfile=str(tmp_path / "out.json"), no_output=False,
+                                          retain_results=False)
+            process_parallel_streaming(ctx, files, "json", None, default_args_config, recommended_workers=2)
+        finally:
+            test_logger.removeHandler(handler)
+        return lines
+
+    def test_a_field_that_cannot_be_split_is_reported_once(
+        self, tmp_path, make_processing_context, default_args_config, test_logger, sample_ruleset,
+    ):
+        # The fixture splits Hashes on "," and "=", which a number cannot be.
+        events = [{"Event": {"System": {"EventID": 1}, "EventData": {"Hashes": 5}}}] * 2
+        lines = self._warnings(tmp_path, make_processing_context, default_args_config, test_logger,
+                               sample_ruleset, events)
+        told = [line for line in lines if "Cannot split field" in line]
+        assert len(told) == 1 and "Hashes" in told[0]
+        assert "2 databases" in told[0]
+
+    def test_a_regex_that_gave_up_is_reported_with_its_total(
+        self, tmp_path, make_processing_context, default_args_config, test_logger, monkeypatch,
+    ):
+        import zircolite.core as core_module
+
+        monkeypatch.setattr(core_module, "REGEX_TIMEOUT_SECONDS", 0.05)
+        events = [{"Event": {"System": {"EventID": 1}, "EventData": {"CommandLine": "a" * 80 + "b"}}}] * 2
+        lines = self._warnings(tmp_path, make_processing_context, default_args_config, test_logger,
+                               self.RUNAWAY, events)
+        assert len([line for line in lines if "regex exceeded" in line and "Runaway Rule" in line]) == 1
+        assert len([line for line in lines if "2 event(s) exceeded the 0.05s regex limit in 1 rule(s)" in line]) == 1
+
+    def test_a_quiet_run_adds_no_line(
+        self, tmp_path, make_processing_context, default_args_config, test_logger, sample_ruleset,
+    ):
+        events = [{"Event": {"System": {"EventID": 1}, "EventData": {"CommandLine": "notepad.exe"}}}] * 2
+        assert self._warnings(tmp_path, make_processing_context, default_args_config, test_logger,
+                              sample_ruleset, events) == []
 
 
 # =============================================================================

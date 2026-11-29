@@ -56,7 +56,7 @@ from .console import (
     print_section,
     sort_key_severity,
 )
-from .core import ZircoliteCore
+from .core import ZircoliteCore, regex_timeout_warning
 from .evtx_slices import SLICE_CHUNKS, SLICE_RECORDS, EvtxSlice, plan_files, slot_counts
 from .exports import ExportError, ExportPart, ExportPartRecord, ExportSpool
 from .extractor import EvtxExtractor
@@ -219,9 +219,38 @@ def create_zircolite_core(
     return ZircoliteCore(ctx.config, proc_config, logger=ctx.logger)
 
 
+class _WorkerWarnings(logging.Handler):
+    """What a worker would have told the user, kept for the main process to print.
+
+    Workers share one terminal, so their loggers write nowhere. A warning
+    still says that a rule or a field did not do what was asked of it, and
+    travels back with the database's result. A summary the main process draws
+    up for the whole run (``core.SUMMARY``) is left to it.
+    """
+
+    LIMIT = 20
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.messages: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.levelno != logging.WARNING or getattr(record, "summary", False):
+            return
+        message = record.getMessage()
+        if message not in self.messages and len(self.messages) < self.LIMIT:
+            self.messages.append(message)
+
+
+def _worker_warnings(core: ZircoliteCore) -> _WorkerWarnings | None:
+    return next((handler for handler in core.logger.handlers if isinstance(handler, _WorkerWarnings)), None)
+
+
 def create_worker_core(ctx: ProcessingContext, worker_id: int) -> ZircoliteCore:
-    """Create a ``ZircoliteCore`` with a silent logger for parallel workers."""
+    """Create a ``ZircoliteCore`` for a parallel worker: its logger prints nothing and keeps its warnings."""
     silent_logger = create_silent_logger(f"zircolite_worker_{worker_id}")
+    silent_logger.setLevel(logging.WARNING)
+    silent_logger.addHandler(_WorkerWarnings())
     proc_config = ProcessingConfig(
         time_after=ctx.time_after_str,
         time_before=ctx.time_before_str,
@@ -1173,6 +1202,11 @@ def process_single_file_worker(
 
         core = thread_local.core
         core.metrics = metrics
+        warnings = _worker_warnings(core)
+        if warnings is not None:
+            warnings.messages.clear()
+        # A worker's core counts for every database it has read.
+        timeouts_before = dict(core.regex_timeouts)
         if progress_board is not None and progress_files is not None:
             worker = progress_slot if progress_slot is not None else thread_local.worker_id
             slot = progress_board.slot(worker, progress_files.get(str(log_file), -1))
@@ -1316,6 +1350,10 @@ def process_single_file_worker(
             # the end of its run is discarded; carry it out for aggregation.
             "rules_in_error": dict(core.rules_in_error),
             "rounded_integer_fields": sorted(core.rounded_integer_fields),
+            "regex_timeouts": {title: count - timeouts_before.get(title, 0)
+                               for title, count in core.regex_timeouts.items()
+                               if count > timeouts_before.get(title, 0)},
+            "warnings": list(warnings.messages) if warnings is not None else [],
             "performance": core.metrics.data,
             "package_part": package_record,
             "package_error": package_error or finish_error,
@@ -1958,10 +1996,21 @@ def process_parallel_streaming(
 
     rules_in_error: dict = {}
     rounded_fields: set[str] = set()
+    regex_timeouts: dict[str, int] = {}
+    # What workers warned about, with the number of databases that did.
+    worker_warnings: dict[str, int] = {}
     for file_data in results_list:
         if isinstance(file_data, dict):
             rules_in_error.update(file_data.get("rules_in_error") or {})
             rounded_fields.update(file_data.get("rounded_integer_fields") or ())
+            for title, count in (file_data.get("regex_timeouts") or {}).items():
+                regex_timeouts[title] = regex_timeouts.get(title, 0) + count
+            for message in file_data.get("warnings") or ():
+                worker_warnings[message] = worker_warnings.get(message, 0) + 1
+    for message, count in worker_warnings.items():
+        ctx.logger.warning(message if count == 1 else f"{message} [dim]({count} databases)[/]")
+    if regex_timeouts:
+        ctx.logger.warning(regex_timeout_warning(regex_timeouts))
     if rounded_fields:
         ctx.logger.warning(rounded_integer_warning(rounded_fields))
     if rules_in_error:
