@@ -57,7 +57,7 @@ from .console import (
     sort_key_severity,
 )
 from .core import ZircoliteCore
-from .evtx_slices import SLICE_RECORDS, EvtxSlice, plan_files, slot_counts
+from .evtx_slices import SLICE_CHUNKS, SLICE_RECORDS, EvtxSlice, plan_files, slot_counts
 from .exports import ExportError, ExportPart, ExportPartRecord, ExportSpool
 from .extractor import EvtxExtractor
 from .formats import format_by_name
@@ -1620,17 +1620,17 @@ def _work_items(ctx: ProcessingContext, input_type: str, file_list: list[Path],
     file, which takes seconds on a large corpus that is not cached, so
     ``report`` shows the bytes scanned so far.
     """
-    records = SLICE_RECORDS
+    records, chunks = SLICE_RECORDS, SLICE_CHUNKS
     if not _slicing_possible(ctx, input_type):
         return list(file_list)
-    slots = slot_counts(file_list, records)
+    slots = slot_counts(file_list, records, chunks)
     if not any(slots) or not _rules_per_row(ctx):
         return list(file_list)
     if report is not None:
         report("slicing")
     progress = None if report is None else partial(_planning_progress, report, len(file_list))
     items: list[Any] = []
-    plans = plan_files(file_list, records=records, progress=progress, slots=slots)
+    plans = plan_files(file_list, records=records, progress=progress, slots=slots, chunks=chunks)
     for path, slices in zip(file_list, plans, strict=True):
         items.extend(slices or [path])
     return items

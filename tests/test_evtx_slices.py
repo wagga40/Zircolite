@@ -24,6 +24,7 @@ from zircolite.evtx_slices import (
     plan_files,
     plan_slices,
     slice_header,
+    slot_counts,
 )
 from zircolite.package_spool import rule_index
 from zircolite.processing import ProcessingContext, process_parallel_streaming
@@ -235,6 +236,31 @@ class TestPlan:
 
         assert plan_files([short, roomy], records=records) == [[], []]
         assert set(scanned) == {"roomy.evtx"}
+
+    def test_a_slice_closes_on_its_size_before_its_record_count(self, tmp_path):
+        """Bulky records fill a database long before 65,536 of them are read."""
+        path = _evtx(tmp_path / "bulky.evtx", [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5)])
+        slices = plan_slices(path, records=100, chunks=2)
+        assert [s.chunks for s in slices] == [(0, 1), (2, 3), (4,)]
+        assert [(s.row_id_base, s.records) for s in slices] == [(0, 2), (2, 2), (4, 1)]
+
+    def test_whichever_bound_comes_first_closes_the_slice(self, tmp_path):
+        path = _evtx(tmp_path / "mixed.evtx", [(1, 4), (5, 5), (6, 6), (7, 7), (8, 11), (12, 12)])
+        assert [s.chunks for s in plan_slices(path, records=4, chunks=2)] == [(0,), (1, 2), (3, 4), (5,)]
+        # Past the records every chunk holds, the size bound changes nothing.
+        assert plan_slices(path, records=4, chunks=6) == plan_slices(path, records=4)
+
+    def test_a_file_under_two_slices_of_either_kind_is_read_whole(self, tmp_path):
+        path = _evtx(tmp_path / "three.evtx", [(1, 1), (2, 2), (3, 3)])
+        assert plan_slices(path, records=100, chunks=2) == []
+        assert [s.chunks for s in plan_slices(path, records=100, chunks=1)] == [(0,), (1,), (2,)]
+
+    def test_a_file_big_enough_for_two_slices_by_size_is_scanned(self, tmp_path):
+        short = _evtx(tmp_path / "short.evtx", [(1, 2), (3, 4), (5, 6)])
+        roomy = _evtx(tmp_path / "roomy.evtx", [(1, 2), (3, 4), (5, 6), (7, 8)])
+        records = 10 * MAX_CHUNK_RECORDS
+        assert slot_counts([short, roomy], records) == [0, 0]
+        assert slot_counts([short, roomy], records, chunks=2) == [0, 4]
 
     def test_a_stop_leaves_every_file_whole(self, tmp_path, monkeypatch):
         from zircolite import evtx_slices
