@@ -9,12 +9,14 @@ import logging
 import sys
 from itertools import permutations
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from zircolite import ProcessingConfig, ZircoliteCore, load_field_mappings
+from zircolite.streaming import StreamingEventProcessor
 
 
 class TestLoadFieldMappingsJSON:
@@ -351,3 +353,84 @@ class TestShippedEcsColumns:
         finally:
             core.close()
         assert stored == {(file["path"], None), (None, question["name"])}
+
+
+class TestShippedEcsComponentColumns:
+    """The parts of an ECS path or query name keep a column of their own."""
+
+    SHIPPED = Path(__file__).parent.parent / "config" / "config.yaml"
+    FILE: ClassVar[dict[str, str]] = {
+        "path": "C:\\Temp\\demo\\report.txt", "name": "report.txt", "directory": "C:\\Temp\\demo",
+    }
+    QUESTION: ClassVar[dict[str, str]] = {"name": "files.corp.example.com", "registered_domain": "example.com"}
+    FILE_COLUMNS = "TargetFileName, EcsFileName, EcsFileDirectory"
+    QUESTION_COLUMNS = "QueryName, EcsDnsRegisteredDomain"
+
+    def _store(self, tmp_path, test_logger, events, columns):
+        source = tmp_path / "events.json"
+        source.write_text("".join(json.dumps(event) + "\n" for event in events))
+        core = ZircoliteCore(str(self.SHIPPED), ProcessingConfig(no_output=True, disable_progress=True),
+                             logger=test_logger)
+        try:
+            core.run_streaming([str(source)], input_type="json")
+            return core.db_connection.execute(f"SELECT {columns} FROM logs ORDER BY row_id").fetchall()
+        finally:
+            core.close()
+
+    def test_every_key_order_stores_every_part(self, tmp_path, test_logger):
+        file_orders = [dict(order) for order in permutations(self.FILE.items())]
+        question_orders = [dict(order) for order in permutations(self.QUESTION.items())]
+        events = [{"file": order} for order in file_orders]
+        events += [{"dns": {"question": order}} for order in question_orders]
+
+        rows = self._store(tmp_path, test_logger, events, f"{self.FILE_COLUMNS}, {self.QUESTION_COLUMNS}")
+
+        whole_file = (self.FILE["path"], self.FILE["name"], self.FILE["directory"], None, None)
+        whole_question = (None, None, None, self.QUESTION["name"], self.QUESTION["registered_domain"])
+        assert rows == [whole_file] * len(file_orders) + [whole_question] * len(question_orders)
+
+    def test_dotted_keys_map_like_nested_ones(self, tmp_path, test_logger):
+        event = {f"file.{key}": value for key, value in self.FILE.items()}
+        event |= {f"dns.question.{key}": value for key, value in self.QUESTION.items()}
+
+        rows = self._store(tmp_path, test_logger, [event], f"{self.FILE_COLUMNS}, {self.QUESTION_COLUMNS}")
+
+        assert rows == [(self.FILE["path"], self.FILE["name"], self.FILE["directory"],
+                         self.QUESTION["name"], self.QUESTION["registered_domain"])]
+
+    def test_a_part_alone_fills_only_its_own_column(self, tmp_path, test_logger):
+        # The whole-value columns stay empty: a rule on TargetFileName or
+        # QueryName needs a source that records the whole value.
+        events = [
+            {"file": dict(self.FILE)},
+            {"dns": {"question": dict(self.QUESTION)}},
+            {"file": {"name": "ntds.dit"}},
+            {"dns": {"question": {"registered_domain": "ufile.io"}}},
+        ]
+
+        rows = self._store(tmp_path, test_logger, events, f"{self.FILE_COLUMNS}, {self.QUESTION_COLUMNS}")
+
+        assert rows[2:] == [(None, "ntds.dit", None, None, None), (None, None, None, None, "ufile.io")]
+
+    def test_file_name_leaves_the_event_data_name_alone(self, tmp_path, test_logger):
+        # An unmapped file.name would be stored under its last key, "name",
+        # which SQLite treats as the same column as Name.
+        event_data = {"winlog": {"event_data": {"Name": "AnyDesk"}}}
+        file = {"file": {"name": "Other"}}
+        events = [event_data | file, file | event_data]
+
+        rows = self._store(tmp_path, test_logger, events, "Name, EcsFileName")
+
+        assert rows == [("AnyDesk", "Other"), ("AnyDesk", "Other")]
+
+    def test_file_transforms_read_the_whole_path(self, default_args_config, test_logger):
+        default_args_config.json_input = True
+        default_args_config.transform_categories = ["file"]
+        processor = StreamingEventProcessor(
+            config_file=str(self.SHIPPED), args_config=default_args_config, logger=test_logger
+        )
+        file = {"path": "C:\\Temp\\my%20report.txt", "name": "my%20report.txt", "directory": "C:\\Temp"}
+
+        for order in permutations(file.items()):
+            flat = processor._flatten_event({"file": dict(order)}, "events.json")
+            assert flat["TargetFileName_URLDecoded"] == "C:\\Temp\\my report.txt"

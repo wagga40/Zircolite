@@ -847,6 +847,15 @@ split:                    # parse key=value strings into separate fields
   simple column names.
 - **Aliases** copy a field and keep the original. They apply to raw and mapped names, not to
   fields made by splitting. The shipped file defines none.
+- **One value per column.** When two fields of an event land in the same column, the order of
+  the event's keys decides which value is kept. An unmapped nested field is stored under its
+  last key, and column names ignore case, so `file.name` left unmapped would share `Name`
+  with `winlog.event_data.Name`. The shipped ECS mappings give each value its own column:
+  `file.path` → `TargetFileName` (spelled as in EVTX), `file.name` → `EcsFileName`,
+  `file.directory` → `EcsFileDirectory`, `dns.question.name` → `QueryName`,
+  `dns.question.registered_domain` → `EcsDnsRegisteredDomain`. A record that carries only a
+  file name or a registered domain leaves `TargetFileName` or `QueryName` empty, so rules on
+  those fields do not see it.
 - **Empty values are kept.** An event with `"ParentCommandLine": ""`, or an empty `<Data>`
   element in EVTX and XML, stores an empty string: `ParentCommandLine: ''` and
   `ParentCommandLine|exists: true` match it, and `ParentCommandLine: null` matches only

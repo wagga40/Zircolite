@@ -400,7 +400,10 @@ mappings:
 # --- ECS / WINLOGBEAT / ELASTIC AGENT MAPPINGS ---
 # ECS Mapping from https://github.com/Maspital
 # DNS & Network
+  # A column keeps one value per event, and the event's key order decides which,
+  # so the parts ECS derives from a whole value get columns of their own.
   dns.question.name: QueryName
+  dns.question.registered_domain: EcsDnsRegisteredDomain
   dns.answers.data: QueryResults
   dns.resolved_ip: DestinationIp
   network.protocol: Protocol
@@ -412,6 +415,8 @@ mappings:
   file.pe.imphash: Imphash
   file.pe.original_file_name: OriginalFileName
   file.path: TargetFileName
+  file.name: EcsFileName
+  file.directory: EcsFileDirectory
   
   # Process (ECS)
   process.command_line: CommandLine
