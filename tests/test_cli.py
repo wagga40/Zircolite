@@ -4925,8 +4925,9 @@ class TestSummaryCountsDistinctRules:
     def test_full_summary_counts_matches_without_repeating_rule_titles(self, capsys):
         from zircolite.utils import MemoryTracker
 
+        # A second in the past: Windows' clock can make an instant run last 0.0s, which has no throughput.
         zircolite_script.print_stats(
-            MemoryTracker(logger=logging.getLogger("test")), time.time(),
+            MemoryTracker(logger=logging.getLogger("test")), time.time() - 1,
             all_results=[
                 {"title": "Common", "rule_level": "medium", "count": 12},
                 {"title": "Rare", "rule_level": "critical", "count": 1, "result_type": "correlation"},

@@ -91,7 +91,8 @@ def test_a_time_that_does_not_parse_is_written_as_text_as_in_the_detection_timel
                           rule_keys=rule_index(RULES), scope="all")
     with closing(sqlite3.connect(":memory:")) as db:
         db.execute("CREATE TABLE logs(row_id INTEGER PRIMARY KEY, SystemTime REAL, Data TEXT)")
-        db.execute("INSERT INTO logs VALUES (1, 1.5e300, 'one')")
+        # Bound, not written as SQL: SQLite's own parse of 1.5e300 is a few ulps off on Windows.
+        db.execute("INSERT INTO logs VALUES (1, ?, 'one')", (1.5e300,))
         part = AllEventsPart(spool, db, ["/a/log"])
         record = part.finish()
 

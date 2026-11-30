@@ -123,7 +123,8 @@ def test_step_line_preserves_counts_when_the_bar_has_no_total():
 def test_long_name_leaves_room_for_rule_count(monkeypatch):
     import zircolite.progress as progress
 
-    display = Console(width=60, height=24, color_system=None)
+    # A legacy Windows console is one column narrower than the width it is given.
+    display = Console(width=60, height=24, color_system=None, legacy_windows=False)
     monkeypatch.setattr(progress, "console", display)
     with Steps(disable=False) as steps:
         steps("rules", 100, 1000, item="Microsoft-Windows-TerminalServices-RemoteConnectionManager%4Operational.evtx")
