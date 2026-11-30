@@ -575,7 +575,7 @@ def _build_restricted_builtins() -> dict:
     # needs and which is not part of the documented sandbox.
     del builtins["random"], builtins["whrandom"]
     # Pure functions RestrictedPython leaves out that the shipped transforms use.
-    for name in ("all", "any", "dict", "enumerate", "filter", "iter", "map",
+    for name in ("all", "any", "bytes", "dict", "enumerate", "filter", "iter", "map",
                  "max", "min", "next", "reversed", "sum"):
         builtins.setdefault(name, getattr(_py_builtins, name))
     # Last, so nothing above can put a real module or plain getattr back:
