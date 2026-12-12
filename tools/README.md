@@ -199,11 +199,10 @@ apart from builds and test runs.
 
 ## tool-benchmark.py
 
-Times Zircolite against [Hayabusa](https://github.com/Yamato-Security/hayabusa),
-[Chainsaw](https://github.com/WithSecureLabs/chainsaw) and
-[RSigma](https://github.com/timescale/rsigma) on the same logs, each at its own defaults
-with its own rules. It measures what a user gets out of the box, not rule-for-rule engine
-speed. The results and their caveats are in [docs/Benchmark.md](../docs/Benchmark.md).
+Times Zircolite against [Hayabusa](https://github.com/Yamato-Security/hayabusa) and
+[Chainsaw](https://github.com/WithSecureLabs/chainsaw) on the same logs. Each tool
+uses its own defaults and rules. See [the benchmark](../docs/Benchmark.md) for
+results and caveats.
 
 ```sh
 pdm run python tools/tool-benchmark.py --events /path/to/evtx \
@@ -214,10 +213,6 @@ pdm run python tools/tool-benchmark.py --events /path/to/evtx \
     --chainsaw-sigma /opt/sigma/rules-threat-hunting \
     --chainsaw-rules /opt/chainsaw/rules \
     --chainsaw-mapping /opt/chainsaw/mappings/sigma-event-logs-all.yml \
-    --rsigma /opt/rsigma/rsigma \
-    --rsigma-sigma /opt/sigma/rules \
-    --rsigma-sigma /opt/sigma/rules-emerging-threats \
-    --rsigma-sigma /opt/sigma/rules-threat-hunting \
     --idle-cores 1
 ```
 
@@ -229,16 +224,7 @@ pdm run python tools/tool-benchmark.py --events /path/to/evtx \
   current rules; the script never does.
 - Chainsaw needs a mapping file and at least one of `--chainsaw-sigma` (repeatable) and
   `--chainsaw-rules`.
-- RSigma needs at least one `--rsigma-sigma` (repeatable) and a build with its `evtx`
-  feature, as the release binaries are. It ships no rules and yields each EVTX record in the
-  nested shape of its XML, which Sigma rules do not name, so before the first pass the
-  script copies the Windows detection rules whose log source it can route, and writes a jq
-  filter that lifts the record's fields to the top level and a pipeline that confines each
-  rule to its channels and event IDs. The routes come from the pySigma Sysmon and Windows
-  pipelines Zircolite's rulesets are built with. A rule they cannot route would run against
-  every event and is left out; the report counts the rules given and those left out.
-  RSigma reads one file per run, so it runs once per EVTX file, one file after another.
-- Any other tool can be left out. `--runs` (default 3) timed passes follow `--warmup`
+- Hayabusa and Chainsaw are optional. `--runs` (default 3) timed passes follow `--warmup`
   (default 1) unrecorded ones. The tools are interleaved and their order rotates every
   pass.
 - `--idle-cores N` makes each run wait until the machine has used fewer than N cores for

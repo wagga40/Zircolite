@@ -1,8 +1,8 @@
 # Benchmark
 
 Zircolite finished both Windows EVTX scans fastest and used the least CPU time.
-Its ten workers also used the most memory. RSigma used the least memory,
-about 105 MiB, processing one file at a time.
+Its ten workers also used the most memory. Chainsaw used the least on one
+channel (375 MiB) and Hayabusa on eleven (806 MiB).
 
 ![Median wall time by tool on one and eleven channels. Zircolite took 2.9 s and 16.9 s. The tables below give all results.](pics/benchmark.svg)
 
@@ -24,8 +24,7 @@ Zircolite kept 452,554 after filtering.
 |---|---:|---:|---:|---:|---:|
 | Zircolite | **2.9** (2.9–3.0) | **20.7** | 1,600 | 162,224 | 108 |
 | Hayabusa 4.5.2 | 19.9 (19.9–20.0) | 98.6 | 460 | 589,555 | 134 |
-| Chainsaw 2.18.1 | 48.1 (47.1–54.4) | 429.6 | 375 | 41,548 | 100 |
-| RSigma 0.30.0 | 35.0 (34.8–35.0) | 34.7 | **103** | 162,225 | 109 |
+| Chainsaw 2.18.1 | 48.1 (47.1–54.4) | 429.6 | **375** | 41,548 | 100 |
 
 ### Eleven channels
 
@@ -35,9 +34,8 @@ file (13.3 GiB). Zircolite kept 1,720,383 after filtering.
 | Tool | Wall time (s) | CPU (s) | Peak RSS (MiB) | Detections | Rules matched |
 |---|---:|---:|---:|---:|---:|
 | Zircolite | **16.9** (16.8–17.3) | **141.6** | 2,559 | 264,200 | 124 |
-| Hayabusa 4.5.2 | 102.2 (101.1–102.5) | 639.7 | 806 | 703,920 | 182 |
+| Hayabusa 4.5.2 | 102.2 (101.1–102.5) | 639.7 | **806** | 703,920 | 182 |
 | Chainsaw 2.18.1 | 179.2 (179.1–185.2) | 1,623.8 | 1,173 | 122,997 | 83 |
-| RSigma 0.30.0 | 268.7 (265.8–269.5) | 267.7 | **106** | 264,252 | 126 |
 
 Hayabusa's default channel filter can miss events in mixed-channel files.
 With `-A`, it took 109.6 s and found 711,188 detections from 211 rules.
@@ -93,11 +91,6 @@ flattening kernel. Both benchmarks sampled process-tree memory every 20 ms.
 | Zircolite | 4,529 | `rules_windows_merged.json` from SigmaHQ `5fe667d` |
 | [Hayabusa](https://github.com/Yamato-Security/hayabusa) | 4,691 | hayabusa-rules `c09d0a4` |
 | [Chainsaw](https://github.com/WithSecureLabs/chainsaw) | 3,641 | Built-in rules and mapped SigmaHQ `5fe667d` rules |
-| [RSigma](https://github.com/timescale/rsigma) | 2,863 | SigmaHQ `5fe667d` rules with known Windows log sources |
-
-The script includes RSigma's field mapping time. Zircolite and RSigma
-matched the same event counts for rules they shared. RSigma also ran
-[keyword rules](Usage.md#keyword-search) absent from Zircolite's bundled ruleset.
 
 Run each command once per input directory. See the [benchmark tools](https://github.com/wagga40/Zircolite/tree/master/tools)
 for the options to include the other tools.

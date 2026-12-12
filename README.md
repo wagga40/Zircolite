@@ -124,7 +124,7 @@ logs it came from. See [Zircolite Viewer](docs/Viewer.md).
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/pics/benchmark-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/pics/benchmark-light.svg">
-  <img alt="Median wall time in seconds on a 10-core M1 Max. On one channel, Zircolite took 2.9, Hayabusa 19.9, Chainsaw 48.1 and RSigma 35.0. On eleven channels, Zircolite took 16.9, Hayabusa 102.2, Chainsaw 179.2 and RSigma 268.7." src="docs/pics/benchmark-light.svg">
+  <img alt="Median wall time in seconds on a 10-core M1 Max. On one channel, Zircolite took 2.9, Hayabusa 19.9 and Chainsaw 48.1. On eleven channels, Zircolite took 16.9, Hayabusa 102.2 and Chainsaw 179.2." src="docs/pics/benchmark-light.svg">
 </picture>
 
 Zircolite finished both scans fastest and used the most memory. With ten
