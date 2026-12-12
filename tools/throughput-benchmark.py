@@ -125,12 +125,19 @@ def make_corpus(directory, scenario, events, files):
     return rules
 
 
-def fingerprint(path):
-    """Order-independent event multiset fingerprint, including duplicate counts."""
+def fingerprint(path, *, strict=False):
+    """Hash a multiset of events, or whole rule results when layouts are identical."""
     count, digest_sum = 0, 0
     # Verification runs in the harness after the measured CLI exits. A noisy
     # rule can hold far more than the ingestion parser's per-event size cap.
     for result in orjson.loads(path.read_bytes()):
+        if strict:
+            # Parallel files finish in arbitrary order. Within a result the order,
+            # row IDs, rule metadata and duplicate rows must all survive.
+            digest = hashlib.sha256(orjson.dumps(result, option=orjson.OPT_SORT_KEYS)).digest()
+            digest_sum = (digest_sum + int.from_bytes(digest, "big")) % (1 << 256)
+            count += len(result.get("matches", []))
+            continue
         for match in result.get("matches", []):
             canonical = [result.get("id"), result.get("title"),
                          {k: v for k, v in match.items() if k != "row_id"}]
@@ -311,12 +318,19 @@ def run_sampled(command, log, *, cwd=ROOT, temp_dir=None, package_dir=None, env=
 
 
 def measure(command, output, log, *, cwd=ROOT, temp_dir=None, performance_path=None,
-            export="json", artifact=None, env=None, verified_tables=None):
+            export="json", artifact=None, env=None, verified_tables=None, strict=False):
+    before = os.times()
     code, elapsed, peak, rss_scope, disk_peak = run_sampled(
         command, log, cwd=cwd, temp_dir=temp_dir, package_dir=artifact if export == "package" else None, env=env)
+    after = os.times()
+    cpu = (after.children_user - before.children_user + after.children_system - before.children_system
+           if os.name == "posix" else None)
     if code:
         raise RuntimeError(f"CLI exited {code}: {log.read_text(errors='replace')[-4000:]}")
-    count, digest = export_fingerprint("csv" if export == "csv" else "json", output, detections_only=True)
+    if export == "csv":
+        count, digest = export_fingerprint("csv", output, detections_only=True)
+    else:
+        count, digest = fingerprint(output, strict=strict)
     if export == "package":
         packages = list(artifact.glob("zircolite-package-*.zip"))
         if len(packages) != 1:
@@ -336,7 +350,7 @@ def measure(command, output, log, *, cwd=ROOT, temp_dir=None, performance_path=N
     metrics = json.loads(performance_path.read_text()) if performance_path else None
     if metrics and metrics["status"] != "complete":
         raise RuntimeError(f"Incomplete benchmark run: {metrics['status']}")
-    return {"seconds": elapsed, "peak_rss_mib": peak / 1024**2,
+    return {"seconds": elapsed, "cpu_seconds": cpu, "peak_rss_mib": peak / 1024**2,
             "visible_temp_peak_mib": disk_peak / 1024**2,
             "matches": count, "fingerprint": digest,
             "export_records": export_count, "export_fingerprint": export_digest,
@@ -356,6 +370,8 @@ def main():
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--passes", type=int, default=3)
     parser.add_argument("--warmup", type=int, default=0, help="Untimed passes per combination before measurement")
+    parser.add_argument("--strict-parity", action="store_true",
+                        help="Compare complete JSON results, row IDs, match order and ingestion counts per mode")
     parser.add_argument("--exports", nargs="+", choices=EXPORTS, default=["json"])
     parser.add_argument("--cache", choices=("warm", "cold", "off"), default="warm",
                         help="Isolated rule/viewer caches: reuse, clear each run, or disable")
@@ -401,6 +417,7 @@ def main():
         results: dict[str, list] = {result_key(*combo): [] for combo in combinations}
         expected: dict[str, tuple[int, str]] = {}
         expected_exports: dict[tuple[str, str], tuple[int, str]] = {}
+        expected_counts = {}
         verified_tables: dict = {}
         # Interleave modes to reduce bias from run order and warmed filesystem caches.
         for repeat in range(-args.warmup, args.passes):
@@ -462,11 +479,20 @@ def main():
                 if args.scenario == "transforms" and not args.events:
                     command.append("--all-transforms")
                 run = measure(command, output, log, cwd=cli_root, temp_dir=working, performance_path=metrics_path,
-                              export=export, artifact=artifact, env=env, verified_tables=verified_tables)
+                              export=export, artifact=artifact, env=env, verified_tables=verified_tables,
+                              strict=args.strict_parity)
                 if args.scenario in ("evtx-derived", "linux") and not args.events and not run["matches"]:
                     raise RuntimeError("Known-positive generated corpus produced no detections")
                 identity = run["matches"], run["fingerprint"]
                 family = "csv" if export == "csv" else "json"
+                if args.strict_parity:
+                    family = f"{mode}/{export}"
+                    metrics = run["performance"]
+                    if not metrics:
+                        raise RuntimeError("--strict-parity requires --performance-json support in both checkouts")
+                    counts = tuple(metrics[k] for k in ("events", "filtered_events", "time_filtered_events"))
+                    if counts != expected_counts.setdefault(family, counts):
+                        raise RuntimeError(f"Ingestion mismatch in {variant}/{mode}/{export}")
                 if identity != expected.setdefault(family, identity):
                     raise RuntimeError(f"Detection mismatch in {variant}/{mode}/{export}")
                 export_identity = run["export_records"], run["export_fingerprint"]
@@ -480,6 +506,7 @@ def main():
                 if any(working.iterdir()):
                     raise RuntimeError(f"Working database leaked after {key}")
         report = {"python": sys.version, "platform": platform.platform(), "cpus": os.cpu_count(),
+                  "strict_parity": args.strict_parity,
                   "flattening": select_flatten_kernel("auto").__name__,
                   "sqlite": sqlite3.sqlite_version, "scenario": "external" if args.events else args.scenario,
                   "workers": args.workers, "results": results,

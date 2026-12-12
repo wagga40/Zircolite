@@ -627,3 +627,56 @@ def test_sparse_prefilter_counts_groups_with_no_indexed_fields():
             assert conn.execute(prefilter.rewrite(query)).fetchall() == [(1, "A", 1, "needle")]
             assert progress == [(1, 3), (3, 3)]
             assert len([q for q in sql if q.startswith('SELECT row_id, ')]) == 1
+
+
+@pytest.mark.parametrize("layout", ["fresh", "edited", "disk", "csv", "selective", "schema_change"])
+def test_evtx_results_skip_only_proven_null_columns(tmp_path, field_mappings_file, monkeypatch, layout):
+    from zircolite.config import ProcessingConfig
+    from zircolite.core import ZircoliteCore
+    from zircolite.streaming import StreamingEventProcessor
+
+    source = tmp_path / "wide.evtx"
+    source.write_bytes(b"fixture")
+    rows = [{"Channel": "Alpha", "EventID": 1, "Image": "needle", 'quoted"key': "keep"} for _ in range(40)]
+    rows[-1]["Late"] = 42
+    if layout == "selective":
+        rows.extend({"Channel": "Alpha", "EventID": 1, "Image": "quiet"} for _ in range(60))
+    rows.extend({"Channel": "Beta", "EventID": 2, **{f"Extra{i}": "noise" for i in range(30)}} for _ in range(120))
+    monkeypatch.setattr(StreamingEventProcessor, "stream_evtx_events", lambda self, path: iter(rows))
+    proc = ProcessingConfig(rule_prefilter="literal", no_output=True, disable_progress=True, csv_mode=layout == "csv",
+                            working_db="disk" if layout == "disk" else "memory")
+    with closing(ZircoliteCore(field_mappings_file, proc)) as core:
+        assert core.run_streaming([source]) == len(rows)
+        conn = core.db_connection
+        if layout == "edited":
+            conn.execute("UPDATE logs SET Extra0='new' WHERE row_id=1")
+        query = "SELECT * FROM logs WHERE Channel='Alpha' AND Image LIKE '%needle%'"
+        core.load_ruleset_from_var([{"title": "first", "rule": [query]}])
+        expected = core.execute_select_query(query)
+        trace = []
+        conn.set_trace_callback(trace.append)
+
+        def on_progress(done, total):
+            if done == 0:
+                # DDL can add a non-NULL value without incrementing total_changes.
+                conn.execute("ALTER TABLE logs ADD COLUMN NewField TEXT DEFAULT 'new'")
+                for row in expected:
+                    row["NewField"] = "new"
+
+        core.execute_ruleset("", keep_results=True, show_table=False,
+                             progress_callback=on_progress if layout == "schema_change" else None)
+        result = core.full_results[0]
+        assert result["sigma"] == [query]
+        assert result["matches"] == expected
+        assert list(result["matches"][-1]) == list(expected[-1])
+        assert result["matches"][-1]["Late"] == "42"
+        assert result["matches"][0]['quoted"key'] == "keep"
+        selects = [q for q in trace if q.startswith("SELECT ") and "Image LIKE" in q]
+        assert selects
+        if layout == "edited":
+            assert result["matches"][0]["Extra0"] == "new"
+        if layout in {"fresh", "selective"}:
+            assert all("*" not in q and "Extra0" not in q for q in selects)
+            assert ("json_each" in selects[-1]) == (layout == "selective")
+        else:
+            assert all("*" in q for q in selects)

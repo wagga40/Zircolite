@@ -1601,3 +1601,27 @@ def test_csv_spool_sanitizes_cells_once(tmp_path, monkeypatch):
             "CommandLine": "once", "Other": "'+formula", "Nested": '{"x":1}',
         }]
     assert visited.count("once") == 1
+
+
+@pytest.mark.parametrize("version", [2, 3])
+def test_process_workers_keep_result_and_execution_data_without_copying_catalog(version):
+    from zircolite.core import ZircoliteCore
+    from zircolite.processing import _worker_rules
+
+    rule = {"rule": ["SELECT * FROM logs"], "id": "abc", "title": "test", "level": "high",
+            "tags": ["attack.a"], "description": "sample", "filename": "rule.yml",
+            "author": "sample", "falsepositives": ["noisy"], "logsource": {"category": "event"},
+            "required_fields": ["Field"], "schema_version": version, "fulltext": {"field": "Field"}}
+    original = json.dumps(rule)
+    other = json.loads(original)
+    special = [dict(rule, correlation_plan={}), dict(rule, schema_version=99), {}, {"channel": ["A"]}]
+    first, second, *rest = _worker_rules([rule, other, *special])
+    assert json.dumps(rule) == original == json.dumps(other)
+    assert rest == special
+    assert not {"author", "falsepositives", "logsource"}.intersection(first)
+    for key in ("required_fields", "schema_version", "fulltext"):
+        assert first[key] == rule[key]
+    assert ZircoliteCore._rule_result(None, first) == ZircoliteCore._rule_result(None, rule)
+    assert first["tags"] is not second["tags"]
+    assert first["tags"][0] is second["tags"][0]
+    assert first["required_fields"][0] is second["required_fields"][0]

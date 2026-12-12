@@ -124,13 +124,17 @@ logs it came from. See [Zircolite Viewer](docs/Viewer.md).
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/pics/benchmark-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/pics/benchmark-light.svg">
-  <img alt="Median wall time on a 10-core M1 Max, each tool at its defaults with its own rules. One channel: Zircolite 3.3 s, Hayabusa 19.9 s, Chainsaw 48.1 s, RSigma 35.0 s. Eleven channels: Zircolite 16.9 s, Hayabusa 102.2 s, Chainsaw 179.2 s, RSigma 268.7 s" src="docs/pics/benchmark-light.svg">
+  <img alt="Median wall time in seconds on a 10-core M1 Max. On one channel, Zircolite took 2.9, Hayabusa 19.9, Chainsaw 48.1 and RSigma 35.0. On eleven channels, Zircolite took 16.9, Hayabusa 102.2, Chainsaw 179.2 and RSigma 268.7." src="docs/pics/benchmark-light.svg">
 </picture>
 
-Zircolite also needs the least CPU time, but the most memory, through its parallel workers
-(`--no-parallel` turns them off). Hayabusa and Chainsaw load rule sets of their own, so
-their detection counts do not compare. See [Benchmark](docs/Benchmark.md) for CPU time,
-memory, setup and how to reproduce it.
+Zircolite used the least CPU time and the most memory on both inputs. With ten
+workers, the process tree peaked at 1,600 MiB on one channel and 2,559 MiB on
+eleven channels. Use `--no-parallel` to process one file at a time. Each tool
+loads its own rules, so detection totals vary.
+
+See the [benchmark setup](docs/Benchmark.md#setup-and-method) and the
+[before-and-after results](docs/Benchmark.md#evtx-prefilter-and-worker-memory)
+for three workloads, including 450 small EVTX files.
 
 ## Tutorials, references and related projects
 

@@ -52,7 +52,7 @@ covers the others and updates.
 | [Advanced](Advanced.md) | Field transforms, large datasets, filtering, templates |
 | [Zircolite Viewer](Viewer.md) | Packages and the offline browser viewer |
 | [Internals](Internals.md) | Architecture, rule execution, the package pipeline, SQLite behaviour, packaging |
-| [Benchmark](Benchmark.md) | Zircolite, Hayabusa, Chainsaw and RSigma on the same logs |
+| [Benchmark](Benchmark.md) | Four tools on the same Windows logs, plus [Zircolite's speed and memory changes](Benchmark.md#evtx-prefilter-and-worker-memory) across three workloads |
 
 Contributing, building and releasing are covered in
 [CONTRIBUTING.md](https://github.com/wagga40/Zircolite/blob/master/CONTRIBUTING.md).

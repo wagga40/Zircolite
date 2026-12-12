@@ -729,6 +729,7 @@ class StreamingEventProcessor:
 
     __slots__ = (
         "RestrictedPython_BUILTINS",
+        "_batch_runs",
         # Event filter config (from the field-mappings config)
         "_channel_field_paths",
         "_channel_field_plan",
@@ -871,6 +872,7 @@ class StreamingEventProcessor:
         if proc.flatten_backend == "auto" and self.flattening_info["selected"] == "python":
             self.flattening_info["reason"] = _load_native_kernel()[1]
         self._flatten_impl = kernel.flatten_event
+        self._batch_runs = kernel.batch_runs
         self._source_values = kernel.source_values
         self._filter_values = kernel.event_filter_values
         self.archive_password = proc.archive_password
@@ -2072,25 +2074,7 @@ class StreamingEventProcessor:
         if not batch:
             return
 
-        # Collect all columns from the full batch.
-        # Some log types mix event schemas within a single batch, so comparing
-        # only the first and last event can drop columns that appear in the middle.
-        # We delay materializing the union set until we know the batch is non-uniform,
-        # which is the common case for stable event sources.
-        first_keys = batch[0].keys()
-        extra_columns: set[str] | None = None
-        for event in batch[1:]:
-            event_keys = event.keys()
-            # dict_keys compares as a set, so this already covers a size change
-            if event_keys != first_keys:
-                if extra_columns is None:
-                    extra_columns = set(first_keys)
-                extra_columns.update(event_keys)
-
-        if extra_columns is None:
-            all_columns_frozen = frozenset(first_keys)
-        else:
-            all_columns_frozen = frozenset(extra_columns)
+        all_columns_frozen, runs = self._batch_runs(batch)
 
         # Cache sorted columns – only re-sort when the column set changes.
         # Case-variant duplicates (e.g. EventID/eventid) are collapsed here
@@ -2125,7 +2109,7 @@ class StreamingEventProcessor:
             # columns. Two events spelling a field differently each name it
             # their own way: SQLite finds the column whatever the case, and
             # Windows logs do this in nearly every batch (ProcessID, ProcessId).
-            self._insert_shapes(db_connection, cursor, batch, spelled)
+            self._insert_shapes(db_connection, cursor, runs, len(batch), spelled)
             return
 
         # Reuse INSERT statement if columns haven't changed
@@ -2142,14 +2126,14 @@ class StreamingEventProcessor:
             self._last_insert_stmt = insert_stmt
             self._last_insert_columns = all_columns
 
-        rows = _build_rows(batch, all_columns, all_columns_frozen, extra_columns is None)
+        rows = _build_rows(batch, all_columns, all_columns_frozen, len(runs) == 1)
 
         # Execute batch insert with transaction
         try:
             db_connection.execute("BEGIN TRANSACTION")
             cursor.executemany(insert_stmt, rows)
             if self.sources_by_shape is not None:
-                self._note_merged_sources(batch, rows, all_columns)
+                self._note_merged_sources(runs, rows, all_columns)
             if spelled:
                 # Appended rows take consecutive IDs, so the batch ends at the largest.
                 last_row_id = cursor.execute("SELECT max(row_id) FROM logs").fetchone()[0]
@@ -2160,7 +2144,7 @@ class StreamingEventProcessor:
             self.logger.debug(f"Batch insert error: {e}")
             raise
 
-    def _insert_shapes(self, db_connection, cursor, batch: list[dict], spelled) -> None:
+    def _insert_shapes(self, db_connection, cursor, runs, size: int, spelled) -> None:
         """Insert ``batch`` one run of same-keyed events at a time, in order.
 
         Events from one source share a handful of key sets, but a batch mixing
@@ -2169,52 +2153,41 @@ class StreamingEventProcessor:
         order, so row IDs and the spelling positions stay what they were.
         """
         shapes = self._shape_inserts
-        runs = []
-        run_keys = None
-        run: list[dict] = []
-        for event in batch:
-            keys = event.keys()
-            if keys == run_keys:
-                run.append(event)
-                continue
-            key_set = frozenset(keys)
-            shape = shapes.get(key_set)
-            if shape is None:
-                columns = tuple(event)
-                # The statement names each field's column as the table spells
-                # it. Ingestion folds names as Python does and SQLite folds
-                # ASCII only, so a spelling SQLite keeps apart still has to
-                # reach the column its field was given.
-                spellings = self._column_spellings
-                if len(set(map(str.lower, columns))) != len(columns):
-                    shape = _merging_shape(columns, spellings)
-                else:
-                    named = tuple(spellings.get(name.lower(), name) for name in columns)
-                    getter: Callable[[dict], tuple] = operator.itemgetter(*columns)
-                    shape = (
-                        # Column names go through _quote_identifier; values are bound.
-                        f"INSERT INTO logs ({', '.join(map(_quote_identifier, named))}) "  # noqa: S608
-                        f"VALUES ({', '.join('?' * len(named))})",
-                        getter if len(columns) > 1 else (lambda event, getter=getter: (getter(event),)),
-                        _populated(named),
-                        _source_getter(columns),
-                    )
-                if len(shapes) >= _MAX_SHAPE_INSERTS:
-                    shapes.clear()
-                shapes[key_set] = shape
-            run = [event]
-            run_keys = keys
-            runs.append((shape, run))
         try:
             db_connection.execute("BEGIN TRANSACTION")
             executemany = cursor.executemany
-            for (statement, getter, keys_used, sources), events in runs:
+            for key_set, events in runs:
+                shape = shapes.get(key_set)
+                if shape is None:
+                    columns = tuple(events[0])
+                    # The statement names each field's column as the table spells
+                    # it. Ingestion folds names as Python does and SQLite folds
+                    # ASCII only, so a spelling SQLite keeps apart still has to
+                    # reach the column its field was given.
+                    spellings = self._column_spellings
+                    if len(set(map(str.lower, columns))) != len(columns):
+                        shape = _merging_shape(columns, spellings)
+                    else:
+                        named = tuple(spellings.get(name.lower(), name) for name in columns)
+                        getter: Callable[[dict], tuple] = operator.itemgetter(*columns)
+                        shape = (
+                            # Column names go through _quote_identifier; values are bound.
+                            f"INSERT INTO logs ({', '.join(map(_quote_identifier, named))}) "  # noqa: S608
+                            f"VALUES ({', '.join('?' * len(named))})",
+                            getter if len(columns) > 1 else (lambda event, getter=getter: (getter(event),)),
+                            _populated(named),
+                            _source_getter(columns),
+                        )
+                    if len(shapes) >= _MAX_SHAPE_INSERTS:
+                        shapes.clear()
+                    shapes[key_set] = shape
+                statement, getter, keys_used, sources = shape
                 executemany(statement, map(getter, events))
                 if self.sources_by_shape is not None:
                     self._note_sources(keys_used, map(sources, events))
             if spelled:
                 last_row_id = cursor.execute("SELECT max(row_id) FROM logs").fetchone()[0]
-                record_spellings(cursor, last_row_id - len(batch) + 1, spelled)
+                record_spellings(cursor, last_row_id - size + 1, spelled)
             db_connection.execute("COMMIT")
         except Exception as e:
             db_connection.execute("ROLLBACK")
@@ -2235,7 +2208,7 @@ class StreamingEventProcessor:
         if len(pairs) > _MAX_SOURCES_PER_SHAPE or len(shapes) > _MAX_SOURCE_SHAPES:
             self.sources_by_shape = None
 
-    def _note_merged_sources(self, batch: list[dict], rows: list[tuple], columns: tuple[str, ...]) -> None:
+    def _note_merged_sources(self, runs, rows: list[tuple], columns: tuple[str, ...]) -> None:
         """``_note_sources`` for a batch bound to columns that merge case variants or drop a rowid alias.
 
         Each key maps to the column its value went to, the same way the rows
@@ -2246,11 +2219,10 @@ class StreamingEventProcessor:
         channel = lowered.index("channel") if "channel" in lowered else None
         event_id = lowered.index("eventid") if "eventid" in lowered else None
         start = 0
-        while start < len(batch) and self.sources_by_shape is not None:
-            keys = batch[start].keys()
-            stop = start + 1
-            while stop < len(batch) and batch[stop].keys() == keys:
-                stop += 1
+        for keys, events in runs:
+            if self.sources_by_shape is None:
+                break
+            stop = start + len(events)
             names = frozenset(column_of[key] for key in map(str.lower, keys) if key in column_of)
             self._note_sources(names, ((None if channel is None else row[channel],
                                         None if event_id is None else row[event_id]) for row in rows[start:stop]))

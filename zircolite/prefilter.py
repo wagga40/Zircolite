@@ -8,7 +8,7 @@ unknown predicate cannot accidentally narrow a rule.
 import re
 import sqlite3
 import sys
-from collections import OrderedDict, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass, replace
@@ -24,8 +24,10 @@ from .sqlscan import (
     _unquote,
     _Unsupported,
     admitted_pairs,
+    census_bounds,
     census_collations_supported,
     column_refs,
+    is_per_row,
     iter_tokens,
     normalize_rule_sql,
     rebalance_sql,
@@ -33,6 +35,18 @@ from .sqlscan import (
 
 _ASCII_FOLD = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 _ASCII_UPPER = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+
+
+@lru_cache(maxsize=2048)
+def _short_leaf(kind, column, literal):
+    return (kind, (column, literal))
+
+
+def _leaf(kind, column, literal):
+    """Share common immutable terms across rules without retaining long patterns."""
+    if len(column) + len(literal) <= 128:
+        return _short_leaf(kind, column, literal)
+    return (kind, (column, literal))
 
 
 def _fold_ascii(value: str) -> str:
@@ -254,7 +268,7 @@ def _regex_expression(column, pattern):
             best = max(runs, key=lambda candidate: (_selective(candidate), len(candidate)))
             if not _selective(best):
                 return None
-            leaves.append(("literal", (column, best.translate(_ASCII_FOLD))))
+            leaves.append(_leaf("literal", column, best.translate(_ASCII_FOLD)))
     except _Unbounded:
         return None
     return _combine("or", leaves)
@@ -346,7 +360,7 @@ class _Reader:
                 return None
             # Keep affinity-dependent predicates distinct in the shared syntax
             # cache. Only a per-database binding can turn them into literals.
-            return ("equality", (atom[0][1].translate(_ASCII_FOLD), value.translate(_ASCII_FOLD)))
+            return _leaf("equality", atom[0][1].translate(_ASCII_FOLD), value.translate(_ASCII_FOLD))
         if atom[1] == ("word", "REGEXP") and atom[2][0] == "literal" and len(atom) == 3:
             return _regex_expression(atom[0][1].translate(_ASCII_FOLD), atom[2][1])
         if atom[1] != ("word", "LIKE") or atom[2][0] != "literal":
@@ -361,7 +375,7 @@ class _Reader:
             if len(escape) != 1 or escape == "\x00":
                 raise _Unsupported("invalid LIKE escape")
         literal = _literal(atom[2][1], escape)
-        return None if literal is None else ("literal", (atom[0][1].translate(_ASCII_FOLD), literal))
+        return None if literal is None else _leaf("literal", atom[0][1].translate(_ASCII_FOLD), literal)
 
 
 @dataclass(frozen=True)
@@ -492,15 +506,17 @@ def _expression_from_json(data: Any) -> Any:
         column, literal = value
         if not isinstance(column, str) or not isinstance(literal, str):
             raise ValueError("bad leaf")
-        return (kind, (sys.intern(column), literal))
+        return _leaf(sys.intern(kind), sys.intern(column), literal)
     if kind not in ("and", "or") or not isinstance(value, list) or len(value) < 2:
         raise ValueError("bad expression")
-    return (kind, tuple(_expression_from_json(node) for node in value))
+    return (sys.intern(kind), tuple(_expression_from_json(node) for node in value))
 
 
 def _leaves(expression):
     if expression[0] == "literal":
         yield expression[1]
+    elif expression[0] == "any":
+        yield from expression[1][1]
     else:
         for node in expression[1]:
             yield from _leaves(node)
@@ -517,7 +533,17 @@ def _bind_equalities(expression: Any, text_columns: set[str]) -> Any:
         return expression
     if kind == "equality":
         return ("literal", value) if value[0] in text_columns else None
-    return _combine(kind, tuple(_bind_equalities(node, text_columns) for node in value))
+    children = tuple(_bind_equalities(node, text_columns) for node in value)
+    if kind == "or" and len(children) >= 16 and all(node and node[0] == "literal" for node in children):
+        column = children[0][1][0]
+        if all(node[1][0] == column for node in children):
+            # One field, so every alternative has the same uncertain rows.
+            return ("any", (column, frozenset(node[1] for node in children)))
+    # Channel is often true for the entire database. Try its siblings first
+    # so a missing required literal can stop the intersection immediately.
+    if kind == "and" and children[0] and children[0][0] == "literal" and children[0][1][0] == "channel":
+        children = (*children[1:], children[0])
+    return _combine(kind, children)
 
 
 def _equality_columns(expression: Any) -> Iterator[str]:
@@ -543,11 +569,9 @@ _BINDINGS: dict[tuple[str, frozenset[str]], tuple[LiteralPlan, frozenset, frozen
 _REFERENCES: dict[str, frozenset[str]] = {}
 # Plan SQL -> the plan SQLite compiled for it: itself, or its rebalanced form.
 _COMPILED: dict[str, LiteralPlan] = {}
-# Column -> (its literals, their automaton) for the last database indexed. No
-# more than that: automata weigh some 34 bytes a pattern character, 20 MiB for
-# the merged Windows ruleset, and kept across databases of every kind they
-# would add to a worker's peak. Files of one kind, and the slices of a file,
-# ask for the same ones again.
+# Column -> (its literals, their automaton) for the last database indexed.
+# Files of one kind and slices of a file often ask for the same ones again.
+# Keeping automata across every kind of database would add to a worker's peak.
 _AUTOMATA: dict[str, tuple[frozenset[str], Any]] = {}
 
 
@@ -569,7 +593,7 @@ def _binding(plan: LiteralPlan, text_columns: set[str],
     equalities = _EQUALITIES.get(plan.sql)
     if equalities is None:
         equalities = _EQUALITIES[plan.sql] = frozenset(_equality_columns(plan.expression))
-    key = (plan.sql, equalities & text_columns)
+    key = (plan.sql, equalities if equalities <= text_columns else equalities & text_columns)
     used.add(key)
     try:
         return _BINDINGS[key]
@@ -584,6 +608,9 @@ def _binding(plan: LiteralPlan, text_columns: set[str],
     return bound
 
 
+_HASH_PREFIX = 16
+
+
 def _shared_automaton(column: str, literals: set[str]) -> Any:
     """``column``'s automaton over ``literals``: the last database's, when it asked for the same ones."""
     key = frozenset(literals)
@@ -591,8 +618,17 @@ def _shared_automaton(column: str, literals: set[str]) -> Any:
     if kept is not None and kept[0] == key:
         return kept[1]
     automaton = ahocorasick.Automaton()
-    for literal in key:
-        automaton.add_word(literal, literal)
+    if column == "hashes":
+        # Thousands of long hashes have no shared suffix nodes. Keep short
+        # unique keys and verify their full values in _ValueMatches. A prefix
+        # shared with even one other literal stays unabridged for both.
+        counts = Counter(word[:_HASH_PREFIX] for word in key)
+        for literal in key:
+            prefix = literal[:_HASH_PREFIX]
+            automaton.add_word(prefix if counts[prefix] == 1 and literal.isascii() else literal, literal)
+    else:
+        for literal in key:
+            automaton.add_word(literal, literal)
     automaton.make_automaton()
     _AUTOMATA[column] = (key, automaton)
     return automaton
@@ -601,8 +637,9 @@ def _shared_automaton(column: str, literals: set[str]) -> Any:
 class _ValueMatches:
     """One automaton's LRU; byte shares sum to the build's total cache budget."""
 
-    def __init__(self, automaton: Any, max_bytes: int) -> None:
+    def __init__(self, automaton: Any, max_bytes: int, *, verify_hashes: bool = False) -> None:
         self.automaton = automaton
+        self.verify_hashes = verify_hashes
         self.max_bytes = max_bytes
         self.bytes = 0
         self.values: OrderedDict[str, tuple[tuple[str, ...], int]] = OrderedDict()
@@ -612,7 +649,11 @@ class _ValueMatches:
         if cacheable and value in self.values:
             self.values.move_to_end(value)
             return self.values[value][0]
-        matched = tuple({literal for _, literal in self.automaton.iter(_fold_ascii(value))})
+        folded = _fold_ascii(value)
+        hits = {literal for _, literal in self.automaton.iter(folded)}
+        if self.verify_hashes and hits:
+            hits = {word for word in hits if word in folded}
+        matched = tuple(hits)
         if cacheable:
             # Literal strings already belong to the automaton. Count the value,
             # references and a conservative allowance for dict/LRU bookkeeping.
@@ -626,7 +667,7 @@ class _ValueMatches:
         return matched
 
 
-def _evaluate(expression, postings, uncertain=None):
+def _evaluate(expression, postings, uncertain):
     """Rows that can satisfy ``expression``, or None for every row.
 
     The result may be a posting itself: read it, never change it. Most rules
@@ -635,11 +676,24 @@ def _evaluate(expression, postings, uncertain=None):
     """
     if expression[0] == "literal":
         found = postings.get(expression[1])
+        # Every complete column has an uncertainty bitmap, even an empty one.
+        # An absent literal on it can only match those rows. An absent column
+        # may have exhausted its budget, in which case every row is possible.
+        extra = uncertain.get(expression[1][0])
         if found is None:
-            return None
-        extra = (uncertain or {}).get(expression[1][0])
+            return extra
         return found | extra if extra else found
     operator, nodes = expression
+    if operator == "any":
+        column, alternatives = nodes
+        rows = uncertain.get(column)
+        if rows is None:
+            return None
+        # No posting exists for a literal with no hits. Intersect the keys
+        # before touching bitmaps, even for lists of thousands of hashes.
+        for key in postings.keys() & alternatives:
+            rows = rows | postings[key] if rows else postings[key]
+        return rows
     result = None
     for node in nodes:
         other = _evaluate(node, postings, uncertain)
@@ -680,6 +734,7 @@ def prepare_rules(queries):
 
 
 def clear_prepared_rules():
+    _short_leaf.cache_clear()
     prepare_rules.cache_clear()
     _PLANS.clear()
     _PENDING_PLANS.clear()
@@ -696,7 +751,7 @@ class LiteralPrefilter:
         # Called with (rows scanned, rows) as the index is built.
         self.progress = progress
         self.plans: dict[str, LiteralPlan] = {}
-        self.postings: dict[tuple[str, str], Any] = {}
+        self.postings: dict[tuple[str, str], Any] = defaultdict(bitmap_factory or BitMap64)
         self.uncertain: dict[str, Any] = {}
         self.skipped_columns: dict[str, str] = {}
         self.eligible_queries = 0
@@ -705,6 +760,8 @@ class LiteralPrefilter:
         self.prepared = prepared
         self.census = census
         self._partition_rows: dict[str, int] = {}
+        self._source_fields: dict[tuple, set[str]] = {}
+        self._projections: dict[Any, str | None] = {}
         self.reason = None
         self.accelerated = 0
         self.total_rows = 0
@@ -723,6 +780,7 @@ class LiteralPrefilter:
             self.uncertain.clear()
 
     def _scan_groups(self, selected: tuple[str, ...], sources_by_shape: dict[frozenset[str], set[tuple]] | None,
+                     demands: dict[Any, set[str]],
                      ) -> list[tuple[tuple[str, ...], tuple]]:
         """Narrow projections only when the ingestion keys cover SQLite's indexed census."""
         wide = [(selected, ())]
@@ -745,7 +803,16 @@ class LiteralPrefilter:
                 fields[channel, eventid].update(names)
         if fields.keys() != self.census.keys():
             return wide
-        groups = [(tuple(col for col in selected if col in fields[pair]), pair) for pair in self.census]
+        # A field can occur on every source but be tested on just one of
+        # them. Group the plans by bounds first: thousands share a source.
+        needed: dict[tuple, set[str]] = defaultdict(set)
+        for bounds, columns in demands.items():
+            channels, ids = bounds or (None, None)
+            for pair in self.census:
+                if (channels is None or pair[0] in channels) and (ids is None or pair[1] in ids):
+                    needed[pair].update(columns)
+        groups = [(tuple(col for col in selected if col in fields[pair] and col in needed[pair]), pair)
+                  for pair in self.census]
         cells = sum(len(cols) * self.census[pair] for cols, pair in groups)
         if cells * 2 > self.total_rows * len(selected):
             return wide
@@ -753,6 +820,8 @@ class LiteralPrefilter:
             "SELECT 1 FROM pragma_index_list('logs') WHERE name='idx_channel_eventid'"
         ).fetchone():
             return wide
+        self._source_fields = fields
+        self._shape_version = self._projection_revision()
         return groups
 
     def _build(self, rules, max_postings, max_pattern_chars, automatic, max_cache_bytes, sources_by_shape):
@@ -780,6 +849,7 @@ class LiteralPrefilter:
             self.reason = "negative event IDs"
             return
         known = {name.translate(_ASCII_FOLD): name for _, name, *_ in columns}
+        self._columns = known
         # PRAGMA table_info exposes declared types but not collations. Fail
         # closed for the whole table if an imported schema has RTRIM/custom
         # collation, while LIKE bounds remain available independently.
@@ -801,6 +871,7 @@ class LiteralPrefilter:
         # no column brings a collation SQLite may not know.
         compiled_on = here if plain_collations else None
         bound_here: set[tuple[str, frozenset[str]]] = set()
+        demands: dict[Any, set[str]] = defaultdict(set)
         for query in queries:
             text = normalized.get(query) or normalize_rule_sql(query)
             plan = _plan_for(text)
@@ -818,8 +889,10 @@ class LiteralPrefilter:
                 bound = _binding(runnable, text_columns, bound_here)
                 if bound is None or not bound[2] <= here:
                     continue
-            plan, leaves, _ = bound
+            plan, leaves, leaf_columns = bound
             self.plans[plan.sql] = plan
+            if sources_by_shape and self.census and len(self.census) <= 128:
+                demands[census_bounds(plan.sql)].update(leaf_columns)
             for column, literal in leaves:
                 patterns[column].add(literal)
         for stale in _BINDINGS.keys() - bound_here:
@@ -832,8 +905,8 @@ class LiteralPrefilter:
             self.reason = "too few eligible queries for automatic filtering"
             self.plans.clear()
             return
-        # Complete columns survive another column exhausting a budget. Missing
-        # postings mean unknown (the universe), never a partial candidate set.
+        # A bitmap per literal would allocate thousands of empty ones per
+        # database. Only the scan creates postings, on the first hit.
         automata = {}
         column_counts: dict[str, int] = defaultdict(int)
         count = chars = 0
@@ -843,8 +916,6 @@ class LiteralPrefilter:
                 self.skipped_columns[column] = "literal pattern budget exceeded"
                 continue
             chars += size
-            for literal in literals:
-                self.postings[column, literal] = self.bitmap_factory()
             if self._shared_automata:
                 automaton = _shared_automaton(column, literals)
             else:
@@ -859,11 +930,12 @@ class LiteralPrefilter:
                 # Thread workers share the memo; another may have dropped it.
                 _AUTOMATA.pop(column, None)
         selected = tuple(automata)
-        caches = {column: _ValueMatches(automaton, max_cache_bytes // len(selected))
+        caches = {column: _ValueMatches(automaton, max_cache_bytes // len(selected),
+                                       verify_hashes=column == "hashes" and self._shared_automata)
                   for column, automaton in automata.items()}
         progress = self.progress
         scanned = 0
-        for scan_columns, pair in self._scan_groups(selected, sources_by_shape):
+        for scan_columns, pair in self._scan_groups(selected, sources_by_shape, demands):
             if not automata:
                 break
             if not scan_columns:
@@ -922,18 +994,17 @@ class LiteralPrefilter:
                             del caches[column]
                             del self.uncertain[column]
                             for literal in patterns[column]:
-                                del self.postings[column, literal]
+                                self.postings.pop((column, literal), None)
                             count -= column_counts.pop(column)
                     if not automata:
                         break
             if pair and automata and scanned - group_start != self.census[pair]:
                 raise ValueError("indexed group size differs from the event census")
         # Plans with no remaining necessary bound take the ordinary SQLite path.
-        # Every leaf has its posting unless a column went over a budget.
         if self.skipped_columns:
-            available = {key: self.bitmap_factory() for key in self.postings}
+            available = dict.fromkeys(self.uncertain, self.bitmap_factory())
             self.plans = {sql: plan for sql, plan in self.plans.items()
-                          if _evaluate(plan.expression, available) is not None}
+                          if _evaluate(plan.expression, {}, available) is not None}
         if not self.plans:
             self.reason = next(iter(self.skipped_columns.values()), "no eligible queries")
             self.postings.clear()
@@ -997,7 +1068,32 @@ class LiteralPrefilter:
             self._partition_rows[sql] = rows
         return rows
 
-    def rewrite(self, sql):
+    def _projection_revision(self):
+        # A callback can add a column with a default or shadow logs with a
+        # temporary table. Neither DDL statement increments total_changes.
+        conn = self.connection
+        return (conn.total_changes, conn.execute("PRAGMA schema_version").fetchone()[0],
+                conn.execute("PRAGMA temp.schema_version").fetchone()[0])
+
+    def _projection(self, sql):
+        """Only for the core's sparse result dictionaries, which already drop NULLs."""
+        bounds = census_bounds(sql)
+        if bounds is None or not is_per_row(sql) or self._projection_revision() != self._shape_version:
+            return None
+        if bounds not in self._projections:
+            admitted = admitted_pairs(sql, self._source_fields)
+            fields = set().union(*(self._source_fields[pair] for pair in admitted or ()))
+            head = None
+            if "row_id" in fields and len(fields) * 2 <= len(self._columns):
+                # Schema order matters for output. Qualify names so SQLite
+                # cannot interpret a missing quoted column as a string.
+                names = ", ".join('logs."' + name.replace('"', '""') + '"'
+                                  for folded, name in self._columns.items() if folded in fields)
+                head = f"SELECT {names} FROM logs WHERE"  # noqa: S608 -- quoted names from the schema
+            self._projections[bounds] = head
+        return self._projections[bounds]
+
+    def rewrite(self, sql, *, project=False):
         plan = self.plans.get(sql.strip().removesuffix(";").rstrip())
         if plan is None:
             return sql
@@ -1015,11 +1111,14 @@ class LiteralPrefilter:
             # many small files.
             self.accelerated += 1
             return NO_ROWS
+        head = None
+        if project and self._source_fields and len(candidates) >= 32:
+            head = self._projection(plan.sql)
         if len(candidates) >= BROAD_FRACTION * self._rows_within_bounds(plan.sql):
             self.broad_bypasses += 1
-            return sql
+            return head + plan.sql[plan.where_start:] if head else sql
         self.accelerated += 1
-        head, body = plan.sql[:plan.where_start], plan.sql[plan.where_start:]
+        head, body = head or plan.sql[:plan.where_start], plan.sql[plan.where_start:]
         # Row IDs are integers, so the JSON text needs no escaping. A literal keeps
         # rewrite() a plain statement; SQLite parses it once per execution.
         row_ids = orjson.dumps(list(candidates)).decode()
@@ -1036,6 +1135,8 @@ class LiteralPrefilter:
 
     def close(self):
         """Release the index; it holds no database state."""
+        self._source_fields.clear()
+        self._projections.clear()
         self.plans.clear()
         self.postings.clear()
         self.uncertain.clear()

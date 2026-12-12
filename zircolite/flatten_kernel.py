@@ -18,6 +18,33 @@ from .utils import (
 _MAX_PATH_TRIE_ENTRIES = 10000
 
 
+def batch_runs(batch: list[dict]) -> tuple[frozenset[str], list[tuple[frozenset[str], list[dict]]]]:
+    """Discover the schema and consecutive runs of like fields together.
+
+    The nonempty batch is already bounded. Its order determines both row IDs
+    and spelling positions, so a returning shape starts a new run.
+    """
+    first = frozenset(batch[0])
+    keys = batch[0].keys()
+    run = [batch[0]]
+    runs = [(first, run)]
+    columns: set[str] | None = None
+    for i in range(1, len(batch)):
+        event = batch[i]
+        event_keys = event.keys()
+        if event_keys == keys:
+            run.append(event)
+            continue
+        keys = event_keys
+        shape = frozenset(event)
+        if columns is None:
+            columns = set(first)
+        columns.update(shape)
+        run = [event]
+        runs.append((shape, run))
+    return first if columns is None else frozenset(columns), runs
+
+
 def join_unnamed_event_data(event_dict: Any) -> None:
     """Store an event's unnamed ``<Data>`` values as one string, in place.
 

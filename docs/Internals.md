@@ -49,9 +49,10 @@ split parses. Split fields are written directly (aliases do not apply to them), 
 any field name, and merged only where the event has no field of that name in any case, so
 log content cannot overwrite a real field or `row_id`.
 
-**Typing.** Columns are added as fields appear. Events are inserted in batches of 250, one
-statement per run of events that share their fields, so a row binds only its own fields
-rather than its whole batch's mostly NULL union. Events that spell a field differently
+**Typing.** Columns are added as fields appear. In one pass over a batch of 250 events,
+the flattening kernel finds the union of their fields and the consecutive runs of
+events with the same fields. Each run gets one INSERT statement that binds only its
+own fields. Keeping runs in input order preserves row IDs. Events that spell a field differently
 (`ProcessID` and `ProcessId` sit in most batches of a Security log) each name it their own
 way, and SQLite finds the one column. Only a batch holding a stray `rowid`/`oid`/`_rowid_`
 key falls back to one statement over the union.
@@ -189,17 +190,33 @@ detections are identical with the filter on or off.
   named `_rowid_`, `true` or `false` keep the per-rule [repair](#automatic-sql-repairs)
   instead.
 - For a fresh EVTX database, ingestion records which fields occur with each Channel and
-  EventID. If reading just those fields would fetch at most half as many values, the
-  prefilter reads each group through the Channel/EventID index: 18% and 15% of a full
-  scan's values on the two [benchmark](Benchmark.md) corpora. A batch that merges case
+  EventID. The prefilter groups rules by their SQL bounds and reads a field only on
+  sources where it can occur and some rule needs it. A rule without bounds needs
+  its fields on every source. If that would fetch at most half as many values as a
+  full scan, the prefilter reads each group through the Channel/EventID index.
+  A batch that merges case
   variants of a field (Windows logs carry System `ProcessID` beside EventData `ProcessId`)
   is recorded under the columns its values went to, and an event without a Channel or
   EventID counts under NULL, as SQLite stores it. Saved databases, edits since ingestion,
   ambiguous EventIDs, more than 128 sources per field set and an absent index use the
   full scan.
+- Each field has one shared Aho–Corasick automaton. In `Hashes`, a unique 16-character
+  ASCII prefix can stand for a long literal. Every prefix hit is checked against the
+  entire literal. Patterns sharing a prefix stay in full.
+- A literal gets a bitmap on its first hit. A missing bitmap on a fully indexed field
+  leaves just the rows whose values could not be checked as text. If indexing that
+  field exceeded its budget, all rows remain possible. For an OR of 16 or more
+  literals on one field, the filter looks up only alternatives with hits and adds
+  the uncertain rows once.
 - Candidates reach SQLite as `logs.row_id IN (SELECT value FROM json_each('[...]'))` ahead
   of the original predicate. A rule with no candidates is not sent to SQLite at all. A
   candidate set holding at least half the rows the rule's bounds select is bypassed.
+- For plain per-event queries on a fresh in-memory EVTX table, the same source
+  information can shorten `SELECT *` when at least 32 candidates remain. If it can
+  omit at least half the columns, it selects every potentially populated column in
+  schema order, including fields that the rule never tests. Only columns known to
+  contain NULL for every admitted source are omitted. The result dictionaries
+  already discard NULLs. CSV keeps the full projection.
 - Construction is capped (one million pattern characters; sixteen row IDs per event, and
   never fewer than two million); a column over budget becomes unbounded. It needs SQLite's
   JSON1, and stays off without it.
@@ -215,9 +232,9 @@ detections are identical with the filter on or off.
   - each field's automaton, for as long as the next database asks for the same literals;
   - the fields a set of admitted rules declares, for the schema preflight.
 
-  None of it holds rows. Only the last database's bounds and automata are kept: for the
-  default ruleset they weigh some 13 and 20 MiB, which a worker reading files of every kind
-  would otherwise add to its peak. With them, building the filter and walking the rules of a
+  None of it holds rows. Only the last database's bounds and automata are kept.
+  Up to 2,048 recently used short terms share immutable expression nodes across
+  statements. With these caches, building the filter and walking the rules of a
   database where nothing matches takes about 52 ms with the default ruleset (1,448 admitted
   rules, 153 columns).
 
@@ -237,7 +254,11 @@ so thread workers queue behind each other: on 450 EVTX files of 16 MiB, twenty t
 - Processes return summaries and temporary output paths rather than pickled match lists,
   and split the EVTX parser threads across the CPU budget.
 - They start from a pickle the parent writes once into the run's private spool directory:
-  the ruleset, the settings and the work list. Spawn passes only that path, the spool
+  the ruleset, the settings and the work list. Once the parent has selected rules and
+  built the event filter, ordinary SQL rules in schema versions 2 and 3 travel with
+  their execution and result fields. Legacy and correlation rules stay intact.
+  The parent keeps the complete catalog for exports. Repeated strings such as
+  tags and required field names share storage in the pickle. Spawn passes only that path, the spool
   directory, the stop flag and the progress board with its slot counter. A payload sent
   through spawn's pipe made workers start one after another.
 - They read Ctrl+C from a byte of shared memory (`shutdown.SharedFlag`). The rule loop
@@ -378,9 +399,10 @@ database of its own. A file holding less than two slices' worth of both is read 
   A slice that yields more records than its chunk headers claim stops there and is
   reported as read in part.
 
-The chunk bound of 2,048 is a compromise. On the eleven-channel
-[benchmark corpus](Benchmark.md#large-evtx-files) it leaves a peak of 2.7 GiB, where 4,096
-chunks leave 3.4 GiB and 1,024 chunks reach 2.4 GiB for 6.5% more processor time. A corpus
+The chunk bound of 2,048 is a compromise. In the November 2026
+[slice tests](Benchmark.md#large-evtx-files) on eleven channels, peak memory was
+2.7 GiB with 2,048 chunks and 3.4 GiB with 4,096. Cutting the bound to 1,024
+lowered the peak to 2.4 GiB at the cost of 6.5% more CPU time. A corpus
 of medium files can use more workers once its large files are split, and so more memory.
 
 ## Package pipeline
