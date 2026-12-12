@@ -1029,6 +1029,43 @@
   {
     "author": "Adama ASSIONGBON (SOC & CTI Consultant), https://linkedin.com/in/adama-assiongbon-9029893a",
     "channel": [],
+    "description": "Detects a Linux kernel memory fault or oops whose message or stack trace references the RDS handshake path, including rds_recv_incoming or rds_conn_path_connect_if_down. This is consistent with a CVE-2026-100051 exploitation attempt or an authorized RDS fuzzing test, but it does not by itself prove attacker activity or successful memory disclosure. SOC L1 should verify the kernel version, RDS exposure, source network telemetry, reboot or service impact, and whether testing was authorized. D\u00e9tecte une faute m\u00e9moire ou un Oops du noyau Linux dont le message ou la trace fait r\u00e9f\u00e9rence au chemin de handshake RDS, notamment rds_recv_incoming ou rds_conn_path_connect_if_down. Ce signal est compatible avec une tentative d'exploitation de CVE-2026-100051 ou avec un test de fuzzing RDS autoris\u00e9, mais il ne prouve pas \u00e0 lui seul une activit\u00e9 d'attaquant ni une divulgation m\u00e9moire r\u00e9ussie. Le SOC L1 doit v\u00e9rifier la version du noyau, l'exposition de RDS, la t\u00e9l\u00e9m\u00e9trie r\u00e9seau source, l'impact sur le red\u00e9marrage ou le service et l'autorisation \u00e9ventuelle du test.",
+    "eventid": [],
+    "falsepositives": [
+      "Authorized RDS fuzzing, kernel fault injection, or regression testing",
+      "A different Linux RDS defect producing a similar memory fault and stack trace",
+      "Kernel symbols or messages from a vendor backport that preserve the same function names"
+    ],
+    "filename": "CVE-2026-100051_Linux_RDS_Handshake_OOB/rules/linux_rds_handshake_oob_kernel_fault_cve_2026_100051_strict.yml",
+    "id": "6b8d7c5a-0e21-4fd9-9a4f-6b9f2d3c8e71",
+    "level": "high",
+    "license": "Apache-2.0",
+    "logsource": {
+      "product": "linux",
+      "service": "kernel"
+    },
+    "required_fields": [
+      "Message"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (Message LIKE '%KASAN: slab-out-of-bounds%' ESCAPE '\\' OR Message LIKE '%KASAN: out-of-bounds%' ESCAPE '\\' OR Message LIKE '%BUG: unable to handle kernel%' ESCAPE '\\' OR Message LIKE '%general protection fault%' ESCAPE '\\' OR Message LIKE '%kernel BUG at%' ESCAPE '\\' OR Message LIKE '%Oops:%' ESCAPE '\\' OR Message LIKE '%Kernel panic%' ESCAPE '\\') AND (Message LIKE '%rds\\_recv\\_incoming%' ESCAPE '\\' OR Message LIKE '%rds\\_conn\\_path\\_connect\\_if\\_down%' ESCAPE '\\' OR Message LIKE '%rds\\_conn\\_path%' ESCAPE '\\' OR Message LIKE '%net/rds/recv.c%' ESCAPE '\\')"
+    ],
+    "schema_version": 2,
+    "source": "hatchepsoute",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.impact",
+      "attack.t1499.004",
+      "attack.initial-access",
+      "attack.t1190"
+    ],
+    "title": "Linux RDS handshake out-of-bounds kernel fault - CVE-2026-100051 - STRICT"
+  },
+  {
+    "author": "Adama ASSIONGBON (SOC & CTI Consultant), https://linkedin.com/in/adama-assiongbon-9029893a",
+    "channel": [],
     "description": "Detects an Apache ActiveMQ broker JVM spawning a shell, interpreter, or network utility, consistent with post-exploitation following CVE-2023-46604 OpenWire deserialization RCE. The process event does not prove the protocol exploit was the cause; SOC L1 should correlate the source connection, broker port, command line, file writes, and Java process ancestry. Approved broker administration and maintenance require documented context. D\u00e9tecte le JVM broker Apache ActiveMQ lan\u00e7ant un shell, un interpr\u00e9teur ou un outil r\u00e9seau, comportement compatible avec une post-exploitation apr\u00e8s la RCE par d\u00e9s\u00e9rialisation OpenWire CVE-2023-46604. L'\u00e9v\u00e9nement de processus ne prouve pas que l'exploitation du protocole est la cause ; le SOC L1 doit corr\u00e9ler la connexion source, le port du broker, la ligne de commande, les \u00e9critures de fichiers et l'ascendance Java. L'administration et la maintenance approuv\u00e9es n\u00e9cessitent un contexte document\u00e9.",
     "eventid": [],
     "falsepositives": [

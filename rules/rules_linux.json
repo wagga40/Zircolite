@@ -168,6 +168,38 @@
     "title": "System Network Discovery - Linux"
   },
   {
+    "author": "Marie Euler",
+    "channel": [],
+    "description": "Detects events that the Neo23x0/auditd 'Best Practice Auditd Configuration' tags with the key 'susp_activity'. These are mostly executions of network, remote access, encoding and data transfer tools such as wget, curl, base64, nc, ncat, socat, ssh, scp, sftp, ftp, ss, netstat, tshark, xfreerdp and nmap. Attackers use these tools for command and control, e.g. Application Layer Protocol (T1071), Non-Application Layer Protocol (T1095) and Data Encoding (T1132), but administrators, users and scripts run them all the time, so a match alone is not suspicious. Since April 2026, the configuration tags all executions with the generic key 'process_creation' instead, so this rule only matches events from older versions of it.",
+    "eventid": [],
+    "falsepositives": [
+      "Legitimate use of the watched tools by administrators, users, scripts and package managers"
+    ],
+    "filename": "rules/linux/auditd/lnx_auditd_susp_c2_commands.yml",
+    "id": "f7158a64-6204-4d6d-868a-6e6378b467e0",
+    "level": "informational",
+    "license": "DRL-1.1",
+    "logsource": {
+      "product": "linux",
+      "service": "auditd"
+    },
+    "required_fields": [
+      "key"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE `key` LIKE 'susp\\_activity' ESCAPE '\\'"
+    ],
+    "schema_version": 2,
+    "source": "sigmahq",
+    "source_table": "logs",
+    "status": "test",
+    "tags": [
+      "attack.command-and-control"
+    ],
+    "title": "Network Or Data Transfer Tool Execution Via Auditd Watch"
+  },
+  {
     "author": "Sittikorn S, Teoderick Contreras",
     "channel": [],
     "description": "Detects the doas tool execution in linux host platform. This utility tool allow standard users to perform tasks as root, the same way sudo does.",
@@ -1410,7 +1442,7 @@
     ],
     "result_type": "event",
     "rule": [
-      "SELECT * FROM logs WHERE ((Image LIKE '%/lastlog' ESCAPE '\\' OR Image LIKE '%/last' ESCAPE '\\' OR Image LIKE '%/lastb' ESCAPE '\\') OR CommandLine LIKE '%x:0:%' ESCAPE '\\' OR ((Image LIKE '%/cat' ESCAPE '\\' OR Image LIKE '%/ed' ESCAPE '\\' OR Image LIKE '%/emacs' ESCAPE '\\' OR Image LIKE '%/head' ESCAPE '\\' OR Image LIKE '%/less' ESCAPE '\\' OR Image LIKE '%/makemap' ESCAPE '\\' OR Image LIKE '%/more' ESCAPE '\\' OR Image LIKE '%/nano' ESCAPE '\\' OR Image LIKE '%/sqlite3' ESCAPE '\\' OR Image LIKE '%/tail' ESCAPE '\\' OR Image LIKE '%/vi' ESCAPE '\\' OR Image LIKE '%/vim' ESCAPE '\\') AND (CommandLine LIKE '%/etc/passwd%' ESCAPE '\\' OR CommandLine LIKE '%/etc/shadow%' ESCAPE '\\' OR CommandLine LIKE '%/etc/sudoers%' ESCAPE '\\' OR CommandLine LIKE '%master.passwd%' ESCAPE '\\' OR CommandLine LIKE '%pwd.db%' ESCAPE '\\')) OR Image LIKE '%/id' ESCAPE '\\' OR (Image LIKE '%/lsof' ESCAPE '\\' AND CommandLine LIKE '%-u%' ESCAPE '\\') OR (Image LIKE '%/getent' ESCAPE '\\' AND (CommandLine LIKE '% passwd%' ESCAPE '\\' OR CommandLine LIKE '% shadow%' ESCAPE '\\')) OR (Image LIKE '%/finger' ESCAPE '\\' OR Image LIKE '%/users' ESCAPE '\\' OR Image LIKE '%/w' ESCAPE '\\' OR Image LIKE '%/who' ESCAPE '\\') OR (Image LIKE '%/ypcat' ESCAPE '\\' AND CommandLine LIKE '%passwd%' ESCAPE '\\')) AND (NOT COALESCE((ParentCommandLine LIKE '%/usr/bin/landscape-sysinfo%' ESCAPE '\\' AND Image LIKE '%/who' ESCAPE '\\'), 0))"
+      "SELECT * FROM logs WHERE ((Image LIKE '%/lastlog' ESCAPE '\\' OR Image LIKE '%/last' ESCAPE '\\' OR Image LIKE '%/lastb' ESCAPE '\\') OR CommandLine LIKE '%x:0:%' ESCAPE '\\' OR ((Image LIKE '%/cat' ESCAPE '\\' OR Image LIKE '%/ed' ESCAPE '\\' OR Image LIKE '%/emacs' ESCAPE '\\' OR Image LIKE '%/head' ESCAPE '\\' OR Image LIKE '%/less' ESCAPE '\\' OR Image LIKE '%/makemap' ESCAPE '\\' OR Image LIKE '%/more' ESCAPE '\\' OR Image LIKE '%/nano' ESCAPE '\\' OR Image LIKE '%/sqlite3' ESCAPE '\\' OR Image LIKE '%/tail' ESCAPE '\\' OR Image LIKE '%/vi' ESCAPE '\\' OR Image LIKE '%/vim' ESCAPE '\\' OR Image LIKE '%/vim.basic' ESCAPE '\\' OR Image LIKE '%/vim.tiny' ESCAPE '\\') AND (CommandLine LIKE '%/etc/passwd%' ESCAPE '\\' OR CommandLine LIKE '%/etc/shadow%' ESCAPE '\\' OR CommandLine LIKE '%/etc/sudoers%' ESCAPE '\\' OR CommandLine LIKE '%master.passwd%' ESCAPE '\\' OR CommandLine LIKE '%pwd.db%' ESCAPE '\\')) OR Image LIKE '%/id' ESCAPE '\\' OR (Image LIKE '%/lsof' ESCAPE '\\' AND CommandLine LIKE '%-u%' ESCAPE '\\') OR (Image LIKE '%/getent' ESCAPE '\\' AND (CommandLine LIKE '% passwd%' ESCAPE '\\' OR CommandLine LIKE '% shadow%' ESCAPE '\\')) OR (Image LIKE '%/finger' ESCAPE '\\' OR Image LIKE '%/users' ESCAPE '\\' OR Image LIKE '%/w' ESCAPE '\\' OR Image LIKE '%/w.procps' ESCAPE '\\' OR Image LIKE '%/who' ESCAPE '\\') OR (Image LIKE '%/ypcat' ESCAPE '\\' AND CommandLine LIKE '%passwd%' ESCAPE '\\')) AND (NOT COALESCE((ParentCommandLine LIKE '%/usr/bin/landscape-sysinfo%' ESCAPE '\\' AND Image LIKE '%/who' ESCAPE '\\'), 0))"
     ],
     "schema_version": 2,
     "source": "sigmahq",
@@ -3348,7 +3380,7 @@
     ],
     "result_type": "event",
     "rule": [
-      "SELECT * FROM logs WHERE (((Image LIKE '%/cat' ESCAPE '\\' OR Image LIKE '%/echo' ESCAPE '\\' OR Image LIKE '%/grep' ESCAPE '\\' OR Image LIKE '%/head' ESCAPE '\\' OR Image LIKE '%/more' ESCAPE '\\' OR Image LIKE '%/tail' ESCAPE '\\') AND CommandLine LIKE '%>%' ESCAPE '\\') OR (Image LIKE '%/emacs' ESCAPE '\\' OR Image LIKE '%/nano' ESCAPE '\\' OR Image LIKE '%/sed' ESCAPE '\\' OR Image LIKE '%/vi' ESCAPE '\\' OR Image LIKE '%/vim' ESCAPE '\\')) AND (CommandLine LIKE '%/bin/login%' ESCAPE '\\' OR CommandLine LIKE '%/bin/passwd%' ESCAPE '\\' OR CommandLine LIKE '%/boot/%' ESCAPE '\\' OR CommandLine LIKE '%/etc/%.conf%' ESCAPE '\\' OR CommandLine LIKE '%/etc/cron.%' ESCAPE '\\' OR CommandLine LIKE '%/etc/crontab%' ESCAPE '\\' OR CommandLine LIKE '%/etc/hosts%' ESCAPE '\\' OR CommandLine LIKE '%/etc/init.d%' ESCAPE '\\' OR CommandLine LIKE '%/etc/sudoers%' ESCAPE '\\' OR CommandLine LIKE '%/opt/bin/%' ESCAPE '\\' OR CommandLine LIKE '%/sbin%' ESCAPE '\\' OR CommandLine LIKE '%/usr/bin/%' ESCAPE '\\' OR CommandLine LIKE '%/usr/local/bin/%' ESCAPE '\\') AND (NOT COALESCE((Image LIKE '%/bin/sed' ESCAPE '\\' AND (CommandLine LIKE 'sed -i /^%' ESCAPE '\\' OR CommandLine LIKE 'sed -ne s/^%' ESCAPE '\\') AND CommandLine LIKE '%/etc/mdadm/mdadm.conf' ESCAPE '\\'), 0))"
+      "SELECT * FROM logs WHERE (((Image LIKE '%/cat' ESCAPE '\\' OR Image LIKE '%/echo' ESCAPE '\\' OR Image LIKE '%/grep' ESCAPE '\\' OR Image LIKE '%/head' ESCAPE '\\' OR Image LIKE '%/more' ESCAPE '\\' OR Image LIKE '%/tail' ESCAPE '\\') AND CommandLine LIKE '%>%' ESCAPE '\\') OR (Image LIKE '%/emacs' ESCAPE '\\' OR Image LIKE '%/nano' ESCAPE '\\' OR Image LIKE '%/sed' ESCAPE '\\' OR Image LIKE '%/vi' ESCAPE '\\' OR Image LIKE '%/vim' ESCAPE '\\' OR Image LIKE '%/vim.basic' ESCAPE '\\' OR Image LIKE '%/vim.tiny' ESCAPE '\\')) AND (CommandLine LIKE '%/bin/login%' ESCAPE '\\' OR CommandLine LIKE '%/bin/passwd%' ESCAPE '\\' OR CommandLine LIKE '%/boot/%' ESCAPE '\\' OR CommandLine LIKE '%/etc/%.conf%' ESCAPE '\\' OR CommandLine LIKE '%/etc/cron.%' ESCAPE '\\' OR CommandLine LIKE '%/etc/crontab%' ESCAPE '\\' OR CommandLine LIKE '%/etc/hosts%' ESCAPE '\\' OR CommandLine LIKE '%/etc/init.d%' ESCAPE '\\' OR CommandLine LIKE '%/etc/sudoers%' ESCAPE '\\' OR CommandLine LIKE '%/opt/bin/%' ESCAPE '\\' OR CommandLine LIKE '%/sbin%' ESCAPE '\\' OR CommandLine LIKE '%/usr/bin/%' ESCAPE '\\' OR CommandLine LIKE '%/usr/local/bin/%' ESCAPE '\\') AND (NOT COALESCE((Image LIKE '%/bin/sed' ESCAPE '\\' AND (CommandLine LIKE 'sed -i /^%' ESCAPE '\\' OR CommandLine LIKE 'sed -ne s/^%' ESCAPE '\\') AND CommandLine LIKE '%/etc/mdadm/mdadm.conf' ESCAPE '\\'), 0))"
     ],
     "schema_version": 2,
     "source": "sigmahq",
@@ -3381,7 +3413,7 @@
     ],
     "result_type": "event",
     "rule": [
-      "SELECT * FROM logs WHERE (CommandLine LIKE 'sh -c %' ESCAPE '\\' OR CommandLine LIKE 'bash -c %' ESCAPE '\\') AND ((CommandLine LIKE '%| bash %' ESCAPE '\\' OR CommandLine LIKE '%| sh %' ESCAPE '\\' OR CommandLine LIKE '%|bash %' ESCAPE '\\' OR CommandLine LIKE '%|sh %' ESCAPE '\\') OR (CommandLine LIKE '%| bash' ESCAPE '\\' OR CommandLine LIKE '%| sh' ESCAPE '\\' OR CommandLine LIKE '%|bash' ESCAPE '\\' OR CommandLine LIKE '% |sh' ESCAPE '\\'))"
+      "SELECT * FROM logs WHERE (CommandLine LIKE '/bin/bash -c %' ESCAPE '\\' OR CommandLine LIKE '/bin/sh -c %' ESCAPE '\\' OR CommandLine LIKE 'bash -c %' ESCAPE '\\' OR CommandLine LIKE 'sh -c %' ESCAPE '\\') AND ((CommandLine LIKE '%| \"/bin/bash%' ESCAPE '\\' OR CommandLine LIKE '%| \"/bin/sh%' ESCAPE '\\' OR CommandLine LIKE '%| /bin/bash%' ESCAPE '\\' OR CommandLine LIKE '%| /bin/sh%' ESCAPE '\\' OR CommandLine LIKE '%| bash %' ESCAPE '\\' OR CommandLine LIKE '%| sh %' ESCAPE '\\' OR CommandLine LIKE '%|\"/bin/bash%' ESCAPE '\\' OR CommandLine LIKE '%|\"/bin/sh%' ESCAPE '\\' OR CommandLine LIKE '%|/bin/bash%' ESCAPE '\\' OR CommandLine LIKE '%|/bin/sh%' ESCAPE '\\' OR CommandLine LIKE '%|bash %' ESCAPE '\\' OR CommandLine LIKE '%|sh %' ESCAPE '\\') OR (CommandLine LIKE '% |sh' ESCAPE '\\' OR CommandLine LIKE '%| bash' ESCAPE '\\' OR CommandLine LIKE '%| bash\"' ESCAPE '\\' OR CommandLine LIKE '%| sh' ESCAPE '\\' OR CommandLine LIKE '%| sh\"' ESCAPE '\\' OR CommandLine LIKE '%|bash' ESCAPE '\\' OR CommandLine LIKE '%|bash\"' ESCAPE '\\' OR CommandLine LIKE '%|sh\"' ESCAPE '\\'))"
     ],
     "schema_version": 2,
     "source": "sigmahq",
@@ -3793,7 +3825,7 @@
     ],
     "result_type": "event",
     "rule": [
-      "SELECT * FROM logs WHERE CommandLine LIKE '%base64 %' ESCAPE '\\' AND ((CommandLine LIKE '%| bash %' ESCAPE '\\' OR CommandLine LIKE '%| sh %' ESCAPE '\\' OR CommandLine LIKE '%|bash %' ESCAPE '\\' OR CommandLine LIKE '%|sh %' ESCAPE '\\') OR (CommandLine LIKE '% |sh' ESCAPE '\\' OR CommandLine LIKE '%| bash' ESCAPE '\\' OR CommandLine LIKE '%| sh' ESCAPE '\\' OR CommandLine LIKE '%|bash' ESCAPE '\\'))"
+      "SELECT * FROM logs WHERE CommandLine LIKE '%base64 %' ESCAPE '\\' AND ((CommandLine LIKE '%| \"/bin/bash%' ESCAPE '\\' OR CommandLine LIKE '%| \"/bin/sh%' ESCAPE '\\' OR CommandLine LIKE '%| /bin/bash%' ESCAPE '\\' OR CommandLine LIKE '%| /bin/sh%' ESCAPE '\\' OR CommandLine LIKE '%| bash %' ESCAPE '\\' OR CommandLine LIKE '%| sh %' ESCAPE '\\' OR CommandLine LIKE '%|\"/bin/bash%' ESCAPE '\\' OR CommandLine LIKE '%|\"/bin/sh%' ESCAPE '\\' OR CommandLine LIKE '%|/bin/bash%' ESCAPE '\\' OR CommandLine LIKE '%|/bin/sh%' ESCAPE '\\' OR CommandLine LIKE '%|bash %' ESCAPE '\\' OR CommandLine LIKE '%|sh %' ESCAPE '\\') OR (CommandLine LIKE '% |sh' ESCAPE '\\' OR CommandLine LIKE '%| bash' ESCAPE '\\' OR CommandLine LIKE '%| bash\"' ESCAPE '\\' OR CommandLine LIKE '%| sh' ESCAPE '\\' OR CommandLine LIKE '%| sh\"' ESCAPE '\\' OR CommandLine LIKE '%|bash' ESCAPE '\\' OR CommandLine LIKE '%|bash\"' ESCAPE '\\' OR CommandLine LIKE '%|sh\"' ESCAPE '\\'))"
     ],
     "schema_version": 2,
     "source": "sigmahq",
@@ -4475,38 +4507,6 @@
       "attack.t1059.012"
     ],
     "title": "ESXi Storage Information Discovery Via ESXCLI"
-  },
-  {
-    "author": "Marie Euler",
-    "channel": [],
-    "description": "Detects suspicious activities as declared by Florian Roth in its 'Best Practice Auditd Configuration'. This includes the detection of the following commands; wget, curl, base64, nc, netcat, ncat, ssh, socat, wireshark, rawshark, rdesktop, nmap. These commands match a few techniques from the tactics \"Command and Control\", including not exhaustively the following; Application Layer Protocol (T1071), Non-Application Layer Protocol (T1095), Data Encoding (T1132)",
-    "eventid": [],
-    "falsepositives": [
-      "Admin or User activity"
-    ],
-    "filename": "rules/linux/auditd/lnx_auditd_susp_c2_commands.yml",
-    "id": "f7158a64-6204-4d6d-868a-6e6378b467e0",
-    "level": "medium",
-    "license": "DRL-1.1",
-    "logsource": {
-      "product": "linux",
-      "service": "auditd"
-    },
-    "required_fields": [
-      "key"
-    ],
-    "result_type": "event",
-    "rule": [
-      "SELECT * FROM logs WHERE `key` LIKE 'susp\\_activity' ESCAPE '\\'"
-    ],
-    "schema_version": 2,
-    "source": "sigmahq",
-    "source_table": "logs",
-    "status": "test",
-    "tags": [
-      "attack.command-and-control"
-    ],
-    "title": "Suspicious C2 Activities"
   },
   {
     "author": "Andreas Hunkeler (@Karneades)",

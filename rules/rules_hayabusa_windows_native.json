@@ -398,6 +398,42 @@
     "title": "RDS GTW Logon"
   },
   {
+    "author": "Kenya31",
+    "channel": [
+      "Microsoft-Windows-SMBServer/Security"
+    ],
+    "description": "Detects SMB session authentication failures recorded as Event ID 551 in Microsoft-Windows-SMBServer/Security. This informational rule retains individual failures for investigation. It does not establish password guessing or compromise by itself.",
+    "eventid": [
+      551
+    ],
+    "falsepositives": [
+      "Legitimate users entering incorrect credentials",
+      "Stale saved credentials or authentication configuration issues"
+    ],
+    "filename": "hayabusa/builtin/SMBServer_Security/SMBServer_551_Info_SessionAuthFailure.yml",
+    "id": "2d340eee-63bd-4d30-8925-46f895c62889",
+    "level": "informational",
+    "license": "DRL-1.1",
+    "logsource": {
+      "product": "windows",
+      "service": "smbserver-security"
+    },
+    "required_fields": [
+      "Channel",
+      "EventID"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE Channel='Microsoft-Windows-SMBServer/Security' AND EventID=551"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [],
+    "title": "SMB Session Authentication Failure"
+  },
+  {
     "author": "Zach Mathis",
     "channel": [
       "Microsoft-Windows-TerminalServices-LocalSessionManager/Operational"
