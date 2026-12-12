@@ -58,7 +58,10 @@ key falls back to one statement over the union.
 `row_id` is a plain `INTEGER PRIMARY KEY`. A column takes its type from the first value it
 receives: `INTEGER`, `NUMERIC` for floats (so ranges compare numerically), or `TEXT`.
 Integers beyond SQLite's signed 64-bit range are stored as floats and may be rounded; the
-run warns once and names the fields.
+run warns once and names the fields. One just below the range rounds to -2^63, the smallest
+64-bit integer, which SQLite 3.55 and later then store as an integer in an `INTEGER` column:
+rules compare it the same, but it reads as `-9223372036854775808` rather than
+`-9.22337203685478e+18` in output and `LIKE`.
 
 Every table also declares `rowid` and `oid` as `TEXT`. SQLite reads those bare names as the
 row ID unless a column declares them, and since 3.54 ALTER TABLE cannot add such a column. A
