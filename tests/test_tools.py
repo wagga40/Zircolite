@@ -56,8 +56,29 @@ def test_benchmark_default_report_stays_outside_worktree(tmp_path, monkeypatch):
     assert benchmark.main() == 0
     reports = list(tmp_path.glob("zircolite-benchmark-*.json"))
     assert len(reports) == 1
-    assert json.loads(reports[0].read_text())["results"]["sequential"][0]["matches"] == 1
+    run = json.loads(reports[0].read_text())["results"]["sequential"][0]
+    assert run["matches"] == 1
+    if os.name == "posix":
+        assert run["cpu_seconds"] > 0
     assert list(tmp_path.iterdir()) == reports
+
+
+def test_strict_benchmark_catches_changed_id_order_metadata_and_duplicates(tmp_path):
+    benchmark = load_tool("throughput-benchmark")
+    path = tmp_path / "events.json"
+    first = {"title": "a", "matches": [{"row_id": 1}, {"row_id": 2}]}
+    second = {"title": "b", "matches": [{"row_id": 3}]}
+
+    def fingerprint(results):
+        path.write_text(json.dumps(results))
+        return benchmark.fingerprint(path, strict=True)
+
+    expected = fingerprint([first, second])
+    assert fingerprint([second, first]) == expected
+    assert fingerprint([first, second, second]) != expected
+    assert fingerprint([first, dict(second, description="new")]) != expected
+    assert fingerprint([first, dict(second, matches=[{"row_id": 4}])]) != expected
+    assert fingerprint([dict(first, matches=first["matches"][::-1]), second]) != expected
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS process-tree sampler")

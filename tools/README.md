@@ -182,10 +182,17 @@ pdm run python tools/throughput-benchmark.py --events /path/to/logs --ruleset ru
   `--cache warm` reuses isolated rule-analysis and viewer-asset caches per variant; use a warmup to
   populate it before measurement. `--cache cold` clears it before every run;
   `--cache off` disables it. These settings do not clear operating-system file caches.
+- Use `--strict-parity` for two versions with the same file and slice layout. It
+  compares complete JSON rule results, including metadata, row IDs, duplicate rows
+  and match order, within each executor and export mode. Parallel files can finish
+  in any order. CSV keeps its own comparison. The ingested, filtered and time-filtered
+  event counts must also agree. Both versions must support `--performance-json`.
 
 The report lands in a new file in the system temporary directory unless `--report`
 names one. RSS is sampled every 20 ms; where child processes cannot be inspected the
-report says `parent-only`, and those figures exclude worker memory. The temporary
+report says `parent-only`, and those figures exclude worker memory. On POSIX,
+`cpu_seconds` records user and system CPU time for the CLI and its waited-for
+children. On other platforms it is `null`. The temporary
 disk sample includes the working databases, visible temporary files and package
 staging directory. Keep benchmarks
 apart from builds and test runs.
