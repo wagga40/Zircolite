@@ -11,7 +11,7 @@
 flattens events into SQLite, turns each rule into an SQL query and reports what matches,
 offline, in one command.
 
-![A Zircolite run in a terminal: the banner, the rules loading, a table of twelve high-severity detections, the run summary and the ATT&CK coverage](pics/Zircolite-v4-cli.webp)
+![Zircolite scans a Sysmon log in the terminal and shows three high-severity alerts, the run summary and ATT&CK coverage](pics/Zircolite-v4-cli.webp)
 
 - **Many log formats**, detected automatically: Windows EVTX (binary, XML, JSON), Auditd,
   Sysmon for Linux, EVTXtract, CSV, XML and JSON, plain or in gzip, bzip2, ZIP and 7-Zip
