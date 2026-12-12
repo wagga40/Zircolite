@@ -1,48 +1,55 @@
 # Benchmark
 
-Zircolite, [Hayabusa](https://github.com/Yamato-Security/hayabusa),
+This December 2026 comparison runs Zircolite,
+[Hayabusa](https://github.com/Yamato-Security/hayabusa),
 [Chainsaw](https://github.com/WithSecureLabs/chainsaw) and
-[RSigma](https://github.com/timescale/rsigma) on the same Windows logs and machine, each at
-its defaults with its own rules, in December 2026.
+[RSigma](https://github.com/timescale/rsigma) on the same Windows logs and machine.
+Each tool uses its default settings and its own rules. A separate
+[before-and-after comparison](#evtx-prefilter-and-worker-memory) measures the
+effect of Zircolite's optimizations on three workloads.
 
-![Median wall time per tool. One channel: Zircolite 3.3 s, Hayabusa 19.9 s, Chainsaw 48.1 s, RSigma 35.0 s. Eleven channels: Zircolite 16.9 s, Hayabusa 102.2 s, Chainsaw 179.2 s, RSigma 268.7 s](pics/benchmark.svg)
+![Median wall time in seconds. On one channel, Zircolite took 2.9, Hayabusa 19.9, Chainsaw 48.1 and RSigma 35.0. On eleven channels, Zircolite took 16.9, Hayabusa 102.2, Chainsaw 179.2 and RSigma 268.7.](pics/benchmark.svg)
 
 ## Results
 
-Medians of three timed passes after one warm-up, with the range in brackets. CPU time is the
-user plus system time of the whole process tree, and peak memory the median peak of that
-tree.
+Each figure is the median of three timed passes after one warm-up. Wall times
+include startup and show the range in parentheses. CPU time sums user and system
+time across the process tree. Peak memory is the median of the three process-tree
+RSS peaks. Only Zircolite was rerun after the optimizations. The other tools
+retain their December measurements on the same inputs.
 
 ### One channel
 
-4 Sysmon EVTX files, 478 MB, 454,806 events, of which Zircolite's event filter keeps
-452,554.
+HANCITOR contains 454,806 events in four Sysmon EVTX files (478 MiB).
+Zircolite's event filter keeps 452,554.
 
 | Tool | Rules loaded | Wall time | CPU time | Peak memory | Detections | Rules matched |
 |------|-------------:|----------:|---------:|------------:|-----------:|--------------:|
-| Zircolite | 4,529 | **3.3 s** (3.2–3.4) | **22.4 s** | 1,791 MiB | 162,224 | 108 |
+| Zircolite | 4,529 | **2.9 s** (2.9–3.0) | **20.7 s** | 1,600 MiB | 162,224 | 108 |
 | Hayabusa 4.5.2 | 4,691 (2,309 after its channel filter) | 19.9 s (19.9–20.0) | 98.6 s | 460 MiB | 589,555 | 134 |
 | Chainsaw 2.18.1 | 3,641 | 48.1 s (47.1–54.4) | 429.6 s | 375 MiB | 41,548 | 100 |
 | RSigma 0.30.0 | 2,863 | 35.0 s (34.8–35.0) | 34.7 s | **103 MiB** | 162,225 | 109 |
 
 ### Eleven channels
 
-8 EVTX files, seven forwarded-event logs and one Sysmon log: 13.3 GB, 1,868,682 events, of
-which Zircolite's event filter keeps 1,720,383. Security holds 74% of them, then the two
-PowerShell channels, Sysmon, WMI-Activity, TaskScheduler and five more.
+T001 contains 1,868,682 events in seven forwarded-event logs and one Sysmon log
+(13.3 GiB). Zircolite's event filter keeps 1,720,383. Security accounts for 74%
+of the retained events, followed by the two PowerShell channels, Sysmon,
+WMI-Activity, TaskScheduler and five more.
 
 | Tool | Rules loaded | Wall time | CPU time | Peak memory | Detections | Rules matched |
 |------|-------------:|----------:|---------:|------------:|-----------:|--------------:|
-| Zircolite | 4,529 | **16.9 s** (16.9–17.5) | **147.1 s** | 2,770 MiB | 264,200 | 124 |
+| Zircolite | 4,529 | **16.9 s** (16.8–17.3) | **141.6 s** | 2,559 MiB | 264,200 | 124 |
 | Hayabusa 4.5.2 | 4,691 (4,443 after its channel filter) | 102.2 s (101.1–102.5) | 639.7 s | 806 MiB | 703,920 | 182 |
 | Chainsaw 2.18.1 | 3,641 | 179.2 s (179.1–185.2) | 1,623.8 s | 1,173 MiB | 122,997 | 83 |
 | RSigma 0.30.0 | 2,863 | 268.7 s (265.8–269.5) | 267.7 s | **106 MiB** | 264,252 | 126 |
 
 ## Reading the numbers
 
-- **Zircolite is the fastest and spends the least CPU.** Its workers together use 22.4 and
-  147.1 CPU-seconds. RSigma, the most frugal of the others, needs 1.5 and 1.8 times as
-  much, Hayabusa 4.4 times, Chainsaw 19 and 11 times.
+- **Zircolite had the shortest wall time and used the least CPU** on both inputs.
+  Its processes used 20.7 CPU-seconds on HANCITOR and 141.6 on T001. RSigma
+  used 1.7 and 1.9 times as much CPU time respectively, Hayabusa 4.8 and 4.5
+  times, and Chainsaw 20.8 and 11.5 times.
 - **RSigma runs on one core.** `engine eval` reads a single file, so the eight files of
   eleven channels ran one after another, and its wall time is its CPU time. It holds the
   least memory, about 105 MiB.
@@ -60,11 +67,13 @@ PowerShell channels, Sysmon, WMI-Activity, TaskScheduler and five more.
   Modification`, `WMI Persistence` and `Mimikatz Use`, which search for
   [keywords](Usage.md#keyword-search) anywhere in an event: Zircolite runs such rules from
   Sigma YAML, but its shipped rulesets carry none. Rules matched are counted by Sigma id.
-- **Zircolite's memory is a sum over its workers**, 10 on both corpora, chosen from the
-  files, their [slices](Internals.md#slices-of-large-evtx-files) and the free RAM. The others
-  run as one process. `--no-parallel` runs one file at a time.
-- **Start-up is included.** Python and the 9.5 MB default ruleset take most of the 0.43 s
-  Zircolite needs for a 68 KiB EVTX file.
+- **Zircolite's peak memory includes the parent and all ten workers.** Zircolite
+  selected the worker count from the files, their
+  [slices](Internals.md#slices-of-large-evtx-files) and free RAM. The other tools
+  each ran as one process. `--no-parallel` runs one file at a time.
+- **Startup matters on small files.** With the analysis cache warm, Zircolite
+  took 0.48 s to load the default ruleset and scan the 68 KiB
+  `tests/fixtures/sample_bitsadmin.evtx` file.
 
 ## Not compared
 
@@ -73,11 +82,78 @@ telemetry (ETW on Windows, eBPF on Linux, Endpoint Security on macOS). Its `repl
 reads its own recordings, not EVTX files. [ChopChopGo](https://github.com/M00NLIG7/ChopChopGo)
 reads Linux logs only.
 
+## EVTX prefilter and worker memory
+
+Across the three inputs, **peak memory fell 7.3–16.2%** and the JSON detections
+matched in every run. The comparison measures the [prefilter](Internals.md#rule-execution),
+narrower result reads, batch insertion and smaller worker payloads together.
+Both versions ran the same 4,529 Windows rules with JSON output, the compiled
+kernel and ten automatically selected process workers.
+
+| Input | Wall time (s) | Time saved | Peak RSS (MiB) | Memory saved | Detections |
+|---|---:|---:|---:|---:|---:|
+| HANCITOR, one channel | 3.23 → 2.92 | 9.6% | 1,786 → 1,603 | 10.2% | 162,224 |
+| T001, eleven channels | 18.03 → 17.43 | 3.3% | 2,756 → 2,555 | 7.3% | 264,200 |
+| SOC, 450 files | 22.18 → 20.00 | 9.8% | 1,999 → 1,675 | 16.2% | 288,297 |
+
+Each arrow goes from the median for commit `003f611` to the optimized median.
+Percentages use unrounded medians. These five-pass measurements were taken
+separately from the three-pass tool comparison above.
+
+The largest memory saving was on the 450 SOC files (7.12 GiB, 1,698,310 events),
+where each worker repeatedly builds the prefilter. T001 wall times varied from
+17.71 to 19.68 seconds before and 16.96 to 18.73 seconds after. Its 3.3% time
+saving is less certain than its 7.3% memory saving. An earlier round before the
+schema-change guard and legacy-rule check gave 18.56 → 18.72 seconds and
+2,765 → 2,571 MiB. In that round, setup and ingestion varied enough to outweigh
+shorter prefilter and query times.
+
+| Input | CPU time (s) | Peak visible temporary files (MiB) |
+|---|---:|---:|
+| HANCITOR | 22.21 → 20.53 | 192 → 218 |
+| T001 | 150.68 → 145.08 | 734 → 713 |
+| SOC | 188.54 → 169.63 | 14 → 12 |
+
+CPU time fell on all three inputs. HANCITOR used more temporary disk space.
+The sampled peaks ranged from 154 to 232 MiB before and 182 to 271 MiB after.
+These figures exclude unlinked spools and depend on when workers finish.
+
+The throughput benchmark ran one warm-up and five interleaved measured passes
+per version, with separate warm analysis caches. It sampled process-tree RSS
+and visible temporary files every 20 ms. Every pass agreed on ingested and
+filtered event counts and on complete JSON results, including rule metadata,
+duplicate matches, row IDs and order within each result. Whole results can
+arrive in different orders from parallel files.
+
+```sh
+python tools/throughput-benchmark.py --events /path/to/corpus \
+  --ruleset rules/rules_windows_merged.json --modes auto --variants baseline current \
+  --baseline-root /path/to/003f611 --warmup 1 --passes 5 --strict-parity
+```
+
+**Where the memory went.** For the 4,529 rules the pickled ruleset sent to
+workers shrank from 7.22 to 5.30 MB. On one T001 slice the number of literal
+bitmaps fell from 24,731 to 674 and the field automata from 15.38 to 8.11 MiB.
+These are component measurements from a single worker, separate from the
+process-tree peaks above.
+
+**Bloom filter experiment.** Following [RSigma's guidance on substring
+filters](https://rsigma.io/guide/performance-tuning/), a Cython prototype
+tested one three-character prefix per needle with two hashes and 8 KiB per
+field. It passed short or non-ASCII patterns through to the existing matcher.
+Replaying cache misses from one SOC file, one T001 slice and one HANCITOR
+slice eliminated 186 of 1,581 searches, 497 of 12,227 and 5 of 199 respectively.
+Including construction, none of those replays got faster. Even with 5,000
+synthetic patterns sharing a prefix, rejecting 30,000 of 30,001 values took
+29.7 ms against 28.2 ms for the shared matcher alone. The prototype stayed
+out of the runtime.
+
 ## Large EVTX files
 
-A [slice](Internals.md#slices-of-large-evtx-files) now closes at 128 MiB of file as well as
-at 65,536 records, and a file read alone is cut into slices like one of many. Before and
-after those two changes, on the two corpora above and on 450 EVTX files of 16 MiB each:
+The November 2026 measurements below cover two earlier changes. A
+[slice](Internals.md#slices-of-large-evtx-files) closes at 128 MiB or 65,536
+records, whichever comes first. Zircolite also slices a file read alone.
+The same three inputs were measured before and after those changes.
 
 | Median of five | Before | After |
 |---|---:|---:|
@@ -141,8 +217,8 @@ section.
 
 ## Packages and the viewer
 
-`--package` keeps every event for the [Zircolite Viewer](Viewer.md), so the event filter is
-off and the run also writes Parquet.
+The November 2026 package tests used `--package` to keep every event for the
+[Zircolite Viewer](Viewer.md). This disables the event filter and writes Parquet.
 
 | Median of three | One channel | Eleven channels |
 |---|---:|---:|
@@ -158,8 +234,9 @@ a host, channel or EventID up to 2 times faster, for a zip 4.6% larger.
 
 ## All-events timeline export
 
-`--timeline` writes every ingested record by default, so the event filter is off as it is
-for packages. CSV in the standard profile, on the same two corpora:
+The November 2026 timeline tests used CSV with the standard profile on both
+corpora. By default, `--timeline` writes every ingested record and disables the
+event filter.
 
 | Median of three | One channel | Eleven channels |
 |---|---:|---:|
@@ -176,22 +253,27 @@ time.
 
 ## Setup and method
 
-Apple M1 Max (10 cores, 64 GB), macOS, logs and outputs on the internal SSD. The comparison
-ran Zircolite 4.10.2 (commit `c392a00`) under Python 3.14.11 and SQLite 3.55.0, with the
-compiled flattening kernel. The sections after it were measured in November 2026, on the
-code of their time.
+All runs used a 10-core Apple M1 Max with 64 GB of memory and the internal SSD
+for logs and output. The optimized Zircolite runs used Python 3.14.11,
+SQLite 3.55.0, `evtx` 0.17.0 and the compiled flattening kernel.
 
-Every section was measured on that machine while it was shared with other work, so each run
-started only once the machine had used less than one core for three seconds (half a core
-for the sections after the comparison); some still overlapped other work. macOS's own
-services keep about half a core busy. Where CPU time is given, the user plus system time of
-the whole process tree, it is the figure to read. Each section ran the default ruleset as
-shipped when it was measured, so detection counts differ slightly from one section to
-another.
+- **Tool comparison.** The Zircolite rows use 4.10.2 with the optimizations
+  applied to `003f611` (source fingerprint `4eb36e11196a`). The earlier December
+  tool runs used Zircolite at `c392a00` and the same Windows ruleset. Before
+  each pass the script waited for CPU use to stay below one core for three
+  seconds. Other work could still start during a pass.
+- **EVTX prefilter and worker memory.** Both versions used the same interpreter,
+  dependencies and rule file. The throughput benchmark alternated their
+  execution order and included `--performance-json`. It ran without the
+  idle-CPU check.
+- **Large EVTX files, packages and timeline exports.** These November 2026
+  experiments used the code and default rulesets of their time. They waited
+  for CPU use to stay below half a core for three seconds. Detection totals
+  can differ slightly across ruleset revisions.
 
 | Tool | Rules |
 |------|-------|
-| Zircolite | `rules/rules_windows_merged.json`, the default ruleset as shipped at that commit (SigmaHQ `5fe667d`, 2026-12-01) |
+| Zircolite | `rules/rules_windows_merged.json` (SigmaHQ `5fe667d`, 2026-12-01, ruleset SHA-256 prefix `eff965c2ed9a`) |
 | Hayabusa 4.5.2 | hayabusa-rules `c09d0a4` (2026-12-01) in its `rules/` directory |
 | Chainsaw 2.18.1 | SigmaHQ `5fe667d`: `rules`, `rules-emerging-threats` and `rules-threat-hunting`, plus Chainsaw's own `rules/`, through `mappings/sigma-event-logs-all.yml` |
 | RSigma 0.30.0 | SigmaHQ `5fe667d`: the Windows detection rules of the same three directories whose log source can be routed, 2,863 of them |
@@ -208,18 +290,26 @@ records, and 2 for channels pySigma does not map.
 
 The filter runs on every event and its time counts against RSigma, so it changes only what
 the rules read. A filter that rewrites every field, through jq's `with_entries` or
-`map_values`, makes RSigma up to twice as slow with the same detections. RSigma's rows come
-from a second run the same day, beside Zircolite, whose figures it reproduced within 5%.
+`map_values`, makes RSigma up to twice as slow with the same detections. RSigma's
+rows come from a second run alongside the earlier Zircolite build. That build's
+timings were within 5% of its first run.
 
-The tools run in turn, in an order that rotates every pass, after a warm-up pass that fills
-the page cache. Each run is timed from launch to exit while the memory of its process tree
-is sampled every 20 ms. Detections are counted afterwards; a count that changed between
-passes would stop the benchmark.
+The script rotates tool order between passes when comparing multiple tools.
+It times each process from launch to exit and samples process-tree RSS every
+20 ms. It counts detections and distinct matching rules afterwards and stops
+if either count changes between passes.
 
 <details>
 <summary>Commands, and how to reproduce</summary>
 
-As `tools/tool-benchmark.py` runs them:
+To repeat the Zircolite measurements, run this once per corpus with the
+compiled kernel installed.
+
+```sh
+python tools/tool-benchmark.py --events /path/to/corpus --runs 3 --warmup 1 --idle-cores 1
+```
+
+The comparison script runs the following commands for each selected tool.
 
 ```shell
 # Zircolite
