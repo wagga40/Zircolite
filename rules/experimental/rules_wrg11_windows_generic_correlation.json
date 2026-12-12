@@ -940,18 +940,18 @@
     "correlation": true,
     "correlation_plan": {
       "cleanup": [
-        "sigma_fb044a14a341_n0_alerts",
-        "sigma_fb044a14a341_n0_merged",
-        "sigma_fb044a14a341_n0_grouped",
-        "sigma_fb044a14a341_n0_combined",
-        "sigma_fb044a14a341_n0_path",
-        "sigma_fb044a14a341_n0_events",
-        "sigma_fb044a14a341_n0_matches",
-        "sigma_fb044a14a341_n0_input",
-        "sigma_fb044a14a341_horizon",
-        "sigma_fb044a14a341_raw0"
+        "sigma_8a9a0a999061_n0_alerts",
+        "sigma_8a9a0a999061_n0_merged",
+        "sigma_8a9a0a999061_n0_grouped",
+        "sigma_8a9a0a999061_n0_combined",
+        "sigma_8a9a0a999061_n0_path",
+        "sigma_8a9a0a999061_n0_events",
+        "sigma_8a9a0a999061_n0_matches",
+        "sigma_8a9a0a999061_n0_input",
+        "sigma_8a9a0a999061_horizon",
+        "sigma_8a9a0a999061_raw0"
       ],
-      "diagnostics": "SELECT 'invalid_timestamp' AS reason, COUNT(*) AS count FROM sigma_fb044a14a341_raw0 WHERE ts IS NULL AND (b0 OR b1) UNION ALL SELECT 'missing_group_key' AS reason, COUNT(DISTINCT eid) AS count FROM sigma_fb044a14a341_n0_input WHERE g0 IS NULL",
+      "diagnostics": "SELECT 'invalid_timestamp' AS reason, COUNT(*) AS count FROM sigma_8a9a0a999061_raw0 WHERE ts IS NULL AND (b0 OR b1) UNION ALL SELECT 'missing_group_key' AS reason, COUNT(DISTINCT eid) AS count FROM sigma_8a9a0a999061_n0_input WHERE g0 IS NULL",
       "event_id_field": "row_id",
       "prepare": [
         {
@@ -963,18 +963,18 @@
               "ts"
             ]
           ],
-          "name": "sigma_fb044a14a341_raw0",
+          "name": "sigma_8a9a0a999061_raw0",
           "select": "SELECT CAST(`row_id` AS TEXT) AS rid, '0:' || CASE WHEN instr(CAST(`row_id` AS TEXT), char(0)) OR instr(CAST(`row_id` AS TEXT), char(1)) THEN json_extract(replace(replace(replace(json_quote(CAST(`row_id` AS TEXT)), '\\\\', '\\u005c'), '\\u0001', '\\u00011'), '\\u0000', '\\u00010'), '$') ELSE CAST(`row_id` AS TEXT) END AS eid, ROUND((julianday(SystemTime) - 2440587.5) * 86400000) / 1000.0 AS ts, CASE WHEN typeof(`Computer`)='real' AND abs(`Computer`) >= 1e999 THEN NULL ELSE `Computer` END AS f0, COALESCE(((Channel='Security' AND (EventID=4688 AND ((ParentProcessName LIKE '%\\\\npm.cmd' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\npm.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\npm-cli.js' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\pnpm.cmd' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\pnpm.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\yarn.cmd' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\yarn.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\bun.exe' ESCAPE '\\') AND (CommandLine LIKE '%node-gyp rebuild%' ESCAPE '\\' OR CommandLine LIKE '%node-gyp configure%' ESCAPE '\\'))))), 0) AS b0, COALESCE(((Channel='Security' AND (EventID=4688 AND ((NewProcessName LIKE '%\\\\bun.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\curl.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\wget.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\powershell.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\pwsh.exe' ESCAPE '\\') AND (CommandLine LIKE '%bun.sh%' ESCAPE '\\' OR CommandLine LIKE '%bun-linux%' ESCAPE '\\' OR CommandLine LIKE '%bun-windows%' ESCAPE '\\' OR CommandLine LIKE '%bun-darwin%' ESCAPE '\\' OR CommandLine LIKE '%bun.exe%' ESCAPE '\\'))))), 0) AS b1 FROM logs"
         },
         {
           "indexes": [],
-          "name": "sigma_fb044a14a341_horizon",
-          "select": "SELECT (SELECT MAX(ts) FROM (SELECT ts FROM sigma_fb044a14a341_raw0)) AS ts"
+          "name": "sigma_8a9a0a999061_horizon",
+          "select": "SELECT (SELECT MAX(ts) FROM (SELECT ts FROM sigma_8a9a0a999061_raw0)) AS ts"
         },
         {
           "indexes": [],
-          "name": "sigma_fb044a14a341_n0_input",
-          "select": "SELECT 'e:' || s.eid AS eid, s.ts, json_array(s.eid) AS evidence, '[]' AS children, j.value AS slot, CASE WHEN typeof(s.f0)='text' THEN lower(s.f0) ELSE s.f0 END AS g0, NULL AS v FROM sigma_fb044a14a341_raw0 s JOIN json_each('[0, 1]') j ON j.type='integer' AND CASE j.value WHEN 0 THEN s.b0 WHEN 1 THEN s.b1 END"
+          "name": "sigma_8a9a0a999061_n0_input",
+          "select": "SELECT 'e:' || s.eid AS eid, s.ts, json_array(s.eid) AS evidence, '[]' AS children, j.value AS slot, CASE WHEN typeof(s.f0)='text' THEN lower(s.f0) ELSE s.f0 END AS g0, NULL AS v FROM sigma_8a9a0a999061_raw0 s JOIN json_each('[0, 1]') j ON j.type='integer' AND CASE j.value WHEN 0 THEN s.b0 WHEN 1 THEN s.b1 END"
         },
         {
           "indexes": [
@@ -991,8 +991,8 @@
               "eid"
             ]
           ],
-          "name": "sigma_fb044a14a341_n0_matches",
-          "select": "SELECT DISTINCT * FROM sigma_fb044a14a341_n0_input WHERE ts IS NOT NULL AND eid IS NOT NULL AND g0 IS NOT NULL"
+          "name": "sigma_8a9a0a999061_n0_matches",
+          "select": "SELECT DISTINCT * FROM sigma_8a9a0a999061_n0_input WHERE ts IS NOT NULL AND eid IS NOT NULL AND g0 IS NOT NULL"
         },
         {
           "indexes": [
@@ -1001,8 +1001,8 @@
               "ts"
             ]
           ],
-          "name": "sigma_fb044a14a341_n0_events",
-          "select": "SELECT DISTINCT eid, ts, g0, v FROM sigma_fb044a14a341_n0_matches"
+          "name": "sigma_8a9a0a999061_n0_events",
+          "select": "SELECT DISTINCT eid, ts, g0, v FROM sigma_8a9a0a999061_n0_matches"
         },
         {
           "indexes": [
@@ -1012,23 +1012,23 @@
               "slot"
             ]
           ],
-          "name": "sigma_fb044a14a341_n0_path",
-          "select": "WITH RECURSIVE path(end, g0, slot, ts) AS (SELECT a.end, a.g0, 0, (SELECT MIN(m.ts) FROM sigma_fb044a14a341_n0_matches m WHERE m.g0 = a.g0 AND m.slot=0 AND m.ts BETWEEN a.end-300 AND a.end) FROM (SELECT DISTINCT ts AS end, g0 FROM sigma_fb044a14a341_n0_matches) a UNION ALL SELECT a.end, a.g0, a.slot+1, (SELECT MIN(m.ts) FROM sigma_fb044a14a341_n0_matches m WHERE m.g0 = a.g0 AND m.slot=a.slot+1 AND m.ts>a.ts AND m.ts<=a.end) FROM path a WHERE a.ts IS NOT NULL AND a.slot<1) SELECT * FROM path WHERE ts IS NOT NULL"
+          "name": "sigma_8a9a0a999061_n0_path",
+          "select": "WITH RECURSIVE path(end, g0, slot, ts) AS (SELECT a.end, a.g0, 0, (SELECT MIN(m.ts) FROM sigma_8a9a0a999061_n0_matches m WHERE m.g0 = a.g0 AND m.slot=0 AND m.ts BETWEEN a.end-300 AND a.end) FROM (SELECT DISTINCT ts AS end, g0 FROM sigma_8a9a0a999061_n0_matches) a UNION ALL SELECT a.end, a.g0, a.slot+1, (SELECT MIN(m.ts) FROM sigma_8a9a0a999061_n0_matches m WHERE m.g0 = a.g0 AND m.slot=a.slot+1 AND m.ts>a.ts AND m.ts<=a.end) FROM path a WHERE a.ts IS NOT NULL AND a.slot<1) SELECT * FROM path WHERE ts IS NOT NULL"
         },
         {
           "indexes": [],
-          "name": "sigma_fb044a14a341_n0_combined",
-          "select": "SELECT w.end-300 AS start, w.end, w.g0, 2 AS metric, m.evidence, m.children FROM sigma_fb044a14a341_n0_path w JOIN sigma_fb044a14a341_n0_path last ON last.g0 = w.g0 AND last.end=w.end AND last.slot=1 JOIN sigma_fb044a14a341_n0_matches m ON m.g0 = w.g0 AND m.slot=w.slot AND m.ts=w.ts"
+          "name": "sigma_8a9a0a999061_n0_combined",
+          "select": "SELECT w.end-300 AS start, w.end, w.g0, 2 AS metric, m.evidence, m.children FROM sigma_8a9a0a999061_n0_path w JOIN sigma_8a9a0a999061_n0_path last ON last.g0 = w.g0 AND last.end=w.end AND last.slot=1 JOIN sigma_8a9a0a999061_n0_matches m ON m.g0 = w.g0 AND m.slot=w.slot AND m.ts=w.ts"
         },
         {
           "indexes": [],
-          "name": "sigma_fb044a14a341_n0_grouped",
-          "select": "SELECT start, end, g0, MAX(metric) AS metric, json_group_array(json(evidence)) AS evidence, json_group_array(json(children)) AS children FROM sigma_fb044a14a341_n0_combined GROUP BY start, end, g0"
+          "name": "sigma_8a9a0a999061_n0_grouped",
+          "select": "SELECT start, end, g0, MAX(metric) AS metric, json_group_array(json(evidence)) AS evidence, json_group_array(json(children)) AS children FROM sigma_8a9a0a999061_n0_combined GROUP BY start, end, g0"
         },
         {
           "indexes": [],
-          "name": "sigma_fb044a14a341_n0_merged",
-          "select": "SELECT start, end, g0, metric, (SELECT json_group_array(value) FROM (SELECT DISTINCT e.value FROM json_each(w.evidence) a, json_each(a.value) e ORDER BY e.value)) AS evidence, (SELECT json_group_array(value) FROM (SELECT DISTINCT e.value FROM json_each(w.children) a, json_each(a.value) e ORDER BY e.value)) AS children FROM sigma_fb044a14a341_n0_grouped w"
+          "name": "sigma_8a9a0a999061_n0_merged",
+          "select": "SELECT start, end, g0, metric, (SELECT json_group_array(value) FROM (SELECT DISTINCT e.value FROM json_each(w.evidence) a, json_each(a.value) e ORDER BY e.value)) AS evidence, (SELECT json_group_array(value) FROM (SELECT DISTINCT e.value FROM json_each(w.children) a, json_each(a.value) e ORDER BY e.value)) AS children FROM sigma_8a9a0a999061_n0_grouped w"
         },
         {
           "indexes": [
@@ -1039,11 +1039,11 @@
               "alert_id"
             ]
           ],
-          "name": "sigma_fb044a14a341_n0_alerts",
-          "select": "SELECT 'sigma_alert_fb044a14a341e3a6:' || ROW_NUMBER() OVER (ORDER BY g0, end, start, metric, evidence) AS alert_id, start, end, json_object('Computer', `g0`) AS group_keys, metric, evidence, children, g0 FROM sigma_fb044a14a341_n0_merged"
+          "name": "sigma_8a9a0a999061_n0_alerts",
+          "select": "SELECT 'sigma_alert_8a9a0a999061ec17:' || ROW_NUMBER() OVER (ORDER BY g0, end, start, metric, evidence) AS alert_id, start, end, json_object('Computer', `g0`) AS group_keys, metric, evidence, children, g0 FROM sigma_8a9a0a999061_n0_merged"
         }
       ],
-      "query": "SELECT alert_id, group_keys, end AS occurrence_time, start AS window_start, end AS window_end, 'temporal_ordered' AS metric_name, metric AS metric_value, json_array_length(evidence) AS event_count, CASE WHEN instr(evidence, '\\u0001') THEN replace(replace(replace(evidence, '\\\\', '\\u005c'), '\\u00010', '\\u0000'), '\\u00011', '\\u0001') ELSE evidence END AS event_ids, CASE WHEN instr(children, '\\u0001') THEN replace(replace(replace(children, '\\\\', '\\u005c'), '\\u00010', '\\u0000'), '\\u00011', '\\u0001') ELSE children END AS child_alert_ids FROM sigma_fb044a14a341_n0_alerts ORDER BY occurrence_time, alert_id",
+      "query": "SELECT alert_id, group_keys, end AS occurrence_time, start AS window_start, end AS window_end, 'temporal_ordered' AS metric_name, metric AS metric_value, json_array_length(evidence) AS event_count, CASE WHEN instr(evidence, '\\u0001') THEN replace(replace(replace(evidence, '\\\\', '\\u005c'), '\\u00010', '\\u0000'), '\\u00011', '\\u0001') ELSE evidence END AS event_ids, CASE WHEN instr(children, '\\u0001') THEN replace(replace(replace(children, '\\\\', '\\u005c'), '\\u00010', '\\u0000'), '\\u00011', '\\u0001') ELSE children END AS child_alert_ids FROM sigma_8a9a0a999061_n0_alerts ORDER BY occurrence_time, alert_id",
       "required_fields": {
         "logs": [
           "Channel",
@@ -1066,8 +1066,7 @@
     "eventid": [],
     "falsepositives": [
       "A developer or CI runner that legitimately uses Bun as its primary JS runtime for an unrelated project, where a native-addon build step and a Bun invocation happen to occur close together for reasons unconnected to this campaign -- correlate with a preceding `binding.gyp`-triggered `node-gyp` step from a freshly-installed package, not a long-lived project's own build pipeline",
-      "The `Computer`-level group-by correlates same-host activity, not same-process-tree activity -- a host running many concurrent, unrelated npm installs and Bun workloads could coincidentally satisfy the ordering within the 5-minute window; narrow further with a process-tree/session correlation field if your log source provides one",
-      "Review for environment-specific tuning before deployment"
+      "The `Computer`-level group-by correlates same-host activity, not same-process-tree activity -- a host running many concurrent, unrelated npm installs and Bun workloads could coincidentally satisfy the ordering within the 5-minute window; narrow further with a process-tree/session correlation field if your log source provides one"
     ],
     "filename": "resources/examples/initial_access/observed_miasma_binding_gyp_command_substitution_t1195_002.yml",
     "id": "0c9ed708-b102-4d0f-b1b2-053a69c315ca",
@@ -1085,7 +1084,7 @@
     ],
     "result_type": "correlation",
     "rule": [
-      "WITH sigma_fb044a14a341_raw0 AS (SELECT CAST(`row_id` AS TEXT) AS rid, '0:' || CASE WHEN instr(CAST(`row_id` AS TEXT), char(0)) OR instr(CAST(`row_id` AS TEXT), char(1)) THEN json_extract(replace(replace(replace(json_quote(CAST(`row_id` AS TEXT)), '\\\\', '\\u005c'), '\\u0001', '\\u00011'), '\\u0000', '\\u00010'), '$') ELSE CAST(`row_id` AS TEXT) END AS eid, ROUND((julianday(SystemTime) - 2440587.5) * 86400000) / 1000.0 AS ts, CASE WHEN typeof(`Computer`)='real' AND abs(`Computer`) >= 1e999 THEN NULL ELSE `Computer` END AS f0, COALESCE(((Channel='Security' AND (EventID=4688 AND ((ParentProcessName LIKE '%\\\\npm.cmd' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\npm.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\npm-cli.js' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\pnpm.cmd' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\pnpm.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\yarn.cmd' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\yarn.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\bun.exe' ESCAPE '\\') AND (CommandLine LIKE '%node-gyp rebuild%' ESCAPE '\\' OR CommandLine LIKE '%node-gyp configure%' ESCAPE '\\'))))), 0) AS b0, COALESCE(((Channel='Security' AND (EventID=4688 AND ((NewProcessName LIKE '%\\\\bun.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\curl.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\wget.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\powershell.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\pwsh.exe' ESCAPE '\\') AND (CommandLine LIKE '%bun.sh%' ESCAPE '\\' OR CommandLine LIKE '%bun-linux%' ESCAPE '\\' OR CommandLine LIKE '%bun-windows%' ESCAPE '\\' OR CommandLine LIKE '%bun-darwin%' ESCAPE '\\' OR CommandLine LIKE '%bun.exe%' ESCAPE '\\'))))), 0) AS b1 FROM logs), sigma_fb044a14a341_horizon AS (SELECT (SELECT MAX(ts) FROM (SELECT ts FROM sigma_fb044a14a341_raw0)) AS ts), sigma_fb044a14a341_n0_input AS (SELECT 'e:' || s.eid AS eid, s.ts, json_array(s.eid) AS evidence, '[]' AS children, j.value AS slot, CASE WHEN typeof(s.f0)='text' THEN lower(s.f0) ELSE s.f0 END AS g0, NULL AS v FROM sigma_fb044a14a341_raw0 s JOIN json_each('[0, 1]') j ON j.type='integer' AND CASE j.value WHEN 0 THEN s.b0 WHEN 1 THEN s.b1 END), sigma_fb044a14a341_n0_matches AS (SELECT DISTINCT * FROM sigma_fb044a14a341_n0_input WHERE ts IS NOT NULL AND eid IS NOT NULL AND g0 IS NOT NULL), sigma_fb044a14a341_n0_events AS (SELECT DISTINCT eid, ts, g0, v FROM sigma_fb044a14a341_n0_matches), sigma_fb044a14a341_n0_path AS (WITH RECURSIVE path(end, g0, slot, ts) AS (SELECT a.end, a.g0, 0, (SELECT MIN(m.ts) FROM sigma_fb044a14a341_n0_matches m WHERE m.g0 = a.g0 AND m.slot=0 AND m.ts BETWEEN a.end-300 AND a.end) FROM (SELECT DISTINCT ts AS end, g0 FROM sigma_fb044a14a341_n0_matches) a UNION ALL SELECT a.end, a.g0, a.slot+1, (SELECT MIN(m.ts) FROM sigma_fb044a14a341_n0_matches m WHERE m.g0 = a.g0 AND m.slot=a.slot+1 AND m.ts>a.ts AND m.ts<=a.end) FROM path a WHERE a.ts IS NOT NULL AND a.slot<1) SELECT * FROM path WHERE ts IS NOT NULL), sigma_fb044a14a341_n0_combined AS (SELECT w.end-300 AS start, w.end, w.g0, 2 AS metric, m.evidence, m.children FROM sigma_fb044a14a341_n0_path w JOIN sigma_fb044a14a341_n0_path last ON last.g0 = w.g0 AND last.end=w.end AND last.slot=1 JOIN sigma_fb044a14a341_n0_matches m ON m.g0 = w.g0 AND m.slot=w.slot AND m.ts=w.ts), sigma_fb044a14a341_n0_grouped AS (SELECT start, end, g0, MAX(metric) AS metric, json_group_array(json(evidence)) AS evidence, json_group_array(json(children)) AS children FROM sigma_fb044a14a341_n0_combined GROUP BY start, end, g0), sigma_fb044a14a341_n0_merged AS (SELECT start, end, g0, metric, (SELECT json_group_array(value) FROM (SELECT DISTINCT e.value FROM json_each(w.evidence) a, json_each(a.value) e ORDER BY e.value)) AS evidence, (SELECT json_group_array(value) FROM (SELECT DISTINCT e.value FROM json_each(w.children) a, json_each(a.value) e ORDER BY e.value)) AS children FROM sigma_fb044a14a341_n0_grouped w), sigma_fb044a14a341_n0_alerts AS (SELECT 'sigma_alert_fb044a14a341e3a6:' || ROW_NUMBER() OVER (ORDER BY g0, end, start, metric, evidence) AS alert_id, start, end, json_object('Computer', `g0`) AS group_keys, metric, evidence, children, g0 FROM sigma_fb044a14a341_n0_merged) SELECT alert_id, group_keys, end AS occurrence_time, start AS window_start, end AS window_end, 'temporal_ordered' AS metric_name, metric AS metric_value, json_array_length(evidence) AS event_count, CASE WHEN instr(evidence, '\\u0001') THEN replace(replace(replace(evidence, '\\\\', '\\u005c'), '\\u00010', '\\u0000'), '\\u00011', '\\u0001') ELSE evidence END AS event_ids, CASE WHEN instr(children, '\\u0001') THEN replace(replace(replace(children, '\\\\', '\\u005c'), '\\u00010', '\\u0000'), '\\u00011', '\\u0001') ELSE children END AS child_alert_ids FROM sigma_fb044a14a341_n0_alerts ORDER BY occurrence_time, alert_id"
+      "WITH sigma_8a9a0a999061_raw0 AS (SELECT CAST(`row_id` AS TEXT) AS rid, '0:' || CASE WHEN instr(CAST(`row_id` AS TEXT), char(0)) OR instr(CAST(`row_id` AS TEXT), char(1)) THEN json_extract(replace(replace(replace(json_quote(CAST(`row_id` AS TEXT)), '\\\\', '\\u005c'), '\\u0001', '\\u00011'), '\\u0000', '\\u00010'), '$') ELSE CAST(`row_id` AS TEXT) END AS eid, ROUND((julianday(SystemTime) - 2440587.5) * 86400000) / 1000.0 AS ts, CASE WHEN typeof(`Computer`)='real' AND abs(`Computer`) >= 1e999 THEN NULL ELSE `Computer` END AS f0, COALESCE(((Channel='Security' AND (EventID=4688 AND ((ParentProcessName LIKE '%\\\\npm.cmd' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\npm.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\npm-cli.js' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\pnpm.cmd' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\pnpm.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\yarn.cmd' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\yarn.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\bun.exe' ESCAPE '\\') AND (CommandLine LIKE '%node-gyp rebuild%' ESCAPE '\\' OR CommandLine LIKE '%node-gyp configure%' ESCAPE '\\'))))), 0) AS b0, COALESCE(((Channel='Security' AND (EventID=4688 AND ((NewProcessName LIKE '%\\\\bun.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\curl.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\wget.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\powershell.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\pwsh.exe' ESCAPE '\\') AND (CommandLine LIKE '%bun.sh%' ESCAPE '\\' OR CommandLine LIKE '%bun-linux%' ESCAPE '\\' OR CommandLine LIKE '%bun-windows%' ESCAPE '\\' OR CommandLine LIKE '%bun-darwin%' ESCAPE '\\' OR CommandLine LIKE '%bun.exe%' ESCAPE '\\'))))), 0) AS b1 FROM logs), sigma_8a9a0a999061_horizon AS (SELECT (SELECT MAX(ts) FROM (SELECT ts FROM sigma_8a9a0a999061_raw0)) AS ts), sigma_8a9a0a999061_n0_input AS (SELECT 'e:' || s.eid AS eid, s.ts, json_array(s.eid) AS evidence, '[]' AS children, j.value AS slot, CASE WHEN typeof(s.f0)='text' THEN lower(s.f0) ELSE s.f0 END AS g0, NULL AS v FROM sigma_8a9a0a999061_raw0 s JOIN json_each('[0, 1]') j ON j.type='integer' AND CASE j.value WHEN 0 THEN s.b0 WHEN 1 THEN s.b1 END), sigma_8a9a0a999061_n0_matches AS (SELECT DISTINCT * FROM sigma_8a9a0a999061_n0_input WHERE ts IS NOT NULL AND eid IS NOT NULL AND g0 IS NOT NULL), sigma_8a9a0a999061_n0_events AS (SELECT DISTINCT eid, ts, g0, v FROM sigma_8a9a0a999061_n0_matches), sigma_8a9a0a999061_n0_path AS (WITH RECURSIVE path(end, g0, slot, ts) AS (SELECT a.end, a.g0, 0, (SELECT MIN(m.ts) FROM sigma_8a9a0a999061_n0_matches m WHERE m.g0 = a.g0 AND m.slot=0 AND m.ts BETWEEN a.end-300 AND a.end) FROM (SELECT DISTINCT ts AS end, g0 FROM sigma_8a9a0a999061_n0_matches) a UNION ALL SELECT a.end, a.g0, a.slot+1, (SELECT MIN(m.ts) FROM sigma_8a9a0a999061_n0_matches m WHERE m.g0 = a.g0 AND m.slot=a.slot+1 AND m.ts>a.ts AND m.ts<=a.end) FROM path a WHERE a.ts IS NOT NULL AND a.slot<1) SELECT * FROM path WHERE ts IS NOT NULL), sigma_8a9a0a999061_n0_combined AS (SELECT w.end-300 AS start, w.end, w.g0, 2 AS metric, m.evidence, m.children FROM sigma_8a9a0a999061_n0_path w JOIN sigma_8a9a0a999061_n0_path last ON last.g0 = w.g0 AND last.end=w.end AND last.slot=1 JOIN sigma_8a9a0a999061_n0_matches m ON m.g0 = w.g0 AND m.slot=w.slot AND m.ts=w.ts), sigma_8a9a0a999061_n0_grouped AS (SELECT start, end, g0, MAX(metric) AS metric, json_group_array(json(evidence)) AS evidence, json_group_array(json(children)) AS children FROM sigma_8a9a0a999061_n0_combined GROUP BY start, end, g0), sigma_8a9a0a999061_n0_merged AS (SELECT start, end, g0, metric, (SELECT json_group_array(value) FROM (SELECT DISTINCT e.value FROM json_each(w.evidence) a, json_each(a.value) e ORDER BY e.value)) AS evidence, (SELECT json_group_array(value) FROM (SELECT DISTINCT e.value FROM json_each(w.children) a, json_each(a.value) e ORDER BY e.value)) AS children FROM sigma_8a9a0a999061_n0_grouped w), sigma_8a9a0a999061_n0_alerts AS (SELECT 'sigma_alert_8a9a0a999061ec17:' || ROW_NUMBER() OVER (ORDER BY g0, end, start, metric, evidence) AS alert_id, start, end, json_object('Computer', `g0`) AS group_keys, metric, evidence, children, g0 FROM sigma_8a9a0a999061_n0_merged) SELECT alert_id, group_keys, end AS occurrence_time, start AS window_start, end AS window_end, 'temporal_ordered' AS metric_name, metric AS metric_value, json_array_length(evidence) AS event_count, CASE WHEN instr(evidence, '\\u0001') THEN replace(replace(replace(evidence, '\\\\', '\\u005c'), '\\u00010', '\\u0000'), '\\u00011', '\\u0001') ELSE evidence END AS event_ids, CASE WHEN instr(children, '\\u0001') THEN replace(replace(replace(children, '\\\\', '\\u005c'), '\\u00010', '\\u0000'), '\\u00011', '\\u0001') ELSE children END AS child_alert_ids FROM sigma_8a9a0a999061_n0_alerts ORDER BY occurrence_time, alert_id"
     ],
     "schema_version": 2,
     "source": "wrg11",
@@ -1666,18 +1665,18 @@
     "correlation": true,
     "correlation_plan": {
       "cleanup": [
-        "sigma_1063694f4181_n0_alerts",
-        "sigma_1063694f4181_n0_merged",
-        "sigma_1063694f4181_n0_grouped",
-        "sigma_1063694f4181_n0_combined",
-        "sigma_1063694f4181_n0_path",
-        "sigma_1063694f4181_n0_events",
-        "sigma_1063694f4181_n0_matches",
-        "sigma_1063694f4181_n0_input",
-        "sigma_1063694f4181_horizon",
-        "sigma_1063694f4181_raw0"
+        "sigma_518c2fd01d11_n0_alerts",
+        "sigma_518c2fd01d11_n0_merged",
+        "sigma_518c2fd01d11_n0_grouped",
+        "sigma_518c2fd01d11_n0_combined",
+        "sigma_518c2fd01d11_n0_path",
+        "sigma_518c2fd01d11_n0_events",
+        "sigma_518c2fd01d11_n0_matches",
+        "sigma_518c2fd01d11_n0_input",
+        "sigma_518c2fd01d11_horizon",
+        "sigma_518c2fd01d11_raw0"
       ],
-      "diagnostics": "SELECT 'invalid_timestamp' AS reason, COUNT(*) AS count FROM sigma_1063694f4181_raw0 WHERE ts IS NULL AND (b0 OR b1) UNION ALL SELECT 'missing_group_key' AS reason, COUNT(DISTINCT eid) AS count FROM sigma_1063694f4181_n0_input WHERE g0 IS NULL",
+      "diagnostics": "SELECT 'invalid_timestamp' AS reason, COUNT(*) AS count FROM sigma_518c2fd01d11_raw0 WHERE ts IS NULL AND (b0 OR b1) UNION ALL SELECT 'missing_group_key' AS reason, COUNT(DISTINCT eid) AS count FROM sigma_518c2fd01d11_n0_input WHERE g0 IS NULL",
       "event_id_field": "row_id",
       "prepare": [
         {
@@ -1689,18 +1688,18 @@
               "ts"
             ]
           ],
-          "name": "sigma_1063694f4181_raw0",
+          "name": "sigma_518c2fd01d11_raw0",
           "select": "SELECT CAST(`row_id` AS TEXT) AS rid, '0:' || CASE WHEN instr(CAST(`row_id` AS TEXT), char(0)) OR instr(CAST(`row_id` AS TEXT), char(1)) THEN json_extract(replace(replace(replace(json_quote(CAST(`row_id` AS TEXT)), '\\\\', '\\u005c'), '\\u0001', '\\u00011'), '\\u0000', '\\u00010'), '$') ELSE CAST(`row_id` AS TEXT) END AS eid, ROUND((julianday(SystemTime) - 2440587.5) * 86400000) / 1000.0 AS ts, CASE WHEN typeof(`Computer`)='real' AND abs(`Computer`) >= 1e999 THEN NULL ELSE `Computer` END AS f0, COALESCE(((Channel='Security' AND (EventID=4688 AND ((ParentProcessName LIKE '%\\\\npm.cmd' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\npm.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\pnpm.cmd' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\pnpm.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\yarn.cmd' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\yarn.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\bun.exe' ESCAPE '\\') AND (CommandLine LIKE '%install nx%' ESCAPE '\\' OR CommandLine LIKE '%install @nrwl/nx%' ESCAPE '\\' OR CommandLine LIKE '%install -g nx%' ESCAPE '\\' OR CommandLine LIKE '%nx@%' ESCAPE '\\'))))), 0) AS b0, COALESCE(((Channel='Security' AND (EventID=4688 AND (((ParentProcessName LIKE '%\\\\node.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\npm.cmd' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\npm.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\pnpm.cmd' ESCAPE '\\') AND (CommandLine LIKE '%.npmrc%' ESCAPE '\\' OR CommandLine LIKE '%.aws/credentials%' ESCAPE '\\' OR CommandLine LIKE '%GITHUB\\_TOKEN%' ESCAPE '\\' OR CommandLine LIKE '%NPM\\_TOKEN%' ESCAPE '\\' OR CommandLine LIKE '%AWS\\_ACCESS\\_KEY%' ESCAPE '\\' OR CommandLine LIKE '%.ssh/id\\_%' ESCAPE '\\')) OR (ParentProcessName LIKE '%\\\\node.exe' ESCAPE '\\' AND (NewProcessName LIKE '%\\\\curl.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\wget.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\powershell.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\pwsh.exe' ESCAPE '\\') AND (CommandLine LIKE '%-X POST%' ESCAPE '\\' OR CommandLine LIKE '%Invoke-WebRequest%' ESCAPE '\\' OR CommandLine LIKE '%Invoke-RestMethod%' ESCAPE '\\')))))), 0) AS b1 FROM logs"
         },
         {
           "indexes": [],
-          "name": "sigma_1063694f4181_horizon",
-          "select": "SELECT (SELECT MAX(ts) FROM (SELECT ts FROM sigma_1063694f4181_raw0)) AS ts"
+          "name": "sigma_518c2fd01d11_horizon",
+          "select": "SELECT (SELECT MAX(ts) FROM (SELECT ts FROM sigma_518c2fd01d11_raw0)) AS ts"
         },
         {
           "indexes": [],
-          "name": "sigma_1063694f4181_n0_input",
-          "select": "SELECT 'e:' || s.eid AS eid, s.ts, json_array(s.eid) AS evidence, '[]' AS children, j.value AS slot, CASE WHEN typeof(s.f0)='text' THEN lower(s.f0) ELSE s.f0 END AS g0, NULL AS v FROM sigma_1063694f4181_raw0 s JOIN json_each('[0, 1]') j ON j.type='integer' AND CASE j.value WHEN 0 THEN s.b0 WHEN 1 THEN s.b1 END"
+          "name": "sigma_518c2fd01d11_n0_input",
+          "select": "SELECT 'e:' || s.eid AS eid, s.ts, json_array(s.eid) AS evidence, '[]' AS children, j.value AS slot, CASE WHEN typeof(s.f0)='text' THEN lower(s.f0) ELSE s.f0 END AS g0, NULL AS v FROM sigma_518c2fd01d11_raw0 s JOIN json_each('[0, 1]') j ON j.type='integer' AND CASE j.value WHEN 0 THEN s.b0 WHEN 1 THEN s.b1 END"
         },
         {
           "indexes": [
@@ -1717,8 +1716,8 @@
               "eid"
             ]
           ],
-          "name": "sigma_1063694f4181_n0_matches",
-          "select": "SELECT DISTINCT * FROM sigma_1063694f4181_n0_input WHERE ts IS NOT NULL AND eid IS NOT NULL AND g0 IS NOT NULL"
+          "name": "sigma_518c2fd01d11_n0_matches",
+          "select": "SELECT DISTINCT * FROM sigma_518c2fd01d11_n0_input WHERE ts IS NOT NULL AND eid IS NOT NULL AND g0 IS NOT NULL"
         },
         {
           "indexes": [
@@ -1727,8 +1726,8 @@
               "ts"
             ]
           ],
-          "name": "sigma_1063694f4181_n0_events",
-          "select": "SELECT DISTINCT eid, ts, g0, v FROM sigma_1063694f4181_n0_matches"
+          "name": "sigma_518c2fd01d11_n0_events",
+          "select": "SELECT DISTINCT eid, ts, g0, v FROM sigma_518c2fd01d11_n0_matches"
         },
         {
           "indexes": [
@@ -1738,23 +1737,23 @@
               "slot"
             ]
           ],
-          "name": "sigma_1063694f4181_n0_path",
-          "select": "WITH RECURSIVE path(end, g0, slot, ts) AS (SELECT a.end, a.g0, 0, (SELECT MIN(m.ts) FROM sigma_1063694f4181_n0_matches m WHERE m.g0 = a.g0 AND m.slot=0 AND m.ts BETWEEN a.end-300 AND a.end) FROM (SELECT DISTINCT ts AS end, g0 FROM sigma_1063694f4181_n0_matches) a UNION ALL SELECT a.end, a.g0, a.slot+1, (SELECT MIN(m.ts) FROM sigma_1063694f4181_n0_matches m WHERE m.g0 = a.g0 AND m.slot=a.slot+1 AND m.ts>a.ts AND m.ts<=a.end) FROM path a WHERE a.ts IS NOT NULL AND a.slot<1) SELECT * FROM path WHERE ts IS NOT NULL"
+          "name": "sigma_518c2fd01d11_n0_path",
+          "select": "WITH RECURSIVE path(end, g0, slot, ts) AS (SELECT a.end, a.g0, 0, (SELECT MIN(m.ts) FROM sigma_518c2fd01d11_n0_matches m WHERE m.g0 = a.g0 AND m.slot=0 AND m.ts BETWEEN a.end-300 AND a.end) FROM (SELECT DISTINCT ts AS end, g0 FROM sigma_518c2fd01d11_n0_matches) a UNION ALL SELECT a.end, a.g0, a.slot+1, (SELECT MIN(m.ts) FROM sigma_518c2fd01d11_n0_matches m WHERE m.g0 = a.g0 AND m.slot=a.slot+1 AND m.ts>a.ts AND m.ts<=a.end) FROM path a WHERE a.ts IS NOT NULL AND a.slot<1) SELECT * FROM path WHERE ts IS NOT NULL"
         },
         {
           "indexes": [],
-          "name": "sigma_1063694f4181_n0_combined",
-          "select": "SELECT w.end-300 AS start, w.end, w.g0, 2 AS metric, m.evidence, m.children FROM sigma_1063694f4181_n0_path w JOIN sigma_1063694f4181_n0_path last ON last.g0 = w.g0 AND last.end=w.end AND last.slot=1 JOIN sigma_1063694f4181_n0_matches m ON m.g0 = w.g0 AND m.slot=w.slot AND m.ts=w.ts"
+          "name": "sigma_518c2fd01d11_n0_combined",
+          "select": "SELECT w.end-300 AS start, w.end, w.g0, 2 AS metric, m.evidence, m.children FROM sigma_518c2fd01d11_n0_path w JOIN sigma_518c2fd01d11_n0_path last ON last.g0 = w.g0 AND last.end=w.end AND last.slot=1 JOIN sigma_518c2fd01d11_n0_matches m ON m.g0 = w.g0 AND m.slot=w.slot AND m.ts=w.ts"
         },
         {
           "indexes": [],
-          "name": "sigma_1063694f4181_n0_grouped",
-          "select": "SELECT start, end, g0, MAX(metric) AS metric, json_group_array(json(evidence)) AS evidence, json_group_array(json(children)) AS children FROM sigma_1063694f4181_n0_combined GROUP BY start, end, g0"
+          "name": "sigma_518c2fd01d11_n0_grouped",
+          "select": "SELECT start, end, g0, MAX(metric) AS metric, json_group_array(json(evidence)) AS evidence, json_group_array(json(children)) AS children FROM sigma_518c2fd01d11_n0_combined GROUP BY start, end, g0"
         },
         {
           "indexes": [],
-          "name": "sigma_1063694f4181_n0_merged",
-          "select": "SELECT start, end, g0, metric, (SELECT json_group_array(value) FROM (SELECT DISTINCT e.value FROM json_each(w.evidence) a, json_each(a.value) e ORDER BY e.value)) AS evidence, (SELECT json_group_array(value) FROM (SELECT DISTINCT e.value FROM json_each(w.children) a, json_each(a.value) e ORDER BY e.value)) AS children FROM sigma_1063694f4181_n0_grouped w"
+          "name": "sigma_518c2fd01d11_n0_merged",
+          "select": "SELECT start, end, g0, metric, (SELECT json_group_array(value) FROM (SELECT DISTINCT e.value FROM json_each(w.evidence) a, json_each(a.value) e ORDER BY e.value)) AS evidence, (SELECT json_group_array(value) FROM (SELECT DISTINCT e.value FROM json_each(w.children) a, json_each(a.value) e ORDER BY e.value)) AS children FROM sigma_518c2fd01d11_n0_grouped w"
         },
         {
           "indexes": [
@@ -1765,11 +1764,11 @@
               "alert_id"
             ]
           ],
-          "name": "sigma_1063694f4181_n0_alerts",
-          "select": "SELECT 'sigma_alert_1063694f41814b1b:' || ROW_NUMBER() OVER (ORDER BY g0, end, start, metric, evidence) AS alert_id, start, end, json_object('Computer', `g0`) AS group_keys, metric, evidence, children, g0 FROM sigma_1063694f4181_n0_merged"
+          "name": "sigma_518c2fd01d11_n0_alerts",
+          "select": "SELECT 'sigma_alert_518c2fd01d11a0ab:' || ROW_NUMBER() OVER (ORDER BY g0, end, start, metric, evidence) AS alert_id, start, end, json_object('Computer', `g0`) AS group_keys, metric, evidence, children, g0 FROM sigma_518c2fd01d11_n0_merged"
         }
       ],
-      "query": "SELECT alert_id, group_keys, end AS occurrence_time, start AS window_start, end AS window_end, 'temporal_ordered' AS metric_name, metric AS metric_value, json_array_length(evidence) AS event_count, CASE WHEN instr(evidence, '\\u0001') THEN replace(replace(replace(evidence, '\\\\', '\\u005c'), '\\u00010', '\\u0000'), '\\u00011', '\\u0001') ELSE evidence END AS event_ids, CASE WHEN instr(children, '\\u0001') THEN replace(replace(replace(children, '\\\\', '\\u005c'), '\\u00010', '\\u0000'), '\\u00011', '\\u0001') ELSE children END AS child_alert_ids FROM sigma_1063694f4181_n0_alerts ORDER BY occurrence_time, alert_id",
+      "query": "SELECT alert_id, group_keys, end AS occurrence_time, start AS window_start, end AS window_end, 'temporal_ordered' AS metric_name, metric AS metric_value, json_array_length(evidence) AS event_count, CASE WHEN instr(evidence, '\\u0001') THEN replace(replace(replace(evidence, '\\\\', '\\u005c'), '\\u00010', '\\u0000'), '\\u00011', '\\u0001') ELSE evidence END AS event_ids, CASE WHEN instr(children, '\\u0001') THEN replace(replace(replace(children, '\\\\', '\\u005c'), '\\u00010', '\\u0000'), '\\u00011', '\\u0001') ELSE children END AS child_alert_ids FROM sigma_518c2fd01d11_n0_alerts ORDER BY occurrence_time, alert_id",
       "required_fields": {
         "logs": [
           "Channel",
@@ -1794,8 +1793,7 @@
       "Legitimate Nx CLI install at safe versions for new project bootstrap -- pin version range against Docker disclosure indicators of compromise (IoC) and exclude known-safe versions",
       "Build pipeline that reads .npmrc / GITHUB_TOKEN as part of normal CI workflow -- exclude by source-host identity (CI runner hostname) or session-user (svc account)",
       "Developer-tool egress with curl / Invoke-WebRequest is common in install scripts that fetch supplementary assets -- combine with credential-file scan selection to reduce false positives",
-      "The `Computer`-level group-by correlates same-host activity, not same-process-tree activity -- a developer machine running many concurrent, unrelated npm installs and credential-adjacent tooling could coincidentally satisfy the ordering within the 5-minute window; narrow further with a process-tree/session correlation field if your log source provides one",
-      "Review for environment-specific tuning before deployment"
+      "The `Computer`-level group-by correlates same-host activity, not same-process-tree activity -- a developer machine running many concurrent, unrelated npm installs and credential-adjacent tooling could coincidentally satisfy the ordering within the 5-minute window; narrow further with a process-tree/session correlation field if your log source provides one"
     ],
     "filename": "resources/examples/initial_access/observed_s1ngularity_nx_npm_token_exfil_t1195_002.yml",
     "id": "b3a30935-4a3c-4844-ba8e-a39b1d750b9b",
@@ -1813,7 +1811,7 @@
     ],
     "result_type": "correlation",
     "rule": [
-      "WITH sigma_1063694f4181_raw0 AS (SELECT CAST(`row_id` AS TEXT) AS rid, '0:' || CASE WHEN instr(CAST(`row_id` AS TEXT), char(0)) OR instr(CAST(`row_id` AS TEXT), char(1)) THEN json_extract(replace(replace(replace(json_quote(CAST(`row_id` AS TEXT)), '\\\\', '\\u005c'), '\\u0001', '\\u00011'), '\\u0000', '\\u00010'), '$') ELSE CAST(`row_id` AS TEXT) END AS eid, ROUND((julianday(SystemTime) - 2440587.5) * 86400000) / 1000.0 AS ts, CASE WHEN typeof(`Computer`)='real' AND abs(`Computer`) >= 1e999 THEN NULL ELSE `Computer` END AS f0, COALESCE(((Channel='Security' AND (EventID=4688 AND ((ParentProcessName LIKE '%\\\\npm.cmd' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\npm.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\pnpm.cmd' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\pnpm.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\yarn.cmd' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\yarn.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\bun.exe' ESCAPE '\\') AND (CommandLine LIKE '%install nx%' ESCAPE '\\' OR CommandLine LIKE '%install @nrwl/nx%' ESCAPE '\\' OR CommandLine LIKE '%install -g nx%' ESCAPE '\\' OR CommandLine LIKE '%nx@%' ESCAPE '\\'))))), 0) AS b0, COALESCE(((Channel='Security' AND (EventID=4688 AND (((ParentProcessName LIKE '%\\\\node.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\npm.cmd' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\npm.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\pnpm.cmd' ESCAPE '\\') AND (CommandLine LIKE '%.npmrc%' ESCAPE '\\' OR CommandLine LIKE '%.aws/credentials%' ESCAPE '\\' OR CommandLine LIKE '%GITHUB\\_TOKEN%' ESCAPE '\\' OR CommandLine LIKE '%NPM\\_TOKEN%' ESCAPE '\\' OR CommandLine LIKE '%AWS\\_ACCESS\\_KEY%' ESCAPE '\\' OR CommandLine LIKE '%.ssh/id\\_%' ESCAPE '\\')) OR (ParentProcessName LIKE '%\\\\node.exe' ESCAPE '\\' AND (NewProcessName LIKE '%\\\\curl.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\wget.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\powershell.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\pwsh.exe' ESCAPE '\\') AND (CommandLine LIKE '%-X POST%' ESCAPE '\\' OR CommandLine LIKE '%Invoke-WebRequest%' ESCAPE '\\' OR CommandLine LIKE '%Invoke-RestMethod%' ESCAPE '\\')))))), 0) AS b1 FROM logs), sigma_1063694f4181_horizon AS (SELECT (SELECT MAX(ts) FROM (SELECT ts FROM sigma_1063694f4181_raw0)) AS ts), sigma_1063694f4181_n0_input AS (SELECT 'e:' || s.eid AS eid, s.ts, json_array(s.eid) AS evidence, '[]' AS children, j.value AS slot, CASE WHEN typeof(s.f0)='text' THEN lower(s.f0) ELSE s.f0 END AS g0, NULL AS v FROM sigma_1063694f4181_raw0 s JOIN json_each('[0, 1]') j ON j.type='integer' AND CASE j.value WHEN 0 THEN s.b0 WHEN 1 THEN s.b1 END), sigma_1063694f4181_n0_matches AS (SELECT DISTINCT * FROM sigma_1063694f4181_n0_input WHERE ts IS NOT NULL AND eid IS NOT NULL AND g0 IS NOT NULL), sigma_1063694f4181_n0_events AS (SELECT DISTINCT eid, ts, g0, v FROM sigma_1063694f4181_n0_matches), sigma_1063694f4181_n0_path AS (WITH RECURSIVE path(end, g0, slot, ts) AS (SELECT a.end, a.g0, 0, (SELECT MIN(m.ts) FROM sigma_1063694f4181_n0_matches m WHERE m.g0 = a.g0 AND m.slot=0 AND m.ts BETWEEN a.end-300 AND a.end) FROM (SELECT DISTINCT ts AS end, g0 FROM sigma_1063694f4181_n0_matches) a UNION ALL SELECT a.end, a.g0, a.slot+1, (SELECT MIN(m.ts) FROM sigma_1063694f4181_n0_matches m WHERE m.g0 = a.g0 AND m.slot=a.slot+1 AND m.ts>a.ts AND m.ts<=a.end) FROM path a WHERE a.ts IS NOT NULL AND a.slot<1) SELECT * FROM path WHERE ts IS NOT NULL), sigma_1063694f4181_n0_combined AS (SELECT w.end-300 AS start, w.end, w.g0, 2 AS metric, m.evidence, m.children FROM sigma_1063694f4181_n0_path w JOIN sigma_1063694f4181_n0_path last ON last.g0 = w.g0 AND last.end=w.end AND last.slot=1 JOIN sigma_1063694f4181_n0_matches m ON m.g0 = w.g0 AND m.slot=w.slot AND m.ts=w.ts), sigma_1063694f4181_n0_grouped AS (SELECT start, end, g0, MAX(metric) AS metric, json_group_array(json(evidence)) AS evidence, json_group_array(json(children)) AS children FROM sigma_1063694f4181_n0_combined GROUP BY start, end, g0), sigma_1063694f4181_n0_merged AS (SELECT start, end, g0, metric, (SELECT json_group_array(value) FROM (SELECT DISTINCT e.value FROM json_each(w.evidence) a, json_each(a.value) e ORDER BY e.value)) AS evidence, (SELECT json_group_array(value) FROM (SELECT DISTINCT e.value FROM json_each(w.children) a, json_each(a.value) e ORDER BY e.value)) AS children FROM sigma_1063694f4181_n0_grouped w), sigma_1063694f4181_n0_alerts AS (SELECT 'sigma_alert_1063694f41814b1b:' || ROW_NUMBER() OVER (ORDER BY g0, end, start, metric, evidence) AS alert_id, start, end, json_object('Computer', `g0`) AS group_keys, metric, evidence, children, g0 FROM sigma_1063694f4181_n0_merged) SELECT alert_id, group_keys, end AS occurrence_time, start AS window_start, end AS window_end, 'temporal_ordered' AS metric_name, metric AS metric_value, json_array_length(evidence) AS event_count, CASE WHEN instr(evidence, '\\u0001') THEN replace(replace(replace(evidence, '\\\\', '\\u005c'), '\\u00010', '\\u0000'), '\\u00011', '\\u0001') ELSE evidence END AS event_ids, CASE WHEN instr(children, '\\u0001') THEN replace(replace(replace(children, '\\\\', '\\u005c'), '\\u00010', '\\u0000'), '\\u00011', '\\u0001') ELSE children END AS child_alert_ids FROM sigma_1063694f4181_n0_alerts ORDER BY occurrence_time, alert_id"
+      "WITH sigma_518c2fd01d11_raw0 AS (SELECT CAST(`row_id` AS TEXT) AS rid, '0:' || CASE WHEN instr(CAST(`row_id` AS TEXT), char(0)) OR instr(CAST(`row_id` AS TEXT), char(1)) THEN json_extract(replace(replace(replace(json_quote(CAST(`row_id` AS TEXT)), '\\\\', '\\u005c'), '\\u0001', '\\u00011'), '\\u0000', '\\u00010'), '$') ELSE CAST(`row_id` AS TEXT) END AS eid, ROUND((julianday(SystemTime) - 2440587.5) * 86400000) / 1000.0 AS ts, CASE WHEN typeof(`Computer`)='real' AND abs(`Computer`) >= 1e999 THEN NULL ELSE `Computer` END AS f0, COALESCE(((Channel='Security' AND (EventID=4688 AND ((ParentProcessName LIKE '%\\\\npm.cmd' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\npm.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\pnpm.cmd' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\pnpm.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\yarn.cmd' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\yarn.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\bun.exe' ESCAPE '\\') AND (CommandLine LIKE '%install nx%' ESCAPE '\\' OR CommandLine LIKE '%install @nrwl/nx%' ESCAPE '\\' OR CommandLine LIKE '%install -g nx%' ESCAPE '\\' OR CommandLine LIKE '%nx@%' ESCAPE '\\'))))), 0) AS b0, COALESCE(((Channel='Security' AND (EventID=4688 AND (((ParentProcessName LIKE '%\\\\node.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\npm.cmd' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\npm.exe' ESCAPE '\\' OR ParentProcessName LIKE '%\\\\pnpm.cmd' ESCAPE '\\') AND (CommandLine LIKE '%.npmrc%' ESCAPE '\\' OR CommandLine LIKE '%.aws/credentials%' ESCAPE '\\' OR CommandLine LIKE '%GITHUB\\_TOKEN%' ESCAPE '\\' OR CommandLine LIKE '%NPM\\_TOKEN%' ESCAPE '\\' OR CommandLine LIKE '%AWS\\_ACCESS\\_KEY%' ESCAPE '\\' OR CommandLine LIKE '%.ssh/id\\_%' ESCAPE '\\')) OR (ParentProcessName LIKE '%\\\\node.exe' ESCAPE '\\' AND (NewProcessName LIKE '%\\\\curl.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\wget.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\powershell.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\pwsh.exe' ESCAPE '\\') AND (CommandLine LIKE '%-X POST%' ESCAPE '\\' OR CommandLine LIKE '%Invoke-WebRequest%' ESCAPE '\\' OR CommandLine LIKE '%Invoke-RestMethod%' ESCAPE '\\')))))), 0) AS b1 FROM logs), sigma_518c2fd01d11_horizon AS (SELECT (SELECT MAX(ts) FROM (SELECT ts FROM sigma_518c2fd01d11_raw0)) AS ts), sigma_518c2fd01d11_n0_input AS (SELECT 'e:' || s.eid AS eid, s.ts, json_array(s.eid) AS evidence, '[]' AS children, j.value AS slot, CASE WHEN typeof(s.f0)='text' THEN lower(s.f0) ELSE s.f0 END AS g0, NULL AS v FROM sigma_518c2fd01d11_raw0 s JOIN json_each('[0, 1]') j ON j.type='integer' AND CASE j.value WHEN 0 THEN s.b0 WHEN 1 THEN s.b1 END), sigma_518c2fd01d11_n0_matches AS (SELECT DISTINCT * FROM sigma_518c2fd01d11_n0_input WHERE ts IS NOT NULL AND eid IS NOT NULL AND g0 IS NOT NULL), sigma_518c2fd01d11_n0_events AS (SELECT DISTINCT eid, ts, g0, v FROM sigma_518c2fd01d11_n0_matches), sigma_518c2fd01d11_n0_path AS (WITH RECURSIVE path(end, g0, slot, ts) AS (SELECT a.end, a.g0, 0, (SELECT MIN(m.ts) FROM sigma_518c2fd01d11_n0_matches m WHERE m.g0 = a.g0 AND m.slot=0 AND m.ts BETWEEN a.end-300 AND a.end) FROM (SELECT DISTINCT ts AS end, g0 FROM sigma_518c2fd01d11_n0_matches) a UNION ALL SELECT a.end, a.g0, a.slot+1, (SELECT MIN(m.ts) FROM sigma_518c2fd01d11_n0_matches m WHERE m.g0 = a.g0 AND m.slot=a.slot+1 AND m.ts>a.ts AND m.ts<=a.end) FROM path a WHERE a.ts IS NOT NULL AND a.slot<1) SELECT * FROM path WHERE ts IS NOT NULL), sigma_518c2fd01d11_n0_combined AS (SELECT w.end-300 AS start, w.end, w.g0, 2 AS metric, m.evidence, m.children FROM sigma_518c2fd01d11_n0_path w JOIN sigma_518c2fd01d11_n0_path last ON last.g0 = w.g0 AND last.end=w.end AND last.slot=1 JOIN sigma_518c2fd01d11_n0_matches m ON m.g0 = w.g0 AND m.slot=w.slot AND m.ts=w.ts), sigma_518c2fd01d11_n0_grouped AS (SELECT start, end, g0, MAX(metric) AS metric, json_group_array(json(evidence)) AS evidence, json_group_array(json(children)) AS children FROM sigma_518c2fd01d11_n0_combined GROUP BY start, end, g0), sigma_518c2fd01d11_n0_merged AS (SELECT start, end, g0, metric, (SELECT json_group_array(value) FROM (SELECT DISTINCT e.value FROM json_each(w.evidence) a, json_each(a.value) e ORDER BY e.value)) AS evidence, (SELECT json_group_array(value) FROM (SELECT DISTINCT e.value FROM json_each(w.children) a, json_each(a.value) e ORDER BY e.value)) AS children FROM sigma_518c2fd01d11_n0_grouped w), sigma_518c2fd01d11_n0_alerts AS (SELECT 'sigma_alert_518c2fd01d11a0ab:' || ROW_NUMBER() OVER (ORDER BY g0, end, start, metric, evidence) AS alert_id, start, end, json_object('Computer', `g0`) AS group_keys, metric, evidence, children, g0 FROM sigma_518c2fd01d11_n0_merged) SELECT alert_id, group_keys, end AS occurrence_time, start AS window_start, end AS window_end, 'temporal_ordered' AS metric_name, metric AS metric_value, json_array_length(evidence) AS event_count, CASE WHEN instr(evidence, '\\u0001') THEN replace(replace(replace(evidence, '\\\\', '\\u005c'), '\\u00010', '\\u0000'), '\\u00011', '\\u0001') ELSE evidence END AS event_ids, CASE WHEN instr(children, '\\u0001') THEN replace(replace(replace(children, '\\\\', '\\u005c'), '\\u00010', '\\u0000'), '\\u00011', '\\u0001') ELSE children END AS child_alert_ids FROM sigma_518c2fd01d11_n0_alerts ORDER BY occurrence_time, alert_id"
     ],
     "schema_version": 2,
     "source": "wrg11",

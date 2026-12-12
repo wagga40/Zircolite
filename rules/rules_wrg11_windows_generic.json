@@ -88,7 +88,6 @@
       4624
     ],
     "falsepositives": [
-      "Review for environment-specific tuning before deployment",
       "an internal tuning cycle: aggregation (count() by IpAddress > 5 in 10m) dropped -- pySigma parses the pipe form but every real backend rejects it at conversion time (see T1567.001's documented fix for the same class). Single-event precision narrow until a correlation-rule pairing is authored."
     ],
     "filename": "resources/examples/initial_access/observed_blackwater_t1133.yml",
@@ -175,8 +174,7 @@
     ],
     "falsepositives": [
       "A repo or automation script that legitimately uses GitHub's GraphQL API and the `createCommitOnBranch` mutation for its own CI/bot purposes -- the npm-install-lineage condition narrows this, but does not eliminate a CI pipeline that happens to both install npm packages and push commits via GraphQL in the same job",
-      "A coincidental match on one of the theme words (e.g. a legitimately named `cerberus-monitoring` repo referenced in a build script) -- this half of the rule is deliberately weaker evidence, hence the medium severity level rather than high; do not treat a hit on naming alone as high-confidence without the mutation-name signal or external corroboration",
-      "Review for environment-specific tuning before deployment"
+      "A coincidental match on one of the theme words (e.g. a legitimately named `cerberus-monitoring` repo referenced in a build script) -- this half of the rule is deliberately weaker evidence, hence the medium severity level rather than high; do not treat a hit on naming alone as high-confidence without the mutation-name signal or external corroboration"
     ],
     "filename": "resources/examples/exfiltration/observed_miasma_github_graphql_exfil_t1567_001.yml",
     "id": "0bce09f3-6639-47d7-b2b9-bda371eb7335",
@@ -1414,7 +1412,7 @@
       4625
     ],
     "falsepositives": [
-      "Review for environment-specific tuning before deployment",
+      "Authorized admin RDP maintenance logons (LogonType 10) triggered this rule before tuning; filter_legit_admin_interactive_rdp now excludes admin_ accounts.",
       "an internal tuning cycle: aggregation (count() by TargetUserName > 3 in 15m) dropped -- pySigma parses the pipe form but every real backend rejects it at conversion time (see T1567.001's documented fix for the same class). Single-event precision narrow until a correlation-rule pairing is authored."
     ],
     "filename": "resources/examples/initial_access/observed_shared_t1078_network_or_rdp_logon.yml",
@@ -1918,8 +1916,7 @@
     ],
     "falsepositives": [
       "A deployment already upgraded to 0.7.5+, where the control plane now requires authentication and no longer accepts wildcard-origin requests -- a matching process on a fixed deployment reflects legitimate, authenticated tool use, not exploitation of this specific bug",
-      "Legitimate operator use of the PowerShell tool through a correctly- authenticated MCP client, which also produces this exact process signature -- the parent-process condition narrows to Windows-MCP's own execution path, but cannot by itself distinguish an authorized caller from an attacker exploiting the wildcard-CORS/no-auth gap; correlate with the HTTP request's Origin header and auth state if the log source captures it",
-      "Review for environment-specific tuning before deployment"
+      "Legitimate operator use of the PowerShell tool through a correctly- authenticated MCP client, which also produces this exact process signature -- the parent-process condition narrows to Windows-MCP's own execution path, but cannot by itself distinguish an authorized caller from an attacker exploiting the wildcard-CORS/no-auth gap; correlate with the HTTP request's Origin header and auth state if the log source captures it"
     ],
     "filename": "resources/examples/execution/observed_windows_mcp_wildcard_cors_powershell_t1059_001.yml",
     "id": "4391118f-8dae-470c-acdc-23ac1a03b865",
@@ -2540,8 +2537,7 @@
     "falsepositives": [
       "Legitimate developer install of nrwl.angular-console at safe versions (not v18.95.0; verify version pin against StepSecurity disclosure window) -- tune CommandLine substring to include affected version marker",
       "Developer-tool egress to api.github.com is normal for project workflow -- combine parent-image VS Code filter AND credential-file substring to reduce noise",
-      "Legitimate Sigstore signing workflow (cosign / rekor) by your own release pipelines -- exclude known build identities from the selection_sigstore_artifact_indicator selection",
-      "Review for environment-specific tuning before deployment"
+      "Legitimate Sigstore signing workflow (cosign / rekor) by your own release pipelines -- exclude known build identities from the selection_sigstore_artifact_indicator selection"
     ],
     "filename": "resources/examples/initial_access/observed_nx_console_t1195_002.yml",
     "id": "e8b66877-6d6f-4fee-92a6-96248e91e242",

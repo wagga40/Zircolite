@@ -29083,6 +29083,48 @@
     "title": "A New Trust Was Created To A Domain"
   },
   {
+    "author": "Swachchhanda Shrawan Poudel (Nextron Systems)",
+    "channel": [
+      "Security"
+    ],
+    "description": "Detects w3wp.exe (IIS worker process) spawning vbc.exe (Visual Basic compiler). In CVE-2026-142748 (NemesIIS), attackers inject VB.NET code into the URL path to trigger ASP.NET's dynamic compilation pipeline. The resulting w3wp.exe to vbc.exe chain needs correlation with the web request, since ASP.NET applications also compile pages and App_Code at runtime.",
+    "eventid": [
+      4688
+    ],
+    "falsepositives": [
+      "Legitimate ASP.NET VB.NET applications that compile pages or App_Code at runtime"
+    ],
+    "filename": "hayabusa/temp/builtin/proc_creation_win_exploit_cve_2026_142748_w3wp_spawn_vbc.yml",
+    "id": "0296ac26-32be-4daa-b854-f55c708432db",
+    "level": "medium",
+    "license": "DRL-1.1",
+    "logsource": {
+      "category": "process_creation",
+      "product": "windows"
+    },
+    "required_fields": [
+      "Channel",
+      "EventID",
+      "NewProcessName",
+      "ParentProcessName"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (EventID=4688 AND Channel='Security') AND (ParentProcessName LIKE '%\\\\w3wp.exe' ESCAPE '\\' AND NewProcessName LIKE '%\\\\vbc.exe' ESCAPE '\\')"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.execution",
+      "attack.t1059.005",
+      "cve.2026-142748",
+      "detection.emerging-threats"
+    ],
+    "title": "VBC.EXE Spawned by IIS Worker Process"
+  },
+  {
     "author": "Tyler Bohlmann, Andrew Schwartz, Matt Anderson",
     "channel": [
       "Microsoft-Windows-Sysmon/Operational"
@@ -30610,6 +30652,50 @@
     "title": "Wallet ESE Database Artifact Staged By An Unexpected Process - CVE-2026-49176 - BROAD"
   },
   {
+    "author": "Andrew Schwartz (@4ndr3w6), Huntress Labs",
+    "channel": [
+      "Security"
+    ],
+    "description": "Detects an IIS worker process (w3wp.exe) reading the existing ASP.NET Web Administration default.aspx file from the WinSxS component store. This stock system file is used as a carrier in published NemesIIS (CVE-2026-142748) exploit chains.",
+    "eventid": [
+      4663
+    ],
+    "falsepositives": [
+      "Legitimate use or testing of the legacy ASP.NET Web Administration Tool from its WinSxS component-store path"
+    ],
+    "filename": "hayabusa/temp/builtin/win_security_exploit_cve_2026_142748_winsxs_carrier_read.yml",
+    "id": "04e3d0da-e8f4-40b1-a6db-11bc3ca5aaf5",
+    "level": "medium",
+    "license": "DRL-1.1",
+    "logsource": {
+      "product": "windows",
+      "service": "security"
+    },
+    "required_fields": [
+      "AccessList",
+      "Channel",
+      "EventID",
+      "ObjectName",
+      "ObjectType",
+      "ProcessName"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE Channel='Security' AND (EventID=4663 AND ObjectType='File' AND AccessList LIKE '%\\%\\%4416%' ESCAPE '\\' AND (ProcessName LIKE '%\\\\Windows\\\\System32\\\\inetsrv\\\\w3wp.exe' ESCAPE '\\' OR ProcessName LIKE '%\\\\Windows\\\\SysWOW64\\\\inetsrv\\\\w3wp.exe' ESCAPE '\\') AND (ObjectName LIKE '%\\\\Windows\\\\WinSxS\\\\%' ESCAPE '\\' AND ObjectName LIKE '%aspnet\\_webadmin%' ESCAPE '\\') AND ObjectName LIKE '%\\\\default.aspx' ESCAPE '\\')"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.initial-access",
+      "attack.t1190",
+      "cve.2026-142748",
+      "detection.emerging-threats"
+    ],
+    "title": "IIS Worker Reading ASP.NET Web Administration Page From WinSxS"
+  },
+  {
     "author": "LOLRMM Project",
     "channel": [
       "Microsoft-Windows-Sysmon/Operational"
@@ -31504,7 +31590,6 @@
       4624
     ],
     "falsepositives": [
-      "Review for environment-specific tuning before deployment",
       "an internal tuning cycle: aggregation (count() by IpAddress > 5 in 10m) dropped -- pySigma parses the pipe form but every real backend rejects it at conversion time (see T1567.001's documented fix for the same class). Single-event precision narrow until a correlation-rule pairing is authored."
     ],
     "filename": "resources/examples/initial_access/observed_blackwater_t1133.yml",
@@ -33574,8 +33659,7 @@
     ],
     "falsepositives": [
       "A repo or automation script that legitimately uses GitHub's GraphQL API and the `createCommitOnBranch` mutation for its own CI/bot purposes -- the npm-install-lineage condition narrows this, but does not eliminate a CI pipeline that happens to both install npm packages and push commits via GraphQL in the same job",
-      "A coincidental match on one of the theme words (e.g. a legitimately named `cerberus-monitoring` repo referenced in a build script) -- this half of the rule is deliberately weaker evidence, hence the medium severity level rather than high; do not treat a hit on naming alone as high-confidence without the mutation-name signal or external corroboration",
-      "Review for environment-specific tuning before deployment"
+      "A coincidental match on one of the theme words (e.g. a legitimately named `cerberus-monitoring` repo referenced in a build script) -- this half of the rule is deliberately weaker evidence, hence the medium severity level rather than high; do not treat a hit on naming alone as high-confidence without the mutation-name signal or external corroboration"
     ],
     "filename": "resources/examples/exfiltration/observed_miasma_github_graphql_exfil_t1567_001.yml",
     "id": "0bce09f3-6639-47d7-b2b9-bda371eb7335",
@@ -33623,8 +33707,7 @@
     ],
     "falsepositives": [
       "A repo or automation script that legitimately uses GitHub's GraphQL API and the `createCommitOnBranch` mutation for its own CI/bot purposes -- the npm-install-lineage condition narrows this, but does not eliminate a CI pipeline that happens to both install npm packages and push commits via GraphQL in the same job",
-      "A coincidental match on one of the theme words (e.g. a legitimately named `cerberus-monitoring` repo referenced in a build script) -- this half of the rule is deliberately weaker evidence, hence the medium severity level rather than high; do not treat a hit on naming alone as high-confidence without the mutation-name signal or external corroboration",
-      "Review for environment-specific tuning before deployment"
+      "A coincidental match on one of the theme words (e.g. a legitimately named `cerberus-monitoring` repo referenced in a build script) -- this half of the rule is deliberately weaker evidence, hence the medium severity level rather than high; do not treat a hit on naming alone as high-confidence without the mutation-name signal or external corroboration"
     ],
     "filename": "resources/examples/exfiltration/observed_miasma_github_graphql_exfil_t1567_001.yml",
     "id": "0bce09f3-6639-47d7-b2b9-bda371eb7335",
@@ -100552,6 +100635,50 @@
     "title": "Windows Backup Deleted Via Wbadmin.EXE - Generic"
   },
   {
+    "author": "Andrew Schwartz (@4ndr3w6), Huntress Labs",
+    "channel": [
+      "Security"
+    ],
+    "description": "Detects command-line and scripting utilities reading or enumerating ASP.NET registry locations that store auto-generated machine keys. This behavior was observed during NemesIIS (CVE-2026-142748) post-exploitation but may follow other successful IIS code-execution paths.",
+    "eventid": [
+      4663
+    ],
+    "falsepositives": [
+      "An administrator or authorized diagnostic tool inspecting ASP.NET machine-key configuration"
+    ],
+    "filename": "hayabusa/temp/builtin/win_security_aspnet_autogenkeys_registry_access.yml",
+    "id": "8a02565f-8de3-49f1-a0cf-9e10a797632e",
+    "level": "medium",
+    "license": "DRL-1.1",
+    "logsource": {
+      "product": "windows",
+      "service": "security"
+    },
+    "required_fields": [
+      "AccessList",
+      "Channel",
+      "EventID",
+      "ObjectName",
+      "ObjectType",
+      "ProcessName"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE Channel='Security' AND (EventID=4663 AND ObjectType='Key' AND (AccessList LIKE '%\\%\\%4432%' ESCAPE '\\' OR AccessList LIKE '%\\%\\%4435%' ESCAPE '\\') AND (ProcessName LIKE '%\\\\powershell.exe' ESCAPE '\\' OR ProcessName LIKE '%\\\\pwsh.exe' ESCAPE '\\' OR ProcessName LIKE '%\\\\reg.exe' ESCAPE '\\') AND (ObjectName LIKE '%\\\\Microsoft\\\\ASP.NET\\\\%' ESCAPE '\\' AND ObjectName LIKE '%AutoGenKey%' ESCAPE '\\'))"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.credential-access",
+      "attack.t1552.002",
+      "cve.2026-142748",
+      "detection.emerging-threats"
+    ],
+    "title": "ASP.NET Auto-Generated Machine Key Registry Access"
+  },
+  {
     "author": "Swachchhanda Shrawan Poudel (Nextron Systems)",
     "channel": [
       "Microsoft-Windows-Sysmon/Operational"
@@ -128124,7 +128251,7 @@
       4625
     ],
     "falsepositives": [
-      "Review for environment-specific tuning before deployment",
+      "Authorized admin RDP maintenance logons (LogonType 10) triggered this rule before tuning; filter_legit_admin_interactive_rdp now excludes admin_ accounts.",
       "an internal tuning cycle: aggregation (count() by TargetUserName > 3 in 15m) dropped -- pySigma parses the pipe form but every real backend rejects it at conversion time (see T1567.001's documented fix for the same class). Single-event precision narrow until a correlation-rule pairing is authored."
     ],
     "filename": "resources/examples/initial_access/observed_shared_t1078_network_or_rdp_logon.yml",
@@ -141642,6 +141769,48 @@
       "detection.threat-hunting"
     ],
     "title": "Remote Access Tool - ScreenConnect Remote Command Execution - Hunting - Generic"
+  },
+  {
+    "author": "Swachchhanda Shrawan Poudel (Nextron Systems)",
+    "channel": [
+      "Microsoft-Windows-Sysmon/Operational"
+    ],
+    "description": "Detects w3wp.exe (IIS worker process) spawning vbc.exe (Visual Basic compiler). In CVE-2026-142748 (NemesIIS), attackers inject VB.NET code into the URL path to trigger ASP.NET's dynamic compilation pipeline. The resulting w3wp.exe to vbc.exe chain needs correlation with the web request, since ASP.NET applications also compile pages and App_Code at runtime.",
+    "eventid": [
+      1
+    ],
+    "falsepositives": [
+      "Legitimate ASP.NET VB.NET applications that compile pages or App_Code at runtime"
+    ],
+    "filename": "hayabusa/temp/sysmon/proc_creation_win_exploit_cve_2026_142748_w3wp_spawn_vbc.yml",
+    "id": "d2009d56-59ca-4f22-ab0e-6f3297f45393",
+    "level": "medium",
+    "license": "DRL-1.1",
+    "logsource": {
+      "category": "process_creation",
+      "product": "windows"
+    },
+    "required_fields": [
+      "Channel",
+      "EventID",
+      "Image",
+      "ParentImage"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (EventID=1 AND Channel='Microsoft-Windows-Sysmon/Operational') AND (ParentImage LIKE '%\\\\w3wp.exe' ESCAPE '\\' AND Image LIKE '%\\\\vbc.exe' ESCAPE '\\')"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.execution",
+      "attack.t1059.005",
+      "cve.2026-142748",
+      "detection.emerging-threats"
+    ],
+    "title": "VBC.EXE Spawned by IIS Worker Process"
   },
   {
     "author": "WinstonRedGuard -- sigma plugin canonical templates",
@@ -180712,8 +180881,7 @@
     ],
     "falsepositives": [
       "A developer or scaffolding tool legitimately creating one of these files by hand (e.g. `.vscode/tasks.json` for a real build task) -- the process-lineage condition (write attributed to an npm-family process rather than an editor/IDE process itself) is the discriminator; if the log source cannot attribute file writes to a specific process image, this rule cannot be safely deployed as-is",
-      "CI scaffolding that generates one of these paths as part of a legitimate repository template/bootstrap step -- exclude by known-good CI runner identity",
-      "Review for environment-specific tuning before deployment"
+      "CI scaffolding that generates one of these paths as part of a legitimate repository template/bootstrap step -- exclude by known-good CI runner identity"
     ],
     "filename": "resources/examples/persistence/observed_miasma_ai_ide_config_poisoning_t1546.yml",
     "id": "1efc167a-d6d3-4dc8-b5d7-ac10e9eed989",
@@ -184183,6 +184351,50 @@
       "attack.t1053.005"
     ],
     "title": "Suspicious Schtasks Schedule Types - Generic"
+  },
+  {
+    "author": "David Ramos Parihuaman",
+    "channel": [
+      "Microsoft-Windows-Sysmon/Operational"
+    ],
+    "description": "Detects command lines started by the IIS worker process that match the NemesIIS (CVE-2026-142748) exploitation tooling observed in the wild. The most common loader runs every command through cmd.exe and redirects the output to a file named \"o_\" followed by six characters in a temporary folder, which a second request reads back. Other variants add \"NEMESIIS\" marker strings to the command line, or confirm code execution with a \"set /a\" subtraction on a random eight-digit number or with an echoed \"HG\" marker followed by \"whoami\".",
+    "eventid": [
+      1
+    ],
+    "falsepositives": [
+      "Unknown"
+    ],
+    "filename": "hayabusa/temp/sysmon/proc_creation_win_exploit_cve_2026_142748_nemesiis_indicators.yml",
+    "id": "24dcfa8d-b0cd-481a-8a19-ea36ebb92f24",
+    "level": "high",
+    "license": "DRL-1.1",
+    "logsource": {
+      "category": "process_creation",
+      "product": "windows"
+    },
+    "required_fields": [
+      "Channel",
+      "CommandLine",
+      "EventID",
+      "ParentImage"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (EventID=1 AND Channel='Microsoft-Windows-Sysmon/Operational') AND (ParentImage LIKE '%\\\\w3wp.exe' ESCAPE '\\' AND ((CommandLine LIKE '%\\\\Temp\\\\o\\_%' ESCAPE '\\' AND CommandLine LIKE '%.txt 2>&1%' ESCAPE '\\') OR CommandLine LIKE '%NEMESIIS%' ESCAPE '\\' OR (CommandLine REGEXP '(?i)echo HG[0-9a-f]{8} && whoami' OR CommandLine REGEXP '(?i)set /a [0-9]{8}-1')))"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "test",
+    "tags": [
+      "attack.initial-access",
+      "attack.t1190",
+      "attack.execution",
+      "attack.t1059.003",
+      "cve.2026-142748",
+      "detection.emerging-threats"
+    ],
+    "title": "Potential NemesIIS CVE-2026-142748 Exploitation Indicators"
   },
   {
     "author": "mdecrevoisier",
@@ -192546,6 +192758,52 @@
     "title": "Hacktool Execution - PE Metadata - Generic"
   },
   {
+    "author": "Andrew Schwartz (@4ndr3w6), Huntress Labs",
+    "channel": [
+      "Security"
+    ],
+    "description": "Detects an IIS worker process spawning commands that attempt to discover ASP.NET machine keys through configuration-file searches, ASP.NET registry access, appcmd.exe, aspnet_regiis.exe decryption, or PowerShell. This behavior was observed during NemesIIS (CVE-2026-142748) post-exploitation but may follow other successful IIS code-execution paths.",
+    "eventid": [
+      4688
+    ],
+    "falsepositives": [
+      "Legitimate IIS application functionality or authorized testing that invokes administrative tooling from an IIS worker process",
+      "A search of the Windows cryptographic key store from an IIS worker process"
+    ],
+    "filename": "hayabusa/temp/builtin/proc_creation_win_iis_machine_key_discovery.yml",
+    "id": "37da3b4c-413f-43fb-9e99-25aa3d9f58f9",
+    "level": "high",
+    "license": "DRL-1.1",
+    "logsource": {
+      "category": "process_creation",
+      "product": "windows"
+    },
+    "required_fields": [
+      "Channel",
+      "CommandLine",
+      "EventID",
+      "NewProcessName",
+      "OriginalFileName",
+      "ParentProcessName"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (EventID=4688 AND Channel='Security') AND (ParentProcessName LIKE '%\\\\w3wp.exe' ESCAPE '\\' AND (((NewProcessName LIKE '%\\\\reg.exe' ESCAPE '\\' OR OriginalFileName='reg.exe') AND CommandLine LIKE '%Microsoft\\\\ASP.NET%' ESCAPE '\\') OR ((CommandLine LIKE '%reg%' ESCAPE '\\' AND CommandLine LIKE '%Microsoft\\\\ASP.NET%' ESCAPE '\\') AND NewProcessName LIKE '%\\\\cmd.exe' ESCAPE '\\') OR (((NewProcessName LIKE '%\\\\find.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\findstr.exe' ESCAPE '\\') OR (OriginalFileName='FIND.EXE' OR OriginalFileName='FINDSTR.EXE')) AND (CommandLine LIKE '%decryptionKey%' ESCAPE '\\' OR CommandLine LIKE '%machineKey%' ESCAPE '\\' OR CommandLine LIKE '%validationKey%' ESCAPE '\\')) OR ((CommandLine REGEXP '(?i).*\\bfind(?:str)?(?:\\.exe)?\\b.*' AND NewProcessName LIKE '%\\\\cmd.exe' ESCAPE '\\') AND (CommandLine LIKE '%decryptionKey%' ESCAPE '\\' OR CommandLine LIKE '%machineKey%' ESCAPE '\\' OR CommandLine LIKE '%validationKey%' ESCAPE '\\')) OR ((NewProcessName LIKE '%\\\\appcmd.exe' ESCAPE '\\' OR OriginalFileName='appcmd.exe') AND CommandLine REGEXP '(?i).*list\\s+config.*section:[\"'']?(system\\.web/)?machinekey.*') OR (CommandLine REGEXP '(?i).*appcmd.*list\\s+config.*section:[\"'']?(system\\.web/)?machinekey.*' AND NewProcessName LIKE '%\\\\cmd.exe' ESCAPE '\\') OR (((NewProcessName LIKE '%\\\\aspnet\\_regiis.exe' ESCAPE '\\' OR OriginalFileName LIKE 'aspnet\\_regiis.exe' ESCAPE '\\') OR (CommandLine LIKE '%aspnet\\_regiis%' ESCAPE '\\' AND NewProcessName LIKE '%\\\\cmd.exe' ESCAPE '\\')) AND CommandLine REGEXP '(?i).*\\s[-/]pdf?\\s+\"?system\\.web/machinekey.*') OR ((((NewProcessName LIKE '%\\\\powershell.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\pwsh.exe' ESCAPE '\\') OR (OriginalFileName='PowerShell.EXE' OR OriginalFileName='pwsh.dll')) OR ((CommandLine LIKE '%powershell%' ESCAPE '\\' OR CommandLine LIKE '%pwsh%' ESCAPE '\\') AND NewProcessName LIKE '%\\\\cmd.exe' ESCAPE '\\')) AND (CommandLine LIKE '%AutoGenKey%' ESCAPE '\\' OR CommandLine LIKE '%decryptionKey%' ESCAPE '\\' OR CommandLine LIKE '%machineKey%' ESCAPE '\\' OR CommandLine LIKE '%Microsoft\\\\ASP.NET%' ESCAPE '\\' OR CommandLine LIKE '%validationKey%' ESCAPE '\\'))))"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "test",
+    "tags": [
+      "attack.credential-access",
+      "attack.t1552.001",
+      "attack.t1552.002",
+      "cve.2026-142748",
+      "detection.emerging-threats"
+    ],
+    "title": "ASP.NET Machine Key Discovery From IIS Worker Process"
+  },
+  {
     "author": "frack113",
     "channel": [
       "Microsoft-Windows-Sysmon/Operational"
@@ -196335,6 +196593,52 @@
     "title": "Exploitation of Vulnerable VMware Horizon to LOG4J - Generic"
   },
   {
+    "author": "Andrew Schwartz (@4ndr3w6), Huntress Labs",
+    "channel": [
+      "Microsoft-Windows-Sysmon/Operational"
+    ],
+    "description": "Detects an IIS worker process spawning commands that attempt to discover ASP.NET machine keys through configuration-file searches, ASP.NET registry access, appcmd.exe, aspnet_regiis.exe decryption, or PowerShell. This behavior was observed during NemesIIS (CVE-2026-142748) post-exploitation but may follow other successful IIS code-execution paths.",
+    "eventid": [
+      1
+    ],
+    "falsepositives": [
+      "Legitimate IIS application functionality or authorized testing that invokes administrative tooling from an IIS worker process",
+      "A search of the Windows cryptographic key store from an IIS worker process"
+    ],
+    "filename": "hayabusa/temp/sysmon/proc_creation_win_iis_machine_key_discovery.yml",
+    "id": "3ec092ce-a2ef-4f29-a228-deaa39da1576",
+    "level": "high",
+    "license": "DRL-1.1",
+    "logsource": {
+      "category": "process_creation",
+      "product": "windows"
+    },
+    "required_fields": [
+      "Channel",
+      "CommandLine",
+      "EventID",
+      "Image",
+      "OriginalFileName",
+      "ParentImage"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (EventID=1 AND Channel='Microsoft-Windows-Sysmon/Operational') AND (ParentImage LIKE '%\\\\w3wp.exe' ESCAPE '\\' AND (((Image LIKE '%\\\\reg.exe' ESCAPE '\\' OR OriginalFileName='reg.exe') AND CommandLine LIKE '%Microsoft\\\\ASP.NET%' ESCAPE '\\') OR (Image LIKE '%\\\\cmd.exe' ESCAPE '\\' AND (CommandLine LIKE '%reg%' ESCAPE '\\' AND CommandLine LIKE '%Microsoft\\\\ASP.NET%' ESCAPE '\\')) OR (((Image LIKE '%\\\\find.exe' ESCAPE '\\' OR Image LIKE '%\\\\findstr.exe' ESCAPE '\\') OR (OriginalFileName='FIND.EXE' OR OriginalFileName='FINDSTR.EXE')) AND (CommandLine LIKE '%decryptionKey%' ESCAPE '\\' OR CommandLine LIKE '%machineKey%' ESCAPE '\\' OR CommandLine LIKE '%validationKey%' ESCAPE '\\')) OR ((Image LIKE '%\\\\cmd.exe' ESCAPE '\\' AND CommandLine REGEXP '(?i).*\\bfind(?:str)?(?:\\.exe)?\\b.*') AND (CommandLine LIKE '%decryptionKey%' ESCAPE '\\' OR CommandLine LIKE '%machineKey%' ESCAPE '\\' OR CommandLine LIKE '%validationKey%' ESCAPE '\\')) OR ((Image LIKE '%\\\\appcmd.exe' ESCAPE '\\' OR OriginalFileName='appcmd.exe') AND CommandLine REGEXP '(?i).*list\\s+config.*section:[\"'']?(system\\.web/)?machinekey.*') OR (Image LIKE '%\\\\cmd.exe' ESCAPE '\\' AND CommandLine REGEXP '(?i).*appcmd.*list\\s+config.*section:[\"'']?(system\\.web/)?machinekey.*') OR (((Image LIKE '%\\\\aspnet\\_regiis.exe' ESCAPE '\\' OR OriginalFileName LIKE 'aspnet\\_regiis.exe' ESCAPE '\\') OR (Image LIKE '%\\\\cmd.exe' ESCAPE '\\' AND CommandLine LIKE '%aspnet\\_regiis%' ESCAPE '\\')) AND CommandLine REGEXP '(?i).*\\s[-/]pdf?\\s+\"?system\\.web/machinekey.*') OR ((((Image LIKE '%\\\\powershell.exe' ESCAPE '\\' OR Image LIKE '%\\\\pwsh.exe' ESCAPE '\\') OR (OriginalFileName='PowerShell.EXE' OR OriginalFileName='pwsh.dll')) OR (Image LIKE '%\\\\cmd.exe' ESCAPE '\\' AND (CommandLine LIKE '%powershell%' ESCAPE '\\' OR CommandLine LIKE '%pwsh%' ESCAPE '\\'))) AND (CommandLine LIKE '%AutoGenKey%' ESCAPE '\\' OR CommandLine LIKE '%decryptionKey%' ESCAPE '\\' OR CommandLine LIKE '%machineKey%' ESCAPE '\\' OR CommandLine LIKE '%Microsoft\\\\ASP.NET%' ESCAPE '\\' OR CommandLine LIKE '%validationKey%' ESCAPE '\\'))))"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "test",
+    "tags": [
+      "attack.credential-access",
+      "attack.t1552.001",
+      "attack.t1552.002",
+      "cve.2026-142748",
+      "detection.emerging-threats"
+    ],
+    "title": "ASP.NET Machine Key Discovery From IIS Worker Process"
+  },
+  {
     "author": "mdecrevoisier",
     "channel": [
       "Microsoft-Windows-PowerShell/Operational",
@@ -198485,8 +198789,7 @@
     ],
     "falsepositives": [
       "A deployment already upgraded to 0.7.5+, where the control plane now requires authentication and no longer accepts wildcard-origin requests -- a matching process on a fixed deployment reflects legitimate, authenticated tool use, not exploitation of this specific bug",
-      "Legitimate operator use of the PowerShell tool through a correctly- authenticated MCP client, which also produces this exact process signature -- the parent-process condition narrows to Windows-MCP's own execution path, but cannot by itself distinguish an authorized caller from an attacker exploiting the wildcard-CORS/no-auth gap; correlate with the HTTP request's Origin header and auth state if the log source captures it",
-      "Review for environment-specific tuning before deployment"
+      "Legitimate operator use of the PowerShell tool through a correctly- authenticated MCP client, which also produces this exact process signature -- the parent-process condition narrows to Windows-MCP's own execution path, but cannot by itself distinguish an authorized caller from an attacker exploiting the wildcard-CORS/no-auth gap; correlate with the HTTP request's Origin header and auth state if the log source captures it"
     ],
     "filename": "resources/examples/execution/observed_windows_mcp_wildcard_cors_powershell_t1059_001.yml",
     "id": "4391118f-8dae-470c-acdc-23ac1a03b865",
@@ -198536,8 +198839,7 @@
     ],
     "falsepositives": [
       "A deployment already upgraded to 0.7.5+, where the control plane now requires authentication and no longer accepts wildcard-origin requests -- a matching process on a fixed deployment reflects legitimate, authenticated tool use, not exploitation of this specific bug",
-      "Legitimate operator use of the PowerShell tool through a correctly- authenticated MCP client, which also produces this exact process signature -- the parent-process condition narrows to Windows-MCP's own execution path, but cannot by itself distinguish an authorized caller from an attacker exploiting the wildcard-CORS/no-auth gap; correlate with the HTTP request's Origin header and auth state if the log source captures it",
-      "Review for environment-specific tuning before deployment"
+      "Legitimate operator use of the PowerShell tool through a correctly- authenticated MCP client, which also produces this exact process signature -- the parent-process condition narrows to Windows-MCP's own execution path, but cannot by itself distinguish an authorized caller from an attacker exploiting the wildcard-CORS/no-auth gap; correlate with the HTTP request's Origin header and auth state if the log source captures it"
     ],
     "filename": "resources/examples/execution/observed_windows_mcp_wildcard_cors_powershell_t1059_001.yml",
     "id": "4391118f-8dae-470c-acdc-23ac1a03b865",
@@ -268945,6 +269247,50 @@
     "title": "IIS w3wp Suspicious Process Spawn (Turla LunarWeb) - Generic"
   },
   {
+    "author": "David Ramos Parihuaman",
+    "channel": [
+      "Security"
+    ],
+    "description": "Detects command lines started by the IIS worker process that match the NemesIIS (CVE-2026-142748) exploitation tooling observed in the wild. The most common loader runs every command through cmd.exe and redirects the output to a file named \"o_\" followed by six characters in a temporary folder, which a second request reads back. Other variants add \"NEMESIIS\" marker strings to the command line, or confirm code execution with a \"set /a\" subtraction on a random eight-digit number or with an echoed \"HG\" marker followed by \"whoami\".",
+    "eventid": [
+      4688
+    ],
+    "falsepositives": [
+      "Unknown"
+    ],
+    "filename": "hayabusa/temp/builtin/proc_creation_win_exploit_cve_2026_142748_nemesiis_indicators.yml",
+    "id": "c8b8d6b8-e23b-4aa5-ba02-10950c22cb10",
+    "level": "high",
+    "license": "DRL-1.1",
+    "logsource": {
+      "category": "process_creation",
+      "product": "windows"
+    },
+    "required_fields": [
+      "Channel",
+      "CommandLine",
+      "EventID",
+      "ParentProcessName"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (EventID=4688 AND Channel='Security') AND (ParentProcessName LIKE '%\\\\w3wp.exe' ESCAPE '\\' AND ((CommandLine LIKE '%\\\\Temp\\\\o\\_%' ESCAPE '\\' AND CommandLine LIKE '%.txt 2>&1%' ESCAPE '\\') OR CommandLine LIKE '%NEMESIIS%' ESCAPE '\\' OR (CommandLine REGEXP '(?i)echo HG[0-9a-f]{8} && whoami' OR CommandLine REGEXP '(?i)set /a [0-9]{8}-1')))"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "test",
+    "tags": [
+      "attack.initial-access",
+      "attack.t1190",
+      "attack.execution",
+      "attack.t1059.003",
+      "cve.2026-142748",
+      "detection.emerging-threats"
+    ],
+    "title": "Potential NemesIIS CVE-2026-142748 Exploitation Indicators"
+  },
+  {
     "author": "\\@kostastsale",
     "channel": [
       "Microsoft-Windows-Sysmon/Operational"
@@ -271889,8 +272235,7 @@
     ],
     "falsepositives": [
       "No patched version was confirmed by the maintainers as of this rule's authoring, so this rule cannot rely on a fixed-deployment negative case the way most rules in this corpus do -- treat every match as needing manual review",
-      "A user or administrator legitimately using Ollama's own updater to place a shortcut/launcher in Startup by explicit configuration -- narrow in practice since ordinary Ollama updates replace the existing installed binary rather than adding a new Startup entry, but a log source that cannot distinguish \"new Startup file\" from \"existing Startup file rewritten\" may alias the two",
-      "Review for environment-specific tuning before deployment"
+      "A user or administrator legitimately using Ollama's own updater to place a shortcut/launcher in Startup by explicit configuration -- narrow in practice since ordinary Ollama updates replace the existing installed binary rather than adding a new Startup entry, but a log source that cannot distinguish \"new Startup file\" from \"existing Startup file rewritten\" may alias the two"
     ],
     "filename": "resources/examples/persistence/observed_ollama_windows_update_rce_startup_t1547_001.yml",
     "id": "cd663e01-802b-4922-a82f-b68655e21939",
@@ -285431,8 +285776,7 @@
     "falsepositives": [
       "Legitimate developer install of nrwl.angular-console at safe versions (not v18.95.0; verify version pin against StepSecurity disclosure window) -- tune CommandLine substring to include affected version marker",
       "Developer-tool egress to api.github.com is normal for project workflow -- combine parent-image VS Code filter AND credential-file substring to reduce noise",
-      "Legitimate Sigstore signing workflow (cosign / rekor) by your own release pipelines -- exclude known build identities from the selection_sigstore_artifact_indicator selection",
-      "Review for environment-specific tuning before deployment"
+      "Legitimate Sigstore signing workflow (cosign / rekor) by your own release pipelines -- exclude known build identities from the selection_sigstore_artifact_indicator selection"
     ],
     "filename": "resources/examples/initial_access/observed_nx_console_t1195_002.yml",
     "id": "e8b66877-6d6f-4fee-92a6-96248e91e242",
@@ -285487,8 +285831,7 @@
     "falsepositives": [
       "Legitimate developer install of nrwl.angular-console at safe versions (not v18.95.0; verify version pin against StepSecurity disclosure window) -- tune CommandLine substring to include affected version marker",
       "Developer-tool egress to api.github.com is normal for project workflow -- combine parent-image VS Code filter AND credential-file substring to reduce noise",
-      "Legitimate Sigstore signing workflow (cosign / rekor) by your own release pipelines -- exclude known build identities from the selection_sigstore_artifact_indicator selection",
-      "Review for environment-specific tuning before deployment"
+      "Legitimate Sigstore signing workflow (cosign / rekor) by your own release pipelines -- exclude known build identities from the selection_sigstore_artifact_indicator selection"
     ],
     "filename": "resources/examples/initial_access/observed_nx_console_t1195_002.yml",
     "id": "e8b66877-6d6f-4fee-92a6-96248e91e242",

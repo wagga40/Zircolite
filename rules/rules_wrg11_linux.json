@@ -91,8 +91,7 @@
     "eventid": [],
     "falsepositives": [
       "A deployment already upgraded to 2.8.0+, where `sendto()`/`sendmsg()` carry the same IP-validation the fix applies -- a matching syscall on a fixed deployment would be rejected rather than reaching a banned host",
-      "This rule requires syscall-level tracing (e.g. auditd, eBPF) to observe the `MSG_FASTOPEN` flag at all -- ordinary process-creation/command-line logging (Sysmon and equivalents) does not capture socket flags, so most log sources cannot populate this selection; treat this as a template for whatever syscall-audit tooling a given environment actually runs",
-      "Review for environment-specific tuning before deployment"
+      "This rule requires syscall-level tracing (e.g. auditd, eBPF) to observe the `MSG_FASTOPEN` flag at all -- ordinary process-creation/command-line logging (Sysmon and equivalents) does not capture socket flags, so most log sources cannot populate this selection; treat this as a template for whatever syscall-audit tooling a given environment actually runs"
     ],
     "filename": "resources/examples/defense_impairment/observed_maxkb_sendto_fastopen_sandbox_bypass_t1685.yml",
     "id": "793358d6-34e9-48f8-b678-141f2f95d7d7",
@@ -133,8 +132,7 @@
     "eventid": [],
     "falsepositives": [
       "A deployment already upgraded to 3.7.0+, where a flag allowlist rejects arbitrary `--server`/`--insecure-skip-tls-verify` values from the `flags` object before `kubectl` ever runs -- a matching process on a fixed deployment reflects a rejected attempt, not successful exfiltration",
-      "A legitimate multi-cluster operator or CI job that genuinely needs both flags together (e.g. targeting a lab cluster with a self-signed certificate) -- this rule cannot distinguish that from an attack by command-line content alone; correlate the `--server` target against a known-good cluster endpoint allowlist to reduce false positives",
-      "Review for environment-specific tuning before deployment"
+      "A legitimate multi-cluster operator or CI job that genuinely needs both flags together (e.g. targeting a lab cluster with a self-signed certificate) -- this rule cannot distinguish that from an attack by command-line content alone; correlate the `--server` target against a known-good cluster endpoint allowlist to reduce false positives"
     ],
     "filename": "resources/examples/credential_access/observed_mcp_kubernetes_log_injection_token_exfil_t1557.yml",
     "id": "056f1727-e3a8-4de1-8980-9cc0ca53ed0a",
@@ -345,8 +343,7 @@
     "eventid": [],
     "falsepositives": [
       "No patched version exists at authoring time, so this rule cannot rely on a fixed-deployment negative case -- treat every match as needing manual review until apostrophecms ships a fix",
-      "A password that legitimately contains a semicolon or backtick for unrelated reasons (e.g. a randomly-generated strong password) -- this rule cannot distinguish an accidental metacharacter from a deliberate injection by command-line content alone; the process-lineage condition (child of `apos create`) narrows the search space but does not resolve this ambiguity",
-      "Review for environment-specific tuning before deployment"
+      "A password that legitimately contains a semicolon or backtick for unrelated reasons (e.g. a randomly-generated strong password) -- this rule cannot distinguish an accidental metacharacter from a deliberate injection by command-line content alone; the process-lineage condition (child of `apos create`) narrows the search space but does not resolve this ambiguity"
     ],
     "filename": "resources/examples/execution/observed_apostrophecms_apos_create_password_injection_t1059_004.yml",
     "id": "409d0718-22bd-4afa-8bdd-4973a449a84d",
@@ -473,8 +470,7 @@
     "eventid": [],
     "falsepositives": [
       "A deployment already upgraded to 0.22.0+, where the security check no longer relies on `assert` and survives optimized mode regardless -- a matching process on a fixed deployment is safe even with `-O` set",
-      "A deployment running in optimized mode for unrelated, legitimate performance reasons that has never loaded and never will load an untrusted HuggingFace model -- this rule flags the configuration precondition, not confirmed exploitation; treat a hit as \"review whether this deployment loads untrusted models\", not as an attack alert",
-      "Review for environment-specific tuning before deployment"
+      "A deployment running in optimized mode for unrelated, legitimate performance reasons that has never loaded and never will load an untrusted HuggingFace model -- this rule flags the configuration precondition, not confirmed exploitation; treat a hit as \"review whether this deployment loads untrusted models\", not as an attack alert"
     ],
     "filename": "resources/examples/initial_access/observed_vllm_assert_security_check_optimized_mode_rce_t1195_002.yml",
     "id": "9d6db84b-e169-47f4-9b90-468e1012a729",
@@ -556,8 +552,7 @@
     "eventid": [],
     "falsepositives": [
       "A deployment already upgraded to 0.6.52+, where the cache no longer deserializes with pickle -- a matching child-process spawn on a fixed deployment reflects normal application behavior unrelated to this bug, since the vulnerable code path no longer exists",
-      "The AutoGPT backend legitimately spawns subprocesses for unrelated reasons (block execution, external tool invocation) -- this rule cannot distinguish a legitimate backend-initiated subprocess from a pickle-triggered one by process lineage alone; correlate with a preceding Redis read in application logs, or the specific proof file `/tmp/autogpt_pickle_rce_official` the advisory's own PoC creates, for higher confidence",
-      "Review for environment-specific tuning before deployment"
+      "The AutoGPT backend legitimately spawns subprocesses for unrelated reasons (block execution, external tool invocation) -- this rule cannot distinguish a legitimate backend-initiated subprocess from a pickle-triggered one by process lineage alone; correlate with a preceding Redis read in application logs, or the specific proof file `/tmp/autogpt_pickle_rce_official` the advisory's own PoC creates, for higher confidence"
     ],
     "filename": "resources/examples/execution/observed_autogpt_redis_pickle_cache_poisoning_rce_t1059.yml",
     "id": "dfa33719-b279-452b-89c1-d3f62c2801b8",
@@ -599,8 +594,7 @@
     "eventid": [],
     "falsepositives": [
       "A repository already upgraded to PraisonAI 4.6.40+, where the fix quotes the branch name and/or gates the trigger on `author_association` -- a hit on an up-to-date CI runner reflects a rejected/inert attempt, not successful exploitation",
-      "A legitimate branch name that happens to contain a semicolon or `$` sequence for unrelated reasons -- rare in practice given git ref naming conventions, but log sources that cannot distinguish a PR-sourced branch name from a maintainer-created one will see this as a coincidental match",
-      "Review for environment-specific tuning before deployment"
+      "A legitimate branch name that happens to contain a semicolon or `$` sequence for unrelated reasons -- rare in practice given git ref naming conventions, but log sources that cannot distinguish a PR-sourced branch name from a maintainer-created one will see this as a coincidental match"
     ],
     "filename": "resources/examples/execution/observed_praisonai_claude_gha_branch_injection_t1059_004.yml",
     "id": "3cd2c2df-3646-4703-acba-41204032dd94",
@@ -640,8 +634,7 @@
     "eventid": [],
     "falsepositives": [
       "No patched version is confirmed at authoring time -- this rule cannot rely on a fixed-deployment negative case",
-      "A legitimate file path that genuinely contains a semicolon for unrelated reasons (unusual but not impossible on some filesystems) -- this rule cannot distinguish that from deliberate injection by command-line content alone; the process-lineage condition (child of `webui.py`) narrows the search space but does not resolve this ambiguity",
-      "Review for environment-specific tuning before deployment"
+      "A legitimate file path that genuinely contains a semicolon for unrelated reasons (unusual but not impossible on some filesystems) -- this rule cannot distinguish that from deliberate injection by command-line content alone; the process-lineage condition (child of `webui.py`) narrows the search space but does not resolve this ambiguity"
     ],
     "filename": "resources/examples/execution/observed_gpt_sovits_webui_shell_injection_t1059.yml",
     "id": "53c82bfe-38aa-4f89-9232-1188d89f4b69",
@@ -682,8 +675,7 @@
     "eventid": [],
     "falsepositives": [
       "A deployment already upgraded to a fixed version once one ships, where the PULL socket either requires authentication or is bound to loopback only when the deployment is single-node -- a matching connection on a fixed deployment would either be rejected or unreachable from outside",
-      "Legitimate intra-cluster traffic between an operator's own SGLang nodes performing normal expert-parallel weight synchronization -- this rule's port range is a coarse placeholder (the advisory does not state `SGLANG_BACKUP_PORT_BASE`'s default value), so deployment requires substituting the actual configured base port and excluding known cluster-node source addresses",
-      "Review for environment-specific tuning before deployment"
+      "Legitimate intra-cluster traffic between an operator's own SGLang nodes performing normal expert-parallel weight synchronization -- this rule's port range is a coarse placeholder (the advisory does not state `SGLANG_BACKUP_PORT_BASE`'s default value), so deployment requires substituting the actual configured base port and excluding known cluster-node source addresses"
     ],
     "filename": "resources/examples/initial_access/observed_sglang_expert_backup_zeromq_pull_rce_t1190.yml",
     "id": "a907a710-ce67-41e7-82f7-529ccf4a66d8",

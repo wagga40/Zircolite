@@ -4594,6 +4594,92 @@
     "title": "Sysmon Error"
   },
   {
+    "author": "Swachchhanda Shrawan Poudel (Nextron Systems)",
+    "channel": [
+      "Security"
+    ],
+    "description": "Detects w3wp.exe (IIS worker process) spawning vbc.exe (Visual Basic compiler). In CVE-2026-142748 (NemesIIS), attackers inject VB.NET code into the URL path to trigger ASP.NET's dynamic compilation pipeline. The resulting w3wp.exe to vbc.exe chain needs correlation with the web request, since ASP.NET applications also compile pages and App_Code at runtime.",
+    "eventid": [
+      4688
+    ],
+    "falsepositives": [
+      "Legitimate ASP.NET VB.NET applications that compile pages or App_Code at runtime"
+    ],
+    "filename": "hayabusa/temp/builtin/proc_creation_win_exploit_cve_2026_142748_w3wp_spawn_vbc.yml",
+    "id": "0296ac26-32be-4daa-b854-f55c708432db",
+    "level": "medium",
+    "license": "DRL-1.1",
+    "logsource": {
+      "category": "process_creation",
+      "product": "windows"
+    },
+    "required_fields": [
+      "Channel",
+      "EventID",
+      "NewProcessName",
+      "ParentProcessName"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (EventID=4688 AND Channel='Security') AND (ParentProcessName LIKE '%\\\\w3wp.exe' ESCAPE '\\' AND NewProcessName LIKE '%\\\\vbc.exe' ESCAPE '\\')"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.execution",
+      "attack.t1059.005",
+      "cve.2026-142748",
+      "detection.emerging-threats"
+    ],
+    "title": "VBC.EXE Spawned by IIS Worker Process"
+  },
+  {
+    "author": "Andrew Schwartz (@4ndr3w6), Huntress Labs",
+    "channel": [
+      "Security"
+    ],
+    "description": "Detects an IIS worker process (w3wp.exe) reading the existing ASP.NET Web Administration default.aspx file from the WinSxS component store. This stock system file is used as a carrier in published NemesIIS (CVE-2026-142748) exploit chains.",
+    "eventid": [
+      4663
+    ],
+    "falsepositives": [
+      "Legitimate use or testing of the legacy ASP.NET Web Administration Tool from its WinSxS component-store path"
+    ],
+    "filename": "hayabusa/temp/builtin/win_security_exploit_cve_2026_142748_winsxs_carrier_read.yml",
+    "id": "04e3d0da-e8f4-40b1-a6db-11bc3ca5aaf5",
+    "level": "medium",
+    "license": "DRL-1.1",
+    "logsource": {
+      "product": "windows",
+      "service": "security"
+    },
+    "required_fields": [
+      "AccessList",
+      "Channel",
+      "EventID",
+      "ObjectName",
+      "ObjectType",
+      "ProcessName"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE Channel='Security' AND (EventID=4663 AND ObjectType='File' AND AccessList LIKE '%\\%\\%4416%' ESCAPE '\\' AND (ProcessName LIKE '%\\\\Windows\\\\System32\\\\inetsrv\\\\w3wp.exe' ESCAPE '\\' OR ProcessName LIKE '%\\\\Windows\\\\SysWOW64\\\\inetsrv\\\\w3wp.exe' ESCAPE '\\') AND (ObjectName LIKE '%\\\\Windows\\\\WinSxS\\\\%' ESCAPE '\\' AND ObjectName LIKE '%aspnet\\_webadmin%' ESCAPE '\\') AND ObjectName LIKE '%\\\\default.aspx' ESCAPE '\\')"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.initial-access",
+      "attack.t1190",
+      "cve.2026-142748",
+      "detection.emerging-threats"
+    ],
+    "title": "IIS Worker Reading ASP.NET Web Administration Page From WinSxS"
+  },
+  {
     "author": "Zach Mathis",
     "channel": [
       "System"
@@ -5394,6 +5480,50 @@
     "title": "File Deleted (Sysmon Alert)"
   },
   {
+    "author": "Andrew Schwartz (@4ndr3w6), Huntress Labs",
+    "channel": [
+      "Security"
+    ],
+    "description": "Detects command-line and scripting utilities reading or enumerating ASP.NET registry locations that store auto-generated machine keys. This behavior was observed during NemesIIS (CVE-2026-142748) post-exploitation but may follow other successful IIS code-execution paths.",
+    "eventid": [
+      4663
+    ],
+    "falsepositives": [
+      "An administrator or authorized diagnostic tool inspecting ASP.NET machine-key configuration"
+    ],
+    "filename": "hayabusa/temp/builtin/win_security_aspnet_autogenkeys_registry_access.yml",
+    "id": "8a02565f-8de3-49f1-a0cf-9e10a797632e",
+    "level": "medium",
+    "license": "DRL-1.1",
+    "logsource": {
+      "product": "windows",
+      "service": "security"
+    },
+    "required_fields": [
+      "AccessList",
+      "Channel",
+      "EventID",
+      "ObjectName",
+      "ObjectType",
+      "ProcessName"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE Channel='Security' AND (EventID=4663 AND ObjectType='Key' AND (AccessList LIKE '%\\%\\%4432%' ESCAPE '\\' OR AccessList LIKE '%\\%\\%4435%' ESCAPE '\\') AND (ProcessName LIKE '%\\\\powershell.exe' ESCAPE '\\' OR ProcessName LIKE '%\\\\pwsh.exe' ESCAPE '\\' OR ProcessName LIKE '%\\\\reg.exe' ESCAPE '\\') AND (ObjectName LIKE '%\\\\Microsoft\\\\ASP.NET\\\\%' ESCAPE '\\' AND ObjectName LIKE '%AutoGenKey%' ESCAPE '\\'))"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.credential-access",
+      "attack.t1552.002",
+      "cve.2026-142748",
+      "detection.emerging-threats"
+    ],
+    "title": "ASP.NET Auto-Generated Machine Key Registry Access"
+  },
+  {
     "author": "Zach Mathis",
     "channel": [
       "System"
@@ -5833,6 +5963,48 @@
     "title": "Driver Loaded (Expired/Revoked Cert)"
   },
   {
+    "author": "Swachchhanda Shrawan Poudel (Nextron Systems)",
+    "channel": [
+      "Microsoft-Windows-Sysmon/Operational"
+    ],
+    "description": "Detects w3wp.exe (IIS worker process) spawning vbc.exe (Visual Basic compiler). In CVE-2026-142748 (NemesIIS), attackers inject VB.NET code into the URL path to trigger ASP.NET's dynamic compilation pipeline. The resulting w3wp.exe to vbc.exe chain needs correlation with the web request, since ASP.NET applications also compile pages and App_Code at runtime.",
+    "eventid": [
+      1
+    ],
+    "falsepositives": [
+      "Legitimate ASP.NET VB.NET applications that compile pages or App_Code at runtime"
+    ],
+    "filename": "hayabusa/temp/sysmon/proc_creation_win_exploit_cve_2026_142748_w3wp_spawn_vbc.yml",
+    "id": "d2009d56-59ca-4f22-ab0e-6f3297f45393",
+    "level": "medium",
+    "license": "DRL-1.1",
+    "logsource": {
+      "category": "process_creation",
+      "product": "windows"
+    },
+    "required_fields": [
+      "Channel",
+      "EventID",
+      "Image",
+      "ParentImage"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (EventID=1 AND Channel='Microsoft-Windows-Sysmon/Operational') AND (ParentImage LIKE '%\\\\w3wp.exe' ESCAPE '\\' AND Image LIKE '%\\\\vbc.exe' ESCAPE '\\')"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.execution",
+      "attack.t1059.005",
+      "cve.2026-142748",
+      "detection.emerging-threats"
+    ],
+    "title": "VBC.EXE Spawned by IIS Worker Process"
+  },
+  {
     "author": "Yusuke Matsui, Zach Mathis",
     "channel": [
       "Security"
@@ -6174,6 +6346,142 @@
       "attack.t1553.002"
     ],
     "title": "Driver Loaded (Invalid Signature)"
+  },
+  {
+    "author": "David Ramos Parihuaman",
+    "channel": [
+      "Microsoft-Windows-Sysmon/Operational"
+    ],
+    "description": "Detects command lines started by the IIS worker process that match the NemesIIS (CVE-2026-142748) exploitation tooling observed in the wild. The most common loader runs every command through cmd.exe and redirects the output to a file named \"o_\" followed by six characters in a temporary folder, which a second request reads back. Other variants add \"NEMESIIS\" marker strings to the command line, or confirm code execution with a \"set /a\" subtraction on a random eight-digit number or with an echoed \"HG\" marker followed by \"whoami\".",
+    "eventid": [
+      1
+    ],
+    "falsepositives": [
+      "Unknown"
+    ],
+    "filename": "hayabusa/temp/sysmon/proc_creation_win_exploit_cve_2026_142748_nemesiis_indicators.yml",
+    "id": "24dcfa8d-b0cd-481a-8a19-ea36ebb92f24",
+    "level": "high",
+    "license": "DRL-1.1",
+    "logsource": {
+      "category": "process_creation",
+      "product": "windows"
+    },
+    "required_fields": [
+      "Channel",
+      "CommandLine",
+      "EventID",
+      "ParentImage"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (EventID=1 AND Channel='Microsoft-Windows-Sysmon/Operational') AND (ParentImage LIKE '%\\\\w3wp.exe' ESCAPE '\\' AND ((CommandLine LIKE '%\\\\Temp\\\\o\\_%' ESCAPE '\\' AND CommandLine LIKE '%.txt 2>&1%' ESCAPE '\\') OR CommandLine LIKE '%NEMESIIS%' ESCAPE '\\' OR (CommandLine REGEXP '(?i)echo HG[0-9a-f]{8} && whoami' OR CommandLine REGEXP '(?i)set /a [0-9]{8}-1')))"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "test",
+    "tags": [
+      "attack.initial-access",
+      "attack.t1190",
+      "attack.execution",
+      "attack.t1059.003",
+      "cve.2026-142748",
+      "detection.emerging-threats"
+    ],
+    "title": "Potential NemesIIS CVE-2026-142748 Exploitation Indicators"
+  },
+  {
+    "author": "Andrew Schwartz (@4ndr3w6), Huntress Labs",
+    "channel": [
+      "Security"
+    ],
+    "description": "Detects an IIS worker process spawning commands that attempt to discover ASP.NET machine keys through configuration-file searches, ASP.NET registry access, appcmd.exe, aspnet_regiis.exe decryption, or PowerShell. This behavior was observed during NemesIIS (CVE-2026-142748) post-exploitation but may follow other successful IIS code-execution paths.",
+    "eventid": [
+      4688
+    ],
+    "falsepositives": [
+      "Legitimate IIS application functionality or authorized testing that invokes administrative tooling from an IIS worker process",
+      "A search of the Windows cryptographic key store from an IIS worker process"
+    ],
+    "filename": "hayabusa/temp/builtin/proc_creation_win_iis_machine_key_discovery.yml",
+    "id": "37da3b4c-413f-43fb-9e99-25aa3d9f58f9",
+    "level": "high",
+    "license": "DRL-1.1",
+    "logsource": {
+      "category": "process_creation",
+      "product": "windows"
+    },
+    "required_fields": [
+      "Channel",
+      "CommandLine",
+      "EventID",
+      "NewProcessName",
+      "OriginalFileName",
+      "ParentProcessName"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (EventID=4688 AND Channel='Security') AND (ParentProcessName LIKE '%\\\\w3wp.exe' ESCAPE '\\' AND (((NewProcessName LIKE '%\\\\reg.exe' ESCAPE '\\' OR OriginalFileName='reg.exe') AND CommandLine LIKE '%Microsoft\\\\ASP.NET%' ESCAPE '\\') OR ((CommandLine LIKE '%reg%' ESCAPE '\\' AND CommandLine LIKE '%Microsoft\\\\ASP.NET%' ESCAPE '\\') AND NewProcessName LIKE '%\\\\cmd.exe' ESCAPE '\\') OR (((NewProcessName LIKE '%\\\\find.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\findstr.exe' ESCAPE '\\') OR (OriginalFileName='FIND.EXE' OR OriginalFileName='FINDSTR.EXE')) AND (CommandLine LIKE '%decryptionKey%' ESCAPE '\\' OR CommandLine LIKE '%machineKey%' ESCAPE '\\' OR CommandLine LIKE '%validationKey%' ESCAPE '\\')) OR ((CommandLine REGEXP '(?i).*\\bfind(?:str)?(?:\\.exe)?\\b.*' AND NewProcessName LIKE '%\\\\cmd.exe' ESCAPE '\\') AND (CommandLine LIKE '%decryptionKey%' ESCAPE '\\' OR CommandLine LIKE '%machineKey%' ESCAPE '\\' OR CommandLine LIKE '%validationKey%' ESCAPE '\\')) OR ((NewProcessName LIKE '%\\\\appcmd.exe' ESCAPE '\\' OR OriginalFileName='appcmd.exe') AND CommandLine REGEXP '(?i).*list\\s+config.*section:[\"'']?(system\\.web/)?machinekey.*') OR (CommandLine REGEXP '(?i).*appcmd.*list\\s+config.*section:[\"'']?(system\\.web/)?machinekey.*' AND NewProcessName LIKE '%\\\\cmd.exe' ESCAPE '\\') OR (((NewProcessName LIKE '%\\\\aspnet\\_regiis.exe' ESCAPE '\\' OR OriginalFileName LIKE 'aspnet\\_regiis.exe' ESCAPE '\\') OR (CommandLine LIKE '%aspnet\\_regiis%' ESCAPE '\\' AND NewProcessName LIKE '%\\\\cmd.exe' ESCAPE '\\')) AND CommandLine REGEXP '(?i).*\\s[-/]pdf?\\s+\"?system\\.web/machinekey.*') OR ((((NewProcessName LIKE '%\\\\powershell.exe' ESCAPE '\\' OR NewProcessName LIKE '%\\\\pwsh.exe' ESCAPE '\\') OR (OriginalFileName='PowerShell.EXE' OR OriginalFileName='pwsh.dll')) OR ((CommandLine LIKE '%powershell%' ESCAPE '\\' OR CommandLine LIKE '%pwsh%' ESCAPE '\\') AND NewProcessName LIKE '%\\\\cmd.exe' ESCAPE '\\')) AND (CommandLine LIKE '%AutoGenKey%' ESCAPE '\\' OR CommandLine LIKE '%decryptionKey%' ESCAPE '\\' OR CommandLine LIKE '%machineKey%' ESCAPE '\\' OR CommandLine LIKE '%Microsoft\\\\ASP.NET%' ESCAPE '\\' OR CommandLine LIKE '%validationKey%' ESCAPE '\\'))))"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "test",
+    "tags": [
+      "attack.credential-access",
+      "attack.t1552.001",
+      "attack.t1552.002",
+      "cve.2026-142748",
+      "detection.emerging-threats"
+    ],
+    "title": "ASP.NET Machine Key Discovery From IIS Worker Process"
+  },
+  {
+    "author": "Andrew Schwartz (@4ndr3w6), Huntress Labs",
+    "channel": [
+      "Microsoft-Windows-Sysmon/Operational"
+    ],
+    "description": "Detects an IIS worker process spawning commands that attempt to discover ASP.NET machine keys through configuration-file searches, ASP.NET registry access, appcmd.exe, aspnet_regiis.exe decryption, or PowerShell. This behavior was observed during NemesIIS (CVE-2026-142748) post-exploitation but may follow other successful IIS code-execution paths.",
+    "eventid": [
+      1
+    ],
+    "falsepositives": [
+      "Legitimate IIS application functionality or authorized testing that invokes administrative tooling from an IIS worker process",
+      "A search of the Windows cryptographic key store from an IIS worker process"
+    ],
+    "filename": "hayabusa/temp/sysmon/proc_creation_win_iis_machine_key_discovery.yml",
+    "id": "3ec092ce-a2ef-4f29-a228-deaa39da1576",
+    "level": "high",
+    "license": "DRL-1.1",
+    "logsource": {
+      "category": "process_creation",
+      "product": "windows"
+    },
+    "required_fields": [
+      "Channel",
+      "CommandLine",
+      "EventID",
+      "Image",
+      "OriginalFileName",
+      "ParentImage"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (EventID=1 AND Channel='Microsoft-Windows-Sysmon/Operational') AND (ParentImage LIKE '%\\\\w3wp.exe' ESCAPE '\\' AND (((Image LIKE '%\\\\reg.exe' ESCAPE '\\' OR OriginalFileName='reg.exe') AND CommandLine LIKE '%Microsoft\\\\ASP.NET%' ESCAPE '\\') OR (Image LIKE '%\\\\cmd.exe' ESCAPE '\\' AND (CommandLine LIKE '%reg%' ESCAPE '\\' AND CommandLine LIKE '%Microsoft\\\\ASP.NET%' ESCAPE '\\')) OR (((Image LIKE '%\\\\find.exe' ESCAPE '\\' OR Image LIKE '%\\\\findstr.exe' ESCAPE '\\') OR (OriginalFileName='FIND.EXE' OR OriginalFileName='FINDSTR.EXE')) AND (CommandLine LIKE '%decryptionKey%' ESCAPE '\\' OR CommandLine LIKE '%machineKey%' ESCAPE '\\' OR CommandLine LIKE '%validationKey%' ESCAPE '\\')) OR ((Image LIKE '%\\\\cmd.exe' ESCAPE '\\' AND CommandLine REGEXP '(?i).*\\bfind(?:str)?(?:\\.exe)?\\b.*') AND (CommandLine LIKE '%decryptionKey%' ESCAPE '\\' OR CommandLine LIKE '%machineKey%' ESCAPE '\\' OR CommandLine LIKE '%validationKey%' ESCAPE '\\')) OR ((Image LIKE '%\\\\appcmd.exe' ESCAPE '\\' OR OriginalFileName='appcmd.exe') AND CommandLine REGEXP '(?i).*list\\s+config.*section:[\"'']?(system\\.web/)?machinekey.*') OR (Image LIKE '%\\\\cmd.exe' ESCAPE '\\' AND CommandLine REGEXP '(?i).*appcmd.*list\\s+config.*section:[\"'']?(system\\.web/)?machinekey.*') OR (((Image LIKE '%\\\\aspnet\\_regiis.exe' ESCAPE '\\' OR OriginalFileName LIKE 'aspnet\\_regiis.exe' ESCAPE '\\') OR (Image LIKE '%\\\\cmd.exe' ESCAPE '\\' AND CommandLine LIKE '%aspnet\\_regiis%' ESCAPE '\\')) AND CommandLine REGEXP '(?i).*\\s[-/]pdf?\\s+\"?system\\.web/machinekey.*') OR ((((Image LIKE '%\\\\powershell.exe' ESCAPE '\\' OR Image LIKE '%\\\\pwsh.exe' ESCAPE '\\') OR (OriginalFileName='PowerShell.EXE' OR OriginalFileName='pwsh.dll')) OR (Image LIKE '%\\\\cmd.exe' ESCAPE '\\' AND (CommandLine LIKE '%powershell%' ESCAPE '\\' OR CommandLine LIKE '%pwsh%' ESCAPE '\\'))) AND (CommandLine LIKE '%AutoGenKey%' ESCAPE '\\' OR CommandLine LIKE '%decryptionKey%' ESCAPE '\\' OR CommandLine LIKE '%machineKey%' ESCAPE '\\' OR CommandLine LIKE '%Microsoft\\\\ASP.NET%' ESCAPE '\\' OR CommandLine LIKE '%validationKey%' ESCAPE '\\'))))"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "test",
+    "tags": [
+      "attack.credential-access",
+      "attack.t1552.001",
+      "attack.t1552.002",
+      "cve.2026-142748",
+      "detection.emerging-threats"
+    ],
+    "title": "ASP.NET Machine Key Discovery From IIS Worker Process"
   },
   {
     "author": "Zach Mathis",
@@ -6586,6 +6894,50 @@
       "attack.t1070.001"
     ],
     "title": "Log Cleared"
+  },
+  {
+    "author": "David Ramos Parihuaman",
+    "channel": [
+      "Security"
+    ],
+    "description": "Detects command lines started by the IIS worker process that match the NemesIIS (CVE-2026-142748) exploitation tooling observed in the wild. The most common loader runs every command through cmd.exe and redirects the output to a file named \"o_\" followed by six characters in a temporary folder, which a second request reads back. Other variants add \"NEMESIIS\" marker strings to the command line, or confirm code execution with a \"set /a\" subtraction on a random eight-digit number or with an echoed \"HG\" marker followed by \"whoami\".",
+    "eventid": [
+      4688
+    ],
+    "falsepositives": [
+      "Unknown"
+    ],
+    "filename": "hayabusa/temp/builtin/proc_creation_win_exploit_cve_2026_142748_nemesiis_indicators.yml",
+    "id": "c8b8d6b8-e23b-4aa5-ba02-10950c22cb10",
+    "level": "high",
+    "license": "DRL-1.1",
+    "logsource": {
+      "category": "process_creation",
+      "product": "windows"
+    },
+    "required_fields": [
+      "Channel",
+      "CommandLine",
+      "EventID",
+      "ParentProcessName"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (EventID=4688 AND Channel='Security') AND (ParentProcessName LIKE '%\\\\w3wp.exe' ESCAPE '\\' AND ((CommandLine LIKE '%\\\\Temp\\\\o\\_%' ESCAPE '\\' AND CommandLine LIKE '%.txt 2>&1%' ESCAPE '\\') OR CommandLine LIKE '%NEMESIIS%' ESCAPE '\\' OR (CommandLine REGEXP '(?i)echo HG[0-9a-f]{8} && whoami' OR CommandLine REGEXP '(?i)set /a [0-9]{8}-1')))"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "test",
+    "tags": [
+      "attack.initial-access",
+      "attack.t1190",
+      "attack.execution",
+      "attack.t1059.003",
+      "cve.2026-142748",
+      "detection.emerging-threats"
+    ],
+    "title": "Potential NemesIIS CVE-2026-142748 Exploitation Indicators"
   },
   {
     "author": "Zach Mathis",
