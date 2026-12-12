@@ -108,8 +108,8 @@ jobs:
     timeout-minutes: 90
     env:
       EXE_NAME: ${{ startsWith(matrix.target, 'windows-') && 'Zircolite.exe' || 'Zircolite' }}
-      # omerbenamram/pyevtx-rs tag 0.15.0
-      PYEVTX_RS_COMMIT: bab39e6b9a821fa46d3f519afbcd73d96095794a
+      # omerbenamram/pyevtx-rs tag 0.17.0
+      PYEVTX_RS_COMMIT: e441bea6de71131060df5d77b5feba78b14986d2
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
