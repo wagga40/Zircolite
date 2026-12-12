@@ -208,7 +208,7 @@ def parse_arguments() -> argparse.Namespace:
 
     # Input files and filtering/selection options
     logs_input_args = parser.add_argument_group('INPUT FILES AND FILTERING')
-    logs_input_args.add_argument("-e", "--evtx", "--events", help="Path to log file or directory containing log files in supported format", type=str)
+    logs_input_args.add_argument("-e", "--evtx", "--events", help="Log file or directory. Scan each input format separately", type=str)
     logs_input_args.add_argument("-s", "--select", help="Process only files with filenames containing the specified string (applied before exclusions)", action='append', nargs='+')
     logs_input_args.add_argument("-a", "--avoid", help="Skip files with filenames containing the specified string", action='append', nargs='+')
     logs_input_args.add_argument("-f", "--fileext", help="File extension of the log files to process", type=str)
@@ -219,10 +219,14 @@ def parse_arguments() -> argparse.Namespace:
     archive_password_args.add_argument("--ask-archive-password", help="Prompt for the password of encrypted ZIP or 7-Zip archives without echoing it", action="store_true")
 
     # Events filtering options
-    event_args = parser.add_argument_group('EVENTS FILTERING')
-    event_args.add_argument("-A", "--after", help=f"Process only events at or after this timestamp, inclusive (UTC format: 1970-01-01T00:00:00, default: {DEFAULTS['after']})", type=str, default=None)
-    event_args.add_argument("-B", "--before", help=f"Process only events at or before this timestamp, inclusive (UTC format: 1970-01-01T00:00:00, default: {DEFAULTS['before']})", type=str, default=None)
-    event_args.add_argument("--no-event-filter", help="Disable early event filtering based on channel/eventID (process all events)", action='store_true')
+    event_args = parser.add_argument_group(
+        'EVENTS FILTERING',
+        description="Time bounds are inclusive and use UTC (YYYY-MM-DDTHH:MM:SS). "
+                    "The time filter keeps events without a readable timestamp.",
+    )
+    event_args.add_argument("-A", "--after", help=f"Drop events dated before this time (default {DEFAULTS['after']})", type=str, default=None)
+    event_args.add_argument("-B", "--before", help=f"Drop events dated after this time (default {DEFAULTS['before']})", type=str, default=None)
+    event_args.add_argument("--no-event-filter", help="Disable early filtering by Channel and EventID. File and time filters still apply", action='store_true')
 
     # Attached to a titled group rather than the parser root, so the format
     # flags appear under their own heading in --help alongside every other
@@ -269,7 +273,7 @@ def parse_arguments() -> argparse.Namespace:
     output_formats_args.add_argument("--keepflat", "--keep-flat", nargs="?", const=True, default=None, metavar="FILE",
                                      help="Save the flattened events as JSONL, to FILE or to flattened_events_<RAND>.json")
     output_formats_args.add_argument("--profile-rules", help="Time each rule execution and print a performance report at the end", action='store_true')
-    output_formats_args.add_argument("-d", "--dbfile", "--db-file", help="Save all logs to a SQLite database file", type=str)
+    output_formats_args.add_argument("-d", "--dbfile", "--db-file", help="Save ingested events to SQLite. Add --no-event-filter to retain events for other rules", type=str)
     output_formats_args.add_argument("-l", "--logfile", "--log-file", help=f"Log file name (default: {DEFAULTS['logfile']})", default=None, type=str)
     output_formats_args.add_argument("-L", "--limit", "--limit-results", help=f"Discard rules matching more events than this (alerts, for a correlation rule), per input database: per file in per-file mode, across the whole corpus when the run uses one database (--unified-db, or auto mode choosing it) (default: {DEFAULTS['limit']}, i.e. no limit)", type=int, default=None)
 
@@ -291,16 +295,16 @@ def parse_arguments() -> argparse.Namespace:
     config_formats_args.add_argument("-n", "--nolog", "--no-log", help="Don't create the log file or the detections output file (files requested explicitly with --template, --dbfile, --keepflat, --package or --timeline are still written)", action='store_true')
     config_formats_args.add_argument("-U", "--update-rules", help="Update rulesets in the 'rules' directory", action='store_true')
     config_formats_args.add_argument("-v", "--version", help="Display Zircolite version", action='store_true')
-    config_formats_args.add_argument("--timefield", "--time-field", help="Field holding the event timestamp, after field mappings. Left unset it is auto-detected, falling back to 'SystemTime'; naming one pins it", type=str, default=None)
+    config_formats_args.add_argument("--timefield", "--time-field", help="Timestamp column after field mappings (default auto-detected, falling back to SystemTime). Time filters can try another column if this one is absent", type=str, default=None)
     config_formats_args.add_argument("--unified-db", "--all-in-one", help="Force unified database mode (all files in one DB, enables cross-file correlation)", action='store_true')
-    config_formats_args.add_argument("--no-auto-mode", help="Disable automatic processing mode selection based on file analysis", action='store_true')
+    config_formats_args.add_argument("--no-auto-mode", help="Disable automatic mode selection. Add --unified-db to correlate across files", action='store_true')
     config_formats_args.add_argument("--strict", help="Strict EVTX parsing: stop on corrupted or malformed chunks instead of skipping them. Forces sequential processing (default: lenient, recovers as many events as possible)", action='store_true')
     config_formats_args.add_argument("--add-index", help="Create an index on the given column(s). Can be repeated or list multiple columns (e.g. --add-index Channel EventID).", action='append', nargs='+', metavar="COL", default=None)
     config_formats_args.add_argument("--remove-index", help="Drop the given index name(s) after creation. Can be repeated or list multiple (e.g. --remove-index idx_channel idx_eventid).", action='append', nargs='+', metavar="IDX", default=None)
     config_formats_args.add_argument("--auto-index", help="Inspect the loaded ruleset and auto-create indices on the top-N columns that the most rules filter on (default N=5 when used without an explicit number). Combine with --add-index for additional manually chosen columns.", type=int, nargs='?', const=5, default=None, metavar="N")
 
     performance_args = parser.add_argument_group('PERFORMANCE')
-    performance_args.add_argument("--performance-json", default=None, metavar="PATH", help="Write timings, accelerator status and sampled memory to a JSON report")
+    performance_args.add_argument("--performance-json", default=None, metavar="PATH", help="Write scan status, timings, accelerator use and sampled memory to JSON. Check status for partial scans even on exit 0")
     performance_args.add_argument("--working-db", choices=("memory", "disk"), default=None, help="Working database storage (default: memory); independent of --dbfile export")
     performance_args.add_argument("--working-db-dir", default=None, metavar="DIR", help="Existing directory for temporary working databases (default: system temporary directory)")
     performance_args.add_argument("--sqlite-cache-mib", type=int, default=None, metavar="MIB", help="Page cache budget per disk database in MiB (default: 64); not a process memory limit")

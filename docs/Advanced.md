@@ -261,6 +261,24 @@ jq -r '[.[].matches[].Image_LOLBinMatch // empty] | unique | .[]' detected_event
 
 ## Working with large datasets
 
+### Memory usage
+
+Check **Sampled peak RSS** in the [summary](Usage.md#terminal). Sampling can miss
+short spikes. To reduce memory use, [filter the input](#filtering) or try these options.
+
+| Option | Effect |
+|--------|--------|
+| `--working-db disk` | Use temporary files for working databases, especially for large unified scans |
+| `--parallel-workers 4` | Limit a larger pool to four workers and their databases |
+| `--no-parallel` | Process one file at a time. This also disables EVTX slicing |
+| `--slice-size 64` | Use smaller EVTX databases if auto mode chose slices larger than 64 MiB |
+
+**Forwarded events.** Windows Event Forwarding's rendered `Message` can occupy half
+the database. If neither you nor your rules need it, add `RenderingInfo` to
+`exclusions` in the [field configuration](Usage.md#field-mappings-exclusions-and-aliases).
+This also drops rendered level, task, opcode and keyword names from detections,
+timelines and packages.
+
 ### Automatic processing optimization
 
 Events go into SQLite databases, either one per input file (**per-file**) or one for all
@@ -284,8 +302,8 @@ and whether to run in parallel. In a container, free RAM is what its cgroup v2 l
 ╰───────────────────────────────────────────────────────────────╯
 ```
 
-**Layout.** One file is always per-file. For several, the first question answered "yes"
-decides:
+**Layout.** Auto mode uses a per-file database for one file. For several files,
+follow the decisions below.
 
 ```mermaid
 %%{init: {"flowchart": {"rankSpacing": 22, "nodeSpacing": 40}}}%%
@@ -318,8 +336,8 @@ flowchart TD
 - **Small EVTX files.** Windows allocates a log ahead of its records, so record counts come
   from the chunk headers, not the size. Small files holding many records go per-file, to
   spread over the workers.
-- **Correlations** force the unified layout with several files, ignoring `--executor process`
-  and `--parallel-workers`; only `--no-auto-mode` keeps per-file, with a warning.
+- **Correlations** take precedence over `--executor process` and `--parallel-workers`
+  when auto mode chooses how to process the files.
 
 **Parallelism** applies to per-file runs only:
 
@@ -339,11 +357,9 @@ flowchart LR
     class N no
 ```
 
-**Slices.** In a parallel run, a large EVTX file is cut into slices of about 65,536 records
-or 128 MiB, whichever a slice reaches first, each a working database, so one big file no
-longer keeps a single worker busy after the others finish. A single large EVTX file is read
-the same way, by worker processes rather than through one core, and its memory then follows
-the worker count ([Memory usage](#memory-usage)).
+**Slices.** Workers can share a large EVTX file, even when it is the only input. Each
+slice has its own database and ends at about 65,536 records or the chosen size, whichever
+comes first. More workers use [more memory](#memory-usage).
 
 - The detections still list each rule once per file. Row IDs stay unique and increasing,
   but are no longer consecutive.
@@ -381,20 +397,20 @@ python3 zircolite.py --events logs/ --parallel-workers 8
 python3 zircolite.py --events logs/ --parallel-memory-limit 80
 ```
 
-`--parallel-workers` above 1 enables parallelism even where auto mode would not, as long as
-the run stays per-file; when auto mode picks unified, add `--no-auto-mode`.
+`--parallel-workers` above 1 can enable parallelism in a per-file run. With
+`--no-auto-mode`, files stay separate unless you add `--unified-db` for
+[cross-file correlation](Usage.md#sigma-correlation-rules).
 
 ### Parallel processing
 
-`--executor auto` runs files in separate processes when there are at least two, or one EVTX
-file in two slices or more, they hold 32 MiB or more in total, and CPU and RAM allow two
-process workers or more; otherwise it uses threads, as does `--no-auto-mode`. Processes are
-much faster on large inputs, because
-ingestion and rule matching are Python-heavy, but each one loads the ruleset and costs an
-interpreter's memory (128 MB plus its file's estimate). `--executor process` keeps a run of
-several files per-file and parallel even where auto mode would unify it. `--no-parallel`,
-`--unified-db`, `--strict` and `--profile-rules` take precedence. Results are the same
-whichever executor runs them.
+`--executor auto` uses processes for at least two files or EVTX slices totalling 32 MiB
+or more when CPU and RAM allow two workers. Otherwise it uses threads, as does
+`--no-auto-mode`. Processes speed up large scans but each loads its own interpreter
+and ruleset. Budget 128 MB per process plus the estimated database size.
+
+`--executor process` requests per-file parallelism even when auto mode would combine
+files. Correlation rules in auto mode, `--no-parallel`, `--unified-db`, `--strict` and
+`--profile-rules` take precedence.
 
 The parallel path also:
 
@@ -404,23 +420,6 @@ The parallel path also:
 - **recalibrates** its memory estimate after the first file;
 - **writes results as each file completes**, except with `--csv`, whose header must cover
   every file.
-
-### Memory usage
-
-Per-file runs free each database after its file; parallel runs hold one per worker, and
-each worker process its own interpreter and ruleset. To use less memory, keep working databases on
-disk (`--working-db disk`), run fewer workers (`--parallel-workers`), cut EVTX files into
-smaller slices (`--slice-size 64`), and skip irrelevant files and events with the filters
-below. Memory is sampled, so the peak shown in
-[Summary](Usage.md#terminal) can miss a short spike.
-
-**Forwarded events.** On logs collected by Windows Event Forwarding with rendered text,
-about half of every working database is the `Message` each event carries, a rendering of
-fields the event already has. Few rules read `Message`: two of the default ruleset, both
-on the Application channel, and at most five of any other shipped Windows ruleset. Where neither the rendered text nor those rules matter, add `RenderingInfo` to
-`exclusions` in the [field configuration](Usage.md#field-mappings-exclusions-and-aliases).
-The whole rendered block is then dropped at ingestion, `Message` and the rendered level,
-task, opcode and keyword names, from detections, timelines and packages as well.
 
 ## Filtering
 
@@ -498,16 +497,21 @@ python3 zircolite.py --events logs/ --no-recursion                       # top d
 
 ### Time filters
 
-`--after` (`-A`) and `--before` (`-B`) keep events within a time range. Both bounds are
-inclusive and can be used alone.
+Use `--after` (`-A`) and `--before` (`-B`) to exclude events outside a UTC time range.
+Give either bound or both in `YYYY-MM-DDTHH:MM:SS` format. Both are inclusive.
+When using both, `--after` must be earlier than `--before`.
 
 ```shell
 python3 zircolite.py --events logs/ -A 2021-06-02T22:40:00 -B 2021-06-02T23:00:00
 ```
 
-The value is `YYYY-MM-DDTHH:MM:SS`. The filter reads the `--timefield` column (or the
-detected one), and understands epoch seconds or milliseconds, a trailing `Z`, UTC offsets
-and a space instead of `T`.
+The filter reads the [timestamp column](Usage.md#timestamp-detection) chosen for the run.
+It accepts event times with a trailing `Z`, a UTC offset or a space instead of `T`, and
+Unix time in seconds or milliseconds.
+
+If the column is missing, Zircolite can try another timestamp even when you set
+`--timefield`. **The time filter keeps events with no readable timestamp.**
+`--db-input` skips ingestion and ignores both bounds.
 
 ### Rule selection
 

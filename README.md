@@ -63,20 +63,22 @@ operating system: checksums, extraction, compilers and Docker permissions.
 
 ## Quick start
 
-The examples run `python3 zircolite.py`. Start each one the way you installed Zircolite:
-
-| Installed as | Start with |
-|--------------|------------|
-| Binary | `./Zircolite`, or `.\Zircolite.exe` on Windows |
-| Source, PDM | `pdm run python3 zircolite.py` |
-| Source, uv | `uv run python3 zircolite.py` |
-| Docker | `docker run … wagga40/zircolite:latest`, with the logs mounted: see [Docker](docs/Usage.md#docker) |
+From source, prefix these commands with `pdm run` or `uv run`. The included Sysmon
+sample produces one medium-severity Bitsadmin match in `detected_events.json`.
 
 ```shell
-# Windows logs, with the default ruleset (rules/rules_windows_merged.json)
+python3 zircolite.py --events tests/fixtures/sample_bitsadmin.evtx
+```
+
+For the binary, replace `python3 zircolite.py` with `./Zircolite` or `.\Zircolite.exe`.
+For [Docker](docs/Usage.md#docker), mount the logs and results folders.
+Scan each format separately and check the **Files** count in the summary.
+
+```shell
+# Windows logs use rules/rules_windows_merged.json by default
 python3 zircolite.py --events sysmon.evtx
 
-# Linux logs: the format is detected
+# Linux logs
 python3 zircolite.py --events auditd.log --ruleset rules/rules_linux.json
 
 # Native Sigma rules, through pySigma pipelines
@@ -93,13 +95,12 @@ python3 zircolite.py --events logs/ --timeline
 python3 zircolite.py --events logs/ --timeline detections.csv --timeline-scope detections
 ```
 
-Detections go to `detected_events.json`. For logs to try it on, see
-[EVTX-ATTACK-SAMPLES](https://github.com/sbousseaden/EVTX-ATTACK-SAMPLES).
+More [sample logs](https://github.com/sbousseaden/EVTX-ATTACK-SAMPLES) are available.
 
 > [!IMPORTANT]
 > The default rulesets can contain noisy or slow rules.
-> [Select rules for your environment](docs/Usage.md#why-you-should-build-your-own-rulesets),
-> and update them with `python3 zircolite.py -U`.
+> [Select rules for your environment](docs/Usage.md#why-you-should-build-your-own-rulesets).
+> Run `python3 zircolite.py -U` to update the bundled rulesets.
 
 ## How it works
 
