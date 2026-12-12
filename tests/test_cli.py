@@ -2794,14 +2794,14 @@ class TestCLIJsonArrayInput:
 
 
 class TestCLIOutOfRangeIntegers:
-    """Integers past SQLite's 64-bit range are stored as REAL, and the run says so."""
+    """Integers past SQLite's 64-bit range are rounded to the nearest float, and the run says so."""
 
     @pytest.mark.parametrize("fmt", ["--jsononly", "--json-array-input"])
     @pytest.mark.parametrize("mode", [
         ["--no-parallel"],
         ["--no-auto-mode", "--parallel-workers", "2", "--executor", "thread"],
     ])
-    def test_stored_as_real_and_reported(self, tmp_path, fmt, mode):
+    def test_rounded_and_reported(self, tmp_path, fmt, mode):
         inputs = tmp_path / "inputs"
         inputs.mkdir()
         rows = [{"Value": 1}, {"Value": 18446744073709551615}, {"Value": -9223372036854775809}]
@@ -2825,10 +2825,13 @@ class TestCLIOutOfRangeIntegers:
             "-c", str(config), "-o", str(output), "-l", str(log), fmt, *mode,
         ], cwd=tmp_path, capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, result.stdout + result.stderr
+        # Compared by value, not type: SQLite 3.55 and later store the float -2**63 as an
+        # integer in an INTEGER column, where older versions kept it REAL.
+        rounded = {"big": float(rows[1]["Value"]), "negative": float(rows[2]["Value"])}
         counts = {}
         for rule in json.loads(output.read_text()):
             counts[rule["title"]] = counts.get(rule["title"], 0) + rule["count"]
-            assert all(isinstance(match["Value"], float) for match in rule["matches"])
+            assert all(match["Value"] == rounded[rule["title"]] for match in rule["matches"])
         assert counts == {"big": 2, "negative": 2}
         assert "Integers outside the 64-bit range" in log.read_text()
 
