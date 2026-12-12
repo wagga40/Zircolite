@@ -164,6 +164,10 @@ output:
   # timeline, package or flattened events are still written.
   no_output: false
 
+  # After a multi-file run, list every file in the terminal instead of the
+  # 5 with the most detections
+  full_file_list: false
+
 # Processing configuration
 processing:
   # Combine all log files in one database. Auto mode does this when a

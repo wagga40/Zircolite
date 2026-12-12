@@ -734,6 +734,11 @@ class TestConfigLoaderParseConfigExtended:
         config = loader.parse_config(config_dict)
         assert config.output.template_append is True
 
+    @pytest.mark.parametrize("output, expected", [({}, False), ({"full_file_list": True}, True)])
+    def test_parse_config_full_file_list(self, test_logger, output, expected):
+        config = ConfigLoader(logger=test_logger).parse_config({"output": output})
+        assert config.output.full_file_list is expected
+
 class TestConfigLoaderIntegration:
     """Integration tests for ConfigLoader."""
 

@@ -308,25 +308,40 @@ def _format_file_node(fs: dict[str, Any]) -> str:
     return " \u2014 ".join(parts)
 
 
-def build_file_tree(label: str, file_stats: list[dict[str, Any]]) -> Tree:
+FILE_LIST_LIMIT = 5
+
+
+def build_file_tree(label: str, file_stats: list[dict[str, Any]], full: bool = False) -> Tree:
     """
     Build a Rich Tree showing per-file processing results.
 
-    When files come from multiple directories, they are automatically
-    grouped by parent directory for a nested, navigable tree.
+    By default only the FILE_LIST_LIMIT files with the most detections are
+    listed, and a last line counts the files left out. When files come from
+    multiple directories, they are grouped by parent directory.
 
     Args:
         label: Root label for the tree
         file_stats: List of dicts with keys: name, events, detections, filtered (optional)
+        full: List every file, in the order given
 
     Returns:
         Rich Tree renderable
     """
+    shown = file_stats
+    if not full:
+        # Sorted, not taken in the order given: parallel workers report files
+        # as they finish, which differs from one run to the next.
+        detected = sorted(
+            (fs for fs in file_stats if fs.get("detections", 0) > 0),
+            key=lambda fs: (-fs["detections"], fs["name"], fs.get("path") or ""),
+        )
+        label += f", {len(detected):,} with detections" if detected else ", none with detections"
+        shown = detected[:FILE_LIST_LIMIT]
     tree = Tree(f"[bold]{label}[/]")
 
     # Group by parent directory
     by_dir: dict[str, list] = {}
-    for fs in file_stats:
+    for fs in shown:
         parent = str(Path(fs["name"]).parent)
         by_dir.setdefault(parent, []).append(fs)
 
@@ -339,6 +354,11 @@ def build_file_tree(label: str, file_stats: list[dict[str, Any]]) -> Tree:
             branch = tree.add(f"[dim]{dir_path}/[/]")
             for fs in files:
                 branch.add(_format_file_node(fs))
+
+    hidden = len(file_stats) - len(shown)
+    if hidden:
+        noun = "file" if hidden == 1 else "files"
+        tree.add(f"[dim]{hidden:,} more {noun} not listed: --full-file-list lists every file[/]")
 
     return tree
 

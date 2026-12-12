@@ -657,6 +657,11 @@ stdout carries the JSON lines.
 The detection table orders rules by severity, then by match count. On terminals up to
 80 columns wide, ATT&CK technique IDs sit beneath the rule title.
 
+Before the Summary, a run over several files lists the five files with the most
+detections, with their event and detection counts, and the number of files left out.
+`--full-file-list` (or `output.full_file_list: true`) lists every file, including those
+without detections.
+
 Check **Status**, **Files** and **Events** in the **Summary** before interpreting the
 detections. For the [sample scan](#basic-usage), expect these lines.
 
@@ -1111,6 +1116,7 @@ The same variables govern the [viewer-asset cache](Viewer.md#making-a-package) o
 | `--generate-config` | Write a commented run configuration and exit |
 | `-U`, `--update-rules` | Update the rulesets in `rules/` |
 | `-q`, `--quiet` | Final results, warnings and errors |
+| `--full-file-list` | After a multi-file run, [list every file](#terminal), not only the five with the most detections |
 | `--debug` | Debug detail, written to the log file |
 | `-v`, `--version` | Print the version |
 

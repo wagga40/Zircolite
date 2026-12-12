@@ -15,6 +15,7 @@ import gzip
 import json
 import logging
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -1537,6 +1538,53 @@ class TestCLIMultipleFiles:
         command_lines = _matched_command_lines(output_file)
         assert "powershell.exe -kept" in command_lines
         assert "powershell.exe -avoided" not in command_lines
+
+    @pytest.mark.parametrize("mode", [("--no-parallel",), ("-w", "2")], ids=["sequential", "parallel"])
+    @pytest.mark.parametrize("full", [False, True], ids=["default", "full"])
+    def test_file_list_after_a_multi_file_run(self, tmp_path, capsys, monkeypatch, mode, full):
+        """Five files with the most detections by default; every file with --full-file-list."""
+        # An earlier --quiet run leaves quiet mode on, which hides the listing.
+        monkeypatch.setattr(sys.modules["zircolite.console"], "_quiet_mode", False)
+        events_dir = tmp_path / "events"
+        events_dir.mkdir()
+        command_lines = [f"powershell.exe test{i}" for i in range(6)] + ["cmd.exe /c dir"]
+        command_lines[5] += " special"
+        for i, command_line in enumerate(command_lines):
+            (events_dir / f"events_{i}.json").write_text(json.dumps({
+                "Event": {"System": {"EventID": 1}, "EventData": {"CommandLine": command_line}}
+            }))
+        ruleset_file = tmp_path / "ruleset.json"
+        ruleset_file.write_text(json.dumps([
+            {"title": "PowerShell", "id": "t-1", "level": "high", "tags": [],
+             "rule": ["SELECT * FROM logs WHERE CommandLine LIKE '%powershell%'"]},
+            {"title": "Special", "id": "t-2", "level": "high", "tags": [],
+             "rule": ["SELECT * FROM logs WHERE CommandLine LIKE '%special%'"]},
+        ]))
+        config_file = tmp_path / "config.json"
+        config_file.write_text(json.dumps({
+            "exclusions": [], "useless": [], "alias": {}, "split": {},
+            "transforms_enabled": False, "transforms": {},
+            "mappings": {"Event.System.EventID": "EventID",
+                         "Event.EventData.CommandLine": "CommandLine"},
+        }))
+        argv = ['zircolite.py', '-e', str(events_dir), '-r', str(ruleset_file), '-c', str(config_file),
+                '-j', '-o', str(tmp_path / "out.json"), '--no-auto-mode', *mode, *get_log_arg(tmp_path)]
+        if full:
+            argv.append('--full-file-list')
+
+        with patch('sys.argv', argv):
+            zircolite_script.main()
+
+        out = capsys.readouterr().out
+        listing = out[out.index("Processed 7 files"):].split("Summary")[0]
+        listed = re.findall(r"events_\d\.json", listing)
+        if full:
+            assert sorted(listed) == [f"events_{i}.json" for i in range(7)]
+            assert "not listed" not in listing
+        else:
+            assert "Processed 7 files, 6 with detections" in listing
+            assert listed == ["events_5.json", *(f"events_{i}.json" for i in range(4))]
+            assert "2 more files not listed: --full-file-list lists every file" in listing
 
 
 class TestCLIEmptyInputParity:

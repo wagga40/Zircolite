@@ -144,6 +144,7 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("timeline_profile", "output", "timeline_profile", DEFAULT_TIMELINE_PROFILE),
     Setting("timeline_config", "output", "timeline_config", DEFAULT_TIMELINE_CONFIG),
     Setting("keep_duplicates", "output", "keep_duplicates", False, Merge.OR),
+    Setting("full_file_list", "output", "full_file_list", False, Merge.OR),
     Setting("timezone", "output", "timezone", DEFAULT_TIMEZONE),
     # -- processing -------------------------------------------------------
     Setting("unified_db", "processing", "unified_db", False, Merge.OR),
