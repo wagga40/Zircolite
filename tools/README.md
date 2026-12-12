@@ -192,11 +192,11 @@ apart from builds and test runs.
 
 ## tool-benchmark.py
 
-Times Zircolite against [Hayabusa](https://github.com/Yamato-Security/hayabusa) and
-[Chainsaw](https://github.com/WithSecureLabs/chainsaw) on the same logs, each at its own
-defaults with its own rules. It measures what a user gets out of the box, not
-rule-for-rule engine speed. The results and their caveats are in
-[docs/Benchmark.md](../docs/Benchmark.md).
+Times Zircolite against [Hayabusa](https://github.com/Yamato-Security/hayabusa),
+[Chainsaw](https://github.com/WithSecureLabs/chainsaw) and
+[RSigma](https://github.com/timescale/rsigma) on the same logs, each at its own defaults
+with its own rules. It measures what a user gets out of the box, not rule-for-rule engine
+speed. The results and their caveats are in [docs/Benchmark.md](../docs/Benchmark.md).
 
 ```sh
 pdm run python tools/tool-benchmark.py --events /path/to/evtx \
@@ -206,7 +206,12 @@ pdm run python tools/tool-benchmark.py --events /path/to/evtx \
     --chainsaw-sigma /opt/sigma/rules-emerging-threats \
     --chainsaw-sigma /opt/sigma/rules-threat-hunting \
     --chainsaw-rules /opt/chainsaw/rules \
-    --chainsaw-mapping /opt/chainsaw/mappings/sigma-event-logs-all.yml
+    --chainsaw-mapping /opt/chainsaw/mappings/sigma-event-logs-all.yml \
+    --rsigma /opt/rsigma/rsigma \
+    --rsigma-sigma /opt/sigma/rules \
+    --rsigma-sigma /opt/sigma/rules-emerging-threats \
+    --rsigma-sigma /opt/sigma/rules-threat-hunting \
+    --idle-cores 1
 ```
 
 - Zircolite runs from this checkout under the current interpreter, with
@@ -217,17 +222,33 @@ pdm run python tools/tool-benchmark.py --events /path/to/evtx \
   current rules; the script never does.
 - Chainsaw needs a mapping file and at least one of `--chainsaw-sigma` (repeatable) and
   `--chainsaw-rules`.
-- Either other tool can be left out. `--runs` (default 3) timed passes follow `--warmup`
+- RSigma needs at least one `--rsigma-sigma` (repeatable) and a build with its `evtx`
+  feature, as the release binaries are. It ships no rules and yields each EVTX record in the
+  nested shape of its XML, which Sigma rules do not name, so before the first pass the
+  script copies the Windows detection rules whose log source it can route, and writes a jq
+  filter that lifts the record's fields to the top level and a pipeline that confines each
+  rule to its channels and event IDs. The routes come from the pySigma Sysmon and Windows
+  pipelines Zircolite's rulesets are built with. A rule they cannot route would run against
+  every event and is left out; the report counts the rules given and those left out.
+  RSigma reads one file per run, so it runs once per EVTX file, one file after another.
+- Any other tool can be left out. `--runs` (default 3) timed passes follow `--warmup`
   (default 1) unrecorded ones. The tools are interleaved and their order rotates every
   pass.
+- `--idle-cores N` makes each run wait until the machine has used fewer than N cores for
+  three seconds in a row, for a machine shared with other work. An idle Mac keeps about half
+  a core busy with its own services, so 1 is a workable value there.
 
-Each pass records wall time and the peak RSS of the process tree, sampled every 20 ms by
-the same code as `throughput-benchmark.py`. Detections and distinct rules matched are
-counted after each run, outside the timed region; a tool whose count changes between
-passes stops the benchmark. The JSON report also names each tool's version, the rules it
-says it loaded, the commit of the Hayabusa and Sigma rule checkouts, and Zircolite's
-commit with its ruleset's SHA-256. It lands in the system temporary
-directory unless `--report` names a path, and a markdown table is printed at the end.
+Each pass records wall time, the peak RSS of the process tree, sampled every 20 ms by
+the same code as `throughput-benchmark.py`, and the CPU time of the process tree (user
+plus system, not on Windows). It also records how many cores other work kept busy during
+the run: the machine's CPU time minus the run's and the script's own, which also counts
+what the system does on the run's behalf, such as starting its processes. Detections and
+distinct rules matched are counted after each run, outside the timed region; a tool whose
+count changes between passes stops the benchmark. The JSON report also names each
+tool's version, the rules it says it loaded, the commit of the Hayabusa and Sigma rule
+checkouts, and Zircolite's commit with its ruleset's SHA-256. It lands in the system
+temporary directory unless `--report` names a path, and a markdown table is printed at
+the end.
 
 ## sigma-regression.py
 

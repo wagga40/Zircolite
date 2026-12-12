@@ -1,26 +1,29 @@
 # Benchmark
 
-Zircolite, [Hayabusa](https://github.com/Yamato-Security/hayabusa) and
-[Chainsaw](https://github.com/WithSecureLabs/chainsaw) on the same Windows logs and machine,
-each at its defaults with its own rules, in November 2026.
+Zircolite, [Hayabusa](https://github.com/Yamato-Security/hayabusa),
+[Chainsaw](https://github.com/WithSecureLabs/chainsaw) and
+[RSigma](https://github.com/timescale/rsigma) on the same Windows logs and machine, each at
+its defaults with its own rules, in December 2026.
 
-![Median wall time per tool. One channel: Zircolite 5.0 s, Hayabusa 23.2 s, Chainsaw 47.0 s. Eleven channels: Zircolite 19.2 s, Hayabusa 498.9 s, Chainsaw 176.5 s](pics/benchmark.svg)
+![Median wall time per tool. One channel: Zircolite 3.3 s, Hayabusa 19.9 s, Chainsaw 48.1 s, RSigma 74.0 s. Eleven channels: Zircolite 16.9 s, Hayabusa 102.2 s, Chainsaw 179.2 s, RSigma 422.3 s](pics/benchmark.svg)
 
 ## Results
 
-Medians of three timed passes after one warm-up, with the range in brackets. Peak memory is
-the median peak of the whole process tree.
+Medians of three timed passes after one warm-up, with the range in brackets. CPU time is the
+user plus system time of the whole process tree, and peak memory the median peak of that
+tree.
 
 ### One channel
 
 4 Sysmon EVTX files, 478 MB, 454,806 events, of which Zircolite's event filter keeps
 452,554.
 
-| Tool | Rules loaded | Wall time | Peak memory | Detections | Rules matched |
-|------|-------------:|----------:|------------:|-----------:|--------------:|
-| Zircolite | 4,538 | **5.0 s** (5.0–5.0) | 1,626 MiB | 162,362 | 108 |
-| Hayabusa 4.4.0 | 4,689 (2,307 after its channel filter) | 23.2 s (23.0–23.3) | 767 MiB | 589,555 | 134 |
-| Chainsaw 2.18.0 | 3,638 | 47.0 s (46.9–51.6) | 375 MiB | 41,548 | 100 |
+| Tool | Rules loaded | Wall time | CPU time | Peak memory | Detections | Rules matched |
+|------|-------------:|----------:|---------:|------------:|-----------:|--------------:|
+| Zircolite | 4,529 | **3.3 s** (3.2–3.4) | **22.4 s** | 1,791 MiB | 162,224 | 108 |
+| Hayabusa 4.5.2 | 4,691 (2,309 after its channel filter) | 19.9 s (19.9–20.0) | 98.6 s | 460 MiB | 589,555 | 134 |
+| Chainsaw 2.18.1 | 3,641 | 48.1 s (47.1–54.4) | 429.6 s | 375 MiB | 41,548 | 100 |
+| RSigma 0.30.0 | 2,863 | 74.0 s (74.0–74.3) | 73.7 s | **103 MiB** | 162,225 | 109 |
 
 ### Eleven channels
 
@@ -28,30 +31,47 @@ the median peak of the whole process tree.
 which Zircolite's event filter keeps 1,720,383. Security holds 74% of them, then the two
 PowerShell channels, Sysmon, WMI-Activity, TaskScheduler and five more.
 
-| Tool | Rules loaded | Wall time | Peak memory | Detections | Rules matched |
-|------|-------------:|----------:|------------:|-----------:|--------------:|
-| Zircolite | 4,538 | **19.2 s** (18.9–19.3) | 6,082 MiB | 264,200 | 124 |
-| Hayabusa 4.4.0 | 4,689 (4,440 after its channel filter) | 498.9 s (497.6–499.2) | 1,410 MiB | 703,920 | 182 |
-| Chainsaw 2.18.0 | 3,638 | 176.5 s (176.1–177.6) | 1,173 MiB | 122,997 | 83 |
+| Tool | Rules loaded | Wall time | CPU time | Peak memory | Detections | Rules matched |
+|------|-------------:|----------:|---------:|------------:|-----------:|--------------:|
+| Zircolite | 4,529 | **16.9 s** (16.9–17.5) | **147.1 s** | 2,770 MiB | 264,200 | 124 |
+| Hayabusa 4.5.2 | 4,691 (4,443 after its channel filter) | 102.2 s (101.1–102.5) | 639.7 s | 806 MiB | 703,920 | 182 |
+| Chainsaw 2.18.1 | 3,641 | 179.2 s (179.1–185.2) | 1,623.8 s | 1,173 MiB | 122,997 | 83 |
+| RSigma 0.30.0 | 2,863 | 422.3 s (419.7–430.1) | 419.7 s | **106 MiB** | 264,252 | 126 |
 
 ## Reading the numbers
 
-- **The channel mix reorders the Rust tools.** Hayabusa's channel filter keeps 2,307 of its
-  rules on one channel and 4,440 on eleven, and its time per event goes from 51 µs to 290 µs.
-  Zircolite stays near 11 µs and Chainsaw near 103 µs on both (counting the events
-  Zircolite's filter keeps).
-- **Detection totals do not compare.** Each tool loads its own conversion of SigmaHQ.
-  Hayabusa adds informational rules such as `Net Conn (Sysmon Alert)` that match most Sysmon
-  events, and Chainsaw loads only what its mapping file can express. Rules matched are
-  counted by Sigma id.
-- **Zircolite's memory is a sum over its workers**, 8 and 10 here, chosen from the files,
-  their [slices](Internals.md#slices-of-large-evtx-files) and the free RAM. The two others run
-  as one process. `--no-parallel` runs one file at a time.
-- **Start-up is included.** Python and the 9.4 MB default ruleset take most of the 0.40 s
+- **Zircolite is the fastest and spends the least CPU.** Its workers together use 22.4 and
+  147.1 CPU-seconds. RSigma, the most frugal of the others, needs 3.3 and 2.9 times as
+  much, Hayabusa 4.4 times, Chainsaw 19 and 11 times.
+- **RSigma runs on one core.** `engine eval` reads a single file, so the eight files of
+  eleven channels ran one after another, and its wall time is its CPU time. It holds the
+  least memory, about 105 MiB.
+- **Hayabusa got five times faster on eleven channels.** 4.5.2 matches long lists of
+  `contains` alternatives together: 102.2 s against 498.9 s for 4.4.0 in November, with the
+  same detections. Hayabusa enables a rule only for the channels it finds, and reads a
+  file's channel from its first record, so on forwarded-event logs, which mix channels,
+  some rules miss the events they are for. Its guide recommends `-A` for such files. With
+  it, Hayabusa took 109.6 s (108.1–111.8) and found 711,188 detections from 211 rules.
+- **Detection totals do not compare, except Zircolite's and RSigma's.** Hayabusa adds
+  informational rules such as `Net Conn (Sysmon Alert)` that match most Sysmon events, and
+  Chainsaw loads only what its mapping file can express. RSigma runs the SigmaHQ revision
+  Zircolite's default ruleset was built from, through the same log-source routes, and every
+  rule both load matches as many events in each. It also matches `Sysmon Configuration
+  Modification`, `WMI Persistence` and `Mimikatz Use`, which search for
+  [keywords](Usage.md#keyword-search) anywhere in an event: Zircolite runs such rules from
+  Sigma YAML, but its shipped rulesets carry none. Rules matched are counted by Sigma id.
+- **Zircolite's memory is a sum over its workers**, 10 on both corpora, chosen from the
+  files, their [slices](Internals.md#slices-of-large-evtx-files) and the free RAM. The others
+  run as one process. `--no-parallel` runs one file at a time.
+- **Start-up is included.** Python and the 9.5 MB default ruleset take most of the 0.43 s
   Zircolite needs for a 68 KiB EVTX file.
-- **Zircolite has changed since.** The comparison was run before slices were bounded by
-  size and sized for the input: [Large EVTX files](#large-evtx-files) gives today's time on
-  one channel and memory on eleven.
+
+## Not compared
+
+[Rustinel](https://github.com/Karib0u/rustinel) also runs Sigma rules, but on live endpoint
+telemetry (ETW on Windows, eBPF on Linux, Endpoint Security on macOS). Its `replay` command
+reads its own recordings, not EVTX files. [ChopChopGo](https://github.com/M00NLIG7/ChopChopGo)
+reads Linux logs only.
 
 ## Large EVTX files
 
@@ -156,22 +176,35 @@ time.
 
 ## Setup and method
 
-Apple M1 Max (10 cores, 64 GB), macOS, Python 3.14.10 and SQLite 3.54.1 for Zircolite
-(commit `a790666`), with the compiled flattening kernel. Logs and outputs on the internal SSD,
-nothing else running.
+Apple M1 Max (10 cores, 64 GB), macOS, logs and outputs on the internal SSD. The comparison
+ran Zircolite 4.10.2 (commit `c392a00`) under Python 3.14.11 and SQLite 3.55.0, with the
+compiled flattening kernel. The sections after it were measured in November 2026, on the
+code of their time.
 
-The sections after the comparison were measured later, on that machine while it was shared
-with other work. Runs alternated between the settings compared, and each started only once
-other processes had used less than half a core for three seconds; some still overlapped
-other work. Where CPU time is given, the user plus system time of the whole process tree,
-it is the figure to read. Each section ran the default ruleset as shipped when it was
-measured, so detection counts differ slightly from one section to another.
+Every section was measured on that machine while it was shared with other work, so each run
+started only once the machine had used less than one core for three seconds (half a core
+for the sections after the comparison); some still overlapped other work. macOS's own
+services keep about half a core busy. Where CPU time is given, the user plus system time of
+the whole process tree, it is the figure to read. Each section ran the default ruleset as
+shipped when it was measured, so detection counts differ slightly from one section to
+another.
 
 | Tool | Rules |
 |------|-------|
-| Zircolite | `rules/rules_windows_merged.json`, the default ruleset as shipped at that commit (SigmaHQ `05d1031`, 2026-10-21) |
-| Hayabusa 4.4.0 | hayabusa-rules `97b3fd9` (2026-10-28) in its `rules/` directory |
-| Chainsaw 2.18.0 | SigmaHQ `05d1031`: `rules`, `rules-emerging-threats` and `rules-threat-hunting`, plus Chainsaw's own `rules/`, through `mappings/sigma-event-logs-all.yml` |
+| Zircolite | `rules/rules_windows_merged.json`, the default ruleset as shipped at that commit (SigmaHQ `5fe667d`, 2026-12-01) |
+| Hayabusa 4.5.2 | hayabusa-rules `c09d0a4` (2026-12-01) in its `rules/` directory |
+| Chainsaw 2.18.1 | SigmaHQ `5fe667d`: `rules`, `rules-emerging-threats` and `rules-threat-hunting`, plus Chainsaw's own `rules/`, through `mappings/sigma-event-logs-all.yml` |
+| RSigma 0.30.0 | SigmaHQ `5fe667d`: the Windows detection rules of the same three directories whose log source can be routed, 2,863 of them |
+
+RSigma ships no rules and no mapping for EVTX files. It reads each record in the nested
+shape of its XML (`Event.EventData.Image`), which Sigma rules do not name, and its built-in
+pipelines expect events that are already flat. `tools/tool-benchmark.py` gives it what
+Chainsaw's mapping file gives Chainsaw: a jq filter that lifts the `System` and `EventData`
+fields beside the record, and a pipeline that confines each rule to the channels and event
+IDs of its log source. The routes are those of the pySigma Sysmon and Windows pipelines
+Zircolite's rulesets are built from, with Security 4688 for process creation. The 17 rules
+they cannot route are left out: 15 whose category, such as `file_access`, no Windows log
+records, and 2 for channels pySigma does not map.
 
 The tools run in turn, in an order that rotates every pass, after a warm-up pass that fills
 the page cache. Each run is timed from launch to exit while the memory of its process tree
@@ -194,15 +227,21 @@ python3 zircolite.py -e TEST_CORPUS/ -r rules/rules_windows_merged.json -o zirco
 ./chainsaw --no-banner hunt TEST_CORPUS/ -s sigma/rules -s sigma/rules-emerging-threats \
     -s sigma/rules-threat-hunting -r rules/ --mapping mappings/sigma-event-logs-all.yml \
     --jsonl -o chainsaw.jsonl
+
+# RSigma, once per EVTX file, with the rules, pipeline and jq filter the script prepares
+./rsigma engine eval --config config.yml --rules rules/ --pipeline pipeline.yml \
+    --jq "$EVTX_FILTER" --event @TEST_CORPUS/file.evtx \
+    --output-format ndjson --color never --output rsigma.ndjson
 ```
 
 Hayabusa's `-w` only skips its rule-selection prompt, keeping every level and the `standard`
 profile; `-q`, `-Q` and `-K` drop the banner, error logs and colour.
 
 `tools/tool-benchmark.py` runs the whole comparison on any logs and writes a JSON report
-with every pass, each tool's version and rule count, and the commit of the Hayabusa and
-Sigma rule checkouts. `tools/throughput-benchmark.py` compares Zircolite's own settings or
-two checkouts. [`tools/README.md`](https://github.com/wagga40/Zircolite/tree/master/tools)
+with every pass, each tool's version and rule count, the rules RSigma was given and left
+out, and the commit of the Hayabusa and Sigma rule checkouts. `--idle-cores` holds each run
+until the machine is quiet. `tools/throughput-benchmark.py` compares Zircolite's own
+settings or two checkouts. [`tools/README.md`](https://github.com/wagga40/Zircolite/tree/master/tools)
 documents both.
 
 </details>

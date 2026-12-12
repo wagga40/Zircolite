@@ -124,12 +124,13 @@ logs it came from. See [Zircolite Viewer](docs/Viewer.md).
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/pics/benchmark-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/pics/benchmark-light.svg">
-  <img alt="Median wall time on a 10-core M1 Max, each tool at its defaults with its own rules. One channel: Zircolite 5.0 s, Hayabusa 23.2 s, Chainsaw 47.0 s. Eleven channels: Zircolite 19.2 s, Hayabusa 498.9 s, Chainsaw 176.5 s" src="docs/pics/benchmark-light.svg">
+  <img alt="Median wall time on a 10-core M1 Max, each tool at its defaults with its own rules. One channel: Zircolite 3.3 s, Hayabusa 19.9 s, Chainsaw 48.1 s, RSigma 74.0 s. Eleven channels: Zircolite 16.9 s, Hayabusa 102.2 s, Chainsaw 179.2 s, RSigma 422.3 s" src="docs/pics/benchmark-light.svg">
 </picture>
 
-Zircolite uses the most memory, through its parallel workers (`--no-parallel` turns them
-off), and the rule sets differ, so detection counts do not compare. See
-[Benchmark](docs/Benchmark.md) for memory, setup and how to reproduce it.
+Zircolite also needs the least CPU time, but the most memory, through its parallel workers
+(`--no-parallel` turns them off). Hayabusa and Chainsaw load rule sets of their own, so
+their detection counts do not compare. See [Benchmark](docs/Benchmark.md) for CPU time,
+memory, setup and how to reproduce it.
 
 ## Tutorials, references and related projects
 
