@@ -291,6 +291,7 @@ def parse_arguments() -> argparse.Namespace:
     config_formats_args.add_argument("-c", "--config", help="JSON or YAML file containing field mappings and exclusions", type=str, default="config/config.yaml", action=_StoreGiven)
     config_formats_args.add_argument("-LE", "--logs-encoding", help="Encoding of the source files, for the formats read as text: Sysmon for Linux, Auditd, EVTXtract and CSV (XML uses the encoding declared in the document, JSON is read as UTF-8)", type=str)
     config_formats_args.add_argument("-q", "--quiet", help="Show the final results, warnings and errors. Suppress the banner and progress.", action='store_true')
+    config_formats_args.add_argument("--full-file-list", help="After a multi-file run, list every file instead of the 5 with the most detections", action='store_true')
     config_formats_args.add_argument("--debug", help="Enable debug logging", action='store_true')
     config_formats_args.add_argument("-n", "--nolog", "--no-log", help="Don't create the log file or the detections output file (files requested explicitly with --template, --dbfile, --keepflat, --package or --timeline are still written)", action='store_true')
     config_formats_args.add_argument("-U", "--update-rules", help="Update rulesets in the 'rules' directory", action='store_true')
@@ -2239,6 +2240,7 @@ def _main(memory_tracker, start_time) -> None:
         memory_tracker=memory_tracker,
         event_filter=active_event_filter,
         profile_rules=getattr(args, 'profile_rules', False),
+        full_file_list=args.full_file_list,
         archive_password=getattr(args, 'archive_password', None),
         add_index=flatten_groups(getattr(args, 'add_index', None)),
         remove_index=flatten_groups(getattr(args, 'remove_index', None)),

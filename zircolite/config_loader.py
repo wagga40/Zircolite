@@ -100,6 +100,7 @@ class OutputConfig:
     keep_duplicates: bool = False
     timezone: str = DEFAULT_TIMEZONE
     package_explore_index: bool = False
+    full_file_list: bool = False
 
 
 @dataclass
@@ -311,6 +312,7 @@ class ConfigLoader:
                 timeline_config=out.get('timeline_config', DEFAULT_TIMELINE_CONFIG),
                 keep_duplicates=out.get('keep_duplicates', False),
                 timezone=out.get('timezone', DEFAULT_TIMEZONE),
+                full_file_list=out.get('full_file_list', False),
             )
 
         # Parse processing section
@@ -663,6 +665,10 @@ output:
   # Suppress the log and detections files. Explicit exports such as a
   # timeline, package or flattened events are still written.
   no_output: false
+
+  # After a multi-file run, list every file in the terminal instead of the
+  # 5 with the most detections
+  full_file_list: false
 
 # Processing configuration
 processing:

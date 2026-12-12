@@ -272,22 +272,69 @@ class TestFileTree:
         assert "50" in result
         assert "filtered" in result
 
-    def test_build_file_tree_flat(self):
-        file_stats = [
-            {"name": "a.evtx", "events": 100, "detections": 0},
-            {"name": "b.evtx", "events": 200, "detections": 5},
-        ]
-        tree = build_file_tree("Results", file_stats)
-        assert tree.label  # Has a root label
+    @staticmethod
+    def _render(tree) -> list[str]:
+        out = Console(record=True, width=200, color_system=None)
+        out.print(tree)
+        return out.export_text().splitlines()
 
-    def test_build_file_tree_nested_dirs(self):
-        """Files in sub-directories are grouped under their directory."""
+    @staticmethod
+    def _stats(*detections: int) -> list[dict]:
+        return [{"name": f"f{i}.evtx", "events": 10, "detections": d} for i, d in enumerate(detections)]
+
+    def test_lists_only_files_with_detections_most_first(self):
+        lines = self._render(build_file_tree("Processed 4 files", self._stats(2, 0, 7, 3)))
+
+        assert lines[0] == "Processed 4 files, 3 with detections"
+        listed = [name for line in lines[1:] for name in re.findall(r"f\d\.evtx", line)]
+        assert listed == ["f2.evtx", "f3.evtx", "f0.evtx"]
+        assert "1 more file not listed: --full-file-list lists every file" in lines[-1]
+
+    def test_lists_at_most_the_limit(self):
+        from zircolite.console import FILE_LIST_LIMIT
+
+        stats = self._stats(*range(1, FILE_LIST_LIMIT + 3), 0, 0)
+        lines = self._render(build_file_tree("Processed", stats))
+
+        assert lines[0] == f"Processed, {FILE_LIST_LIMIT + 2} with detections"
+        assert sum("detection" in line for line in lines[1:-1]) == FILE_LIST_LIMIT
+        assert f"f{FILE_LIST_LIMIT + 1}.evtx" in lines[1]
+        assert "4 more files not listed" in lines[-1]
+
+    def test_ties_are_ordered_by_name(self):
+        stats = [{"name": n, "events": 1, "detections": 4} for n in ("c.evtx", "a.evtx", "b.evtx")]
+        lines = self._render(build_file_tree("Processed", stats))
+
+        assert [re.search(r"\w\.evtx", line).group() for line in lines[1:]] == ["a.evtx", "b.evtx", "c.evtx"]
+
+    def test_no_file_with_detections(self):
+        lines = self._render(build_file_tree("Processed 3 files", self._stats(0, 0, 0)))
+
+        assert lines[0] == "Processed 3 files, none with detections"
+        assert len(lines) == 2
+        assert "3 more files not listed" in lines[1]
+
+    def test_no_hint_when_nothing_is_left_out(self):
+        lines = self._render(build_file_tree("Processed", self._stats(1, 2)))
+
+        assert len(lines) == 3
+        assert not any("not listed" in line for line in lines)
+
+    def test_full_lists_every_file_in_order(self):
+        stats = self._stats(0, 3, 0, 1, 2, 5, 4, 0)
+        lines = self._render(build_file_tree("Processed 8 files", stats, full=True))
+
+        assert lines[0] == "Processed 8 files"
+        assert [re.search(r"f\d\.evtx", line).group() for line in lines[1:]] == [s["name"] for s in stats]
+
+    def test_files_in_sub_directories_are_grouped(self):
         file_stats = [
-            {"name": "dir1/a.evtx", "events": 100, "detections": 0},
+            {"name": "dir1/a.evtx", "events": 100, "detections": 1},
             {"name": "dir2/b.evtx", "events": 200, "detections": 5},
         ]
-        tree = build_file_tree("Results", file_stats)
-        assert tree.label  # Has a root label
+        text = "\n".join(self._render(build_file_tree("Results", file_stats)))
+
+        assert "dir1/" in text and "dir2/" in text
 
 
 # =============================================================================

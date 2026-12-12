@@ -134,6 +134,7 @@ class ProcessingContext:
     # EVTX files the run cut into slices
     sliced_files: int = 0
     profile_rules: bool = False
+    full_file_list: bool = False
     # Where --keepflat writes; None for a generated name in the working directory.
     keepflat_output: str | None = None
     archive_password: str | None = None
@@ -915,7 +916,7 @@ def process_perfile_streaming(
 
     if len(file_list) > 1 and file_stats and not is_quiet():
         console.print()
-        tree = build_file_tree(f"Processed {len(file_stats)} files", file_stats)
+        tree = build_file_tree(f"Processed {len(file_stats)} files", file_stats, full=ctx.full_file_list)
         console.print(tree)
         console.print()
 
@@ -1144,7 +1145,8 @@ def process_db_input(
 
     if len(db_files) > 1 and file_stats and not is_quiet():
         console.print()
-        tree = build_file_tree(f"Processed {len(db_files)} database files", file_stats)
+        tree = build_file_tree(f"Processed {len(db_files)} database files", file_stats,
+                               full=ctx.full_file_list)
         console.print(tree)
         console.print()
 
@@ -2105,7 +2107,7 @@ def process_parallel_streaming(
 
     # File tree
     if len(file_list) > 1 and file_stats and not is_quiet():
-        tree = build_file_tree(f"Processed {len(file_stats)} files", file_stats)
+        tree = build_file_tree(f"Processed {len(file_stats)} files", file_stats, full=ctx.full_file_list)
         console.print(tree)
         console.print()
 

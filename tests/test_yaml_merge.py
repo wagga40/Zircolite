@@ -519,6 +519,24 @@ class TestTimelineResolution:
         assert null_in_yaml.timeline_scope == neither.timeline_scope == "all"
 
 
+class TestFullFileListResolution:
+    """output.full_file_list -> args.full_file_list."""
+
+    @pytest.mark.parametrize("cli, yaml_value, expected", [
+        (False, None, False),
+        (False, True, True),
+        (True, None, True),
+        (True, False, True),
+    ])
+    def test_either_source_turns_it_on(self, cli, yaml_value, expected):
+        args = _args(full_file_list=cli)
+        config = {} if yaml_value is None else {"output": {"full_file_list": yaml_value}}
+
+        resolve(args, config)
+
+        assert args.full_file_list is expected
+
+
 class TestSettingsTable:
     """Structural invariants of the settings table itself."""
 
