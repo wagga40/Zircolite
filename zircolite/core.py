@@ -1100,7 +1100,8 @@ class ZircoliteCore:
                 effective_query = query
                 if self._prefilter is not None:
                     try:
-                        effective_query = self._prefilter.rewrite(query)
+                        effective_query = self._prefilter.rewrite(
+                            query, project=not self.csv_mode and self._db_location == ":memory:")
                     except Exception as exc:
                         self.logger.debug(f"Literal prefilter bypassed: {exc}")
                         self._prefilter.reason = f"runtime failure: {exc}"

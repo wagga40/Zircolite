@@ -1375,3 +1375,155 @@ def test_only_the_last_database_keeps_its_bound_plans():
         with closing(_table("text TEXT, other TEXT")) as conn, closing(LiteralPrefilter(conn, [{"rule": [query]}])):
             kept.append({sql for sql, _ in prefilter._BINDINGS})
     assert kept == [{normalize_rule_sql(first)}, {normalize_rule_sql(second)}, {normalize_rule_sql(first)}]
+
+
+def test_missing_literals_do_not_allocate_bitmaps_or_hide_uncertain_rows():
+    allocations = []
+
+    def bitmap():
+        allocations.append(1)
+        return set()
+
+    with closing(_table("text TEXT", rows=[("needle",), (None,), (b"abc",)] + [("x",)] * 8)) as conn:
+        queries = [f"SELECT * FROM logs WHERE text LIKE '%absent{i}%'" for i in range(500)]
+        queries.append("SELECT * FROM logs WHERE text LIKE '%needle%'")
+        with closing(LiteralPrefilter(conn, [{"rule": queries}], bitmap_factory=bitmap)) as index:
+            assert index.stats()["postings"] == 2
+            for sql in queries:
+                assert list(conn.execute(index.rewrite(sql))) == list(conn.execute(sql))
+            assert len(allocations) <= 3
+
+
+def test_random_literal_candidates_match_sqlite_across_budgets():
+    rng = random.Random(37)  # noqa: S311 -- reproducible test inputs
+    with closing(_table("text TEXT COLLATE NOCASE, other NUMERIC", rows=())) as conn:
+        values = [None, "AbC", "foo 123", 123, "0123", "Ä", "no", "foo", b"foo"]
+        conn.executemany("INSERT INTO logs(text, other) VALUES (?, ?)",
+                         [(rng.choice(values), rng.choice(values)) for _ in range(80)])
+        atoms = ["text LIKE '%abc%'", "other = '0123'", "text = 'AbC'", "text IS NULL",
+                 "other LIKE '%123%'", "text LIKE '%Ä%'", "NOT other LIKE '%foo%'",
+                 "text LIKE '%absent%'", "text LIKE '%foo%'"]
+
+        def expression(depth):
+            if not depth or rng.randrange(4) == 0:
+                return rng.choice(atoms)
+            return f"({expression(depth-1)} {rng.choice(['AND', 'OR'])} {expression(depth-1)})"
+
+        queries = ["SELECT * FROM logs WHERE " + expression(4) for _ in range(180)]
+        for limit in (1, 50, 100000):
+            with closing(LiteralPrefilter(conn, [{"rule": queries}], max_postings=limit)) as index:
+                for sql in queries:
+                    assert Counter(conn.execute(index.rewrite(sql))) == Counter(conn.execute(sql)), sql
+
+
+def test_grouped_scan_only_reads_fields_used_on_that_source():
+    with closing(_table("text TEXT, Channel TEXT COLLATE NOCASE, EventID INTEGER, other TEXT, common TEXT",
+                        rows=())) as conn:
+        conn.execute("CREATE INDEX idx_channel_eventid ON logs(Channel, EventID)")
+        rows = [("aaa", 1), ("b", 2), ("c", 2), ("d", 3)]
+        conn.executemany("INSERT INTO logs(Channel, EventID, text, other, common) VALUES (?, ?, 'yes', 'yes', 'yes')",
+                         rows)
+        queries = ["SELECT * FROM logs WHERE Channel='AAA' AND text LIKE '%yes%'",
+                   "SELECT * FROM logs WHERE EventID=2 AND other LIKE '%yes%'",
+                   "SELECT * FROM logs WHERE common LIKE '%yes%'"]
+        shapes = {frozenset(("Channel", "EventID", "text", "other", "common")): set(rows)}
+        sql = []
+        conn.set_trace_callback(sql.append)
+        with closing(LiteralPrefilter(conn, [{"rule": queries}], census=dict.fromkeys(rows, 1),
+                                     sources_by_shape=shapes)) as index:
+            scans = [q.partition(" FROM logs")[0] for q in sql if q.startswith("SELECT row_id,")]
+            assert len(scans) == 4
+            assert ['"text"' in q for q in scans] == [True, False, False, False]
+            assert ['"other"' in q for q in scans] == [False, True, True, False]
+            assert all('"common"' in q for q in scans)
+            for query in queries:
+                assert list(conn.execute(index.rewrite(query))) == list(conn.execute(query))
+
+
+def test_source_bounds_union_across_rules_and_fail_open_on_unknown_branches():
+    pairs = [("a", 1), ("b", 2), ("c", 1), (None, None), *(("d", i) for i in range(3, 7))]
+    with closing(_table("text TEXT, Channel TEXT COLLATE NOCASE, EventID INTEGER, other TEXT, extra TEXT",
+                        rows=())) as conn:
+        conn.execute("CREATE INDEX idx_channel_eventid ON logs(Channel, EventID)")
+        conn.executemany("INSERT INTO logs(Channel, EventID, text, other, extra) VALUES (?, ?, ?, ?, ?)",
+                         [(c, i, "needle", "other", "only") for c, i in pairs])
+        queries = [
+            "SELECT * FROM logs WHERE Channel='A' AND text LIKE '%needle%'",
+            "SELECT * FROM logs WHERE Channel='B' AND text LIKE '%needle%'",
+            "SELECT * FROM logs WHERE (Channel='A' OR EventID=2 OR Channel IS NULL) AND other LIKE '%other%'",
+            "SELECT * FROM logs WHERE EventID=1 AND extra LIKE '%only%'",
+        ]
+        shapes = {frozenset(("Channel", "EventID", "text", "other", "extra")): set(pairs)}
+        for limit in (1, 5, 100):
+            with closing(LiteralPrefilter(conn, [{"rule": queries}], census=dict.fromkeys(pairs, 1),
+                                          sources_by_shape=shapes, max_postings=limit)) as index:
+                assert index._source_fields
+                for sql in queries:
+                    assert Counter(conn.execute(index.rewrite(sql))) == Counter(conn.execute(sql))
+
+
+def test_hash_index_checks_full_literals_including_prefix_collisions():
+    from zircolite.prefilter import _shared_automaton
+
+    prefix = "sha256=012345678"
+    first, second = prefix + "a" * 55, prefix + "b" * 55
+    values = {prefix, first, second, "short", "🐍" * 20}
+    values.update(f"sha256={i:09x}" + "c" * 55 for i in range(80))
+    full = _shared_automaton("other", values)
+    compact = _shared_automaton("hashes", values)
+    assert compact.get_stats()["total_size"] < full.get_stats()["total_size"] // 2
+    cache = _ValueMatches(compact, 4096, verify_hashes=True)
+    assert set(cache.matches("🦆" + first.upper() + ",short")) == {prefix, first, "short"}
+    assert set(cache.matches(prefix + second)) == {prefix, second}
+    assert set(cache.matches("🐍" * 19)) == set()
+    assert set(cache.matches("🐍" * 21)) == {"🐍" * 20}
+    assert cache.matches("sha256=000000001" + "d" * 55) == ()
+
+
+def test_long_alternatives_only_probe_present_literals():
+    class Reads(dict):
+        reads = 0
+
+        def get(self, *args):
+            self.reads += 1
+            return super().get(*args)
+
+    terms = [f"text LIKE '%token{i:03d}%'" for i in range(300)]
+    query = "SELECT * FROM logs WHERE (" + " OR ".join(terms) + ") AND other LIKE '%yes%'"
+    with closing(_table("text TEXT, other TEXT", rows=())) as conn:
+        conn.executemany("INSERT INTO logs(text,other) VALUES (?,?)",
+                         [("token004", "yes"), ("token205", "yes"), ("token018", "no"),
+                          (b"other", "yes")] + [("quiet", "yes")] * 20)
+        with closing(LiteralPrefilter(conn, [{"rule": [query]}])) as index:
+            index.postings = Reads(index.postings)
+            assert index.plans
+            assert list(conn.execute(index.rewrite(query))) == list(conn.execute(query))
+            assert index.postings.reads < 10
+        with closing(LiteralPrefilter(conn, [{"rule": [query]}], max_pattern_chars=10)) as index:
+            assert list(conn.execute(index.rewrite(query))) == list(conn.execute(query))
+
+
+@pytest.mark.parametrize("backend", ["python", "cython"])
+def test_batch_runs_read_each_key_set_once_and_keep_middle_columns(backend):
+    if backend == "cython":
+        native("zircolite._flatten_native")
+    kernel = select_flatten_kernel(backend)
+    rows = [{"a": 1, "b": 2}, {"b": 3, "a": 4}, {"B": 5}, {"a": 6, "b": 7}]
+    columns, runs = kernel.batch_runs(rows)
+    assert columns == {"a", "b", "B"}
+    assert [(keys, len(events)) for keys, events in runs] == [({"a", "b"}, 2), ({"B"}, 1), ({"a", "b"}, 1)]
+    assert [event for _, events in runs for event in events] == rows
+    assert kernel.batch_runs(rows[:2]) == ({"a", "b"}, [({"a", "b"}, rows[:2])])
+
+
+def test_repeated_short_leaves_shared_across_plans_and_cache_load():
+    from zircolite.prefilter import plan_from_json, plan_to_json
+
+    clear_prepared_rules()
+    first, second = (_plan_for(f"SELECT * FROM logs WHERE Channel = 'Security' AND Image LIKE '%{s}%'")
+                     for s in ("first", "second"))
+    restored = plan_from_json(json.loads(json.dumps(plan_to_json(first, first.sql))), first.sql)
+    assert first == restored
+    assert first.expression[1][0] is second.expression[1][0] is restored.expression[1][0]
+    assert first.expression[1][1] != second.expression[1][1]
+    clear_prepared_rules()

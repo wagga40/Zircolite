@@ -1417,6 +1417,36 @@ _PROCESS_STATE = None
 _WORKER_PAYLOAD = "worker-payload.pickle"
 
 
+def _worker_rules(rules):
+    """Keep the original catalog in the parent for selection and exports.
+
+    The event filter has already been built. For known SQL schemas workers
+    need the execution fields and result metadata. Keep unversioned rules and
+    correlations intact. Pickle shares objects by identity, so pool repeated
+    strings within this payload without aliasing lists.
+    """
+    catalog = {"author", "channel", "eventid", "falsepositives", "license",
+               "logsource", "source", "source_table", "status"}
+    strings: dict[str, str] = {}
+    compact = []
+    for rule in rules:
+        if (not rule or rule.get("schema_version") not in (2, 3) or not rule.get("rule")
+                or rule.get("correlation_plan") is not None or rule.get("correlation")):
+            compact.append(rule)
+            continue
+        record = {key: value for key, value in rule.items() if key not in catalog}
+        for key in ("id", "filename", "description", "level", "result_type"):
+            value = record.get(key)
+            if isinstance(value, str):
+                record[key] = strings.setdefault(value, value)
+        for key in ("tags", "required_fields"):
+            values = record.get(key)
+            if isinstance(values, list):
+                record[key] = [strings.setdefault(v, v) if isinstance(v, str) else v for v in values]
+        compact.append(record)
+    return compact
+
+
 def _write_worker_payload(spool_dir: str, payload: tuple) -> str:
     """Pickle what every process worker starts from, once, into the run's spool directory.
 
@@ -1896,9 +1926,12 @@ def process_parallel_streaming(
             cancel_event = SharedFlag(spawn)
             payload = {f.name: getattr(ctx, f.name) for f in fields(ctx)
                        if f.init and f.name not in ("logger", "memory_tracker", "parent_metrics", "performance_files")}
+            if ctx.rulesets:
+                payload["rulesets"] = _worker_rules(ctx.rulesets)
             worker = _process_file_job
             payload_path = _write_worker_payload(
                 spool_dir, (payload, args, input_type, raw_config, progress_files if board is not None else None))
+            del payload
             shared = (board, spawn.Value("i", 0)) if board is not None else None
             process_options.update(initializer=_initialize_process_worker,
                 initargs=(payload_path, spool_dir, cancel_event, shared),
