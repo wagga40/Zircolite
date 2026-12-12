@@ -60,6 +60,12 @@ SYSMON_CHANNEL = "Microsoft-Windows-Sysmon/Operational"
 # pySigma's audit pipeline does for Zircolite, and adds _source, the
 # "channel:EventID" pair the pipeline routes categories on: Channel and EventID
 # as two conditions would also let Sysmon 4688 through.
+#
+# The filter runs on every event and can cost RSigma more than its rules, so it
+# changes only the entries that need it rather than mapping over every field:
+# System drops its object-valued entries by name, and of EventData only Data is
+# unwrapped, the {"#text": [...]} list of unnamed values in classic events
+# (Windows PowerShell 400, 600, 800) that the ps_classic rules search.
 RSIGMA_EVTX_FILTER = """
 def scalar: if type == "object" then (if has("#text") then .["#text"] else . end) else . end;
 def userdata:
@@ -69,9 +75,10 @@ def userdata:
             else ($item.value | userdata) end
         else {($item.key): $item.value} end));
 (.Event.System // {}) as $s
-| . + ($s | with_entries(select(.value | type != "object")))
+| . + ($s | del(.Provider, .TimeCreated, .Correlation, .Execution, .Security))
     + (.Event.UserData // {} | userdata)
-    + (.Event.EventData // {} | if type == "object" then map_values(scalar) else {} end)
+    + (.Event.EventData // {} | if type != "object" then {}
+        elif (.Data | type) == "object" then . + {Data: (.Data | scalar)} else . end)
 | . + {EventID: ($s.EventID | scalar), Channel: $s.Channel, Computer: $s.Computer,
        Provider_Name: $s.Provider["#attributes"].Name}
 | if .Channel == "Security" and (.EventID | tostring) == "4688" then

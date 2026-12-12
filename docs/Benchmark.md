@@ -5,7 +5,7 @@ Zircolite, [Hayabusa](https://github.com/Yamato-Security/hayabusa),
 [RSigma](https://github.com/timescale/rsigma) on the same Windows logs and machine, each at
 its defaults with its own rules, in December 2026.
 
-![Median wall time per tool. One channel: Zircolite 3.3 s, Hayabusa 19.9 s, Chainsaw 48.1 s, RSigma 74.0 s. Eleven channels: Zircolite 16.9 s, Hayabusa 102.2 s, Chainsaw 179.2 s, RSigma 422.3 s](pics/benchmark.svg)
+![Median wall time per tool. One channel: Zircolite 3.3 s, Hayabusa 19.9 s, Chainsaw 48.1 s, RSigma 35.0 s. Eleven channels: Zircolite 16.9 s, Hayabusa 102.2 s, Chainsaw 179.2 s, RSigma 268.7 s](pics/benchmark.svg)
 
 ## Results
 
@@ -23,7 +23,7 @@ tree.
 | Zircolite | 4,529 | **3.3 s** (3.2–3.4) | **22.4 s** | 1,791 MiB | 162,224 | 108 |
 | Hayabusa 4.5.2 | 4,691 (2,309 after its channel filter) | 19.9 s (19.9–20.0) | 98.6 s | 460 MiB | 589,555 | 134 |
 | Chainsaw 2.18.1 | 3,641 | 48.1 s (47.1–54.4) | 429.6 s | 375 MiB | 41,548 | 100 |
-| RSigma 0.30.0 | 2,863 | 74.0 s (74.0–74.3) | 73.7 s | **103 MiB** | 162,225 | 109 |
+| RSigma 0.30.0 | 2,863 | 35.0 s (34.8–35.0) | 34.7 s | **103 MiB** | 162,225 | 109 |
 
 ### Eleven channels
 
@@ -36,12 +36,12 @@ PowerShell channels, Sysmon, WMI-Activity, TaskScheduler and five more.
 | Zircolite | 4,529 | **16.9 s** (16.9–17.5) | **147.1 s** | 2,770 MiB | 264,200 | 124 |
 | Hayabusa 4.5.2 | 4,691 (4,443 after its channel filter) | 102.2 s (101.1–102.5) | 639.7 s | 806 MiB | 703,920 | 182 |
 | Chainsaw 2.18.1 | 3,641 | 179.2 s (179.1–185.2) | 1,623.8 s | 1,173 MiB | 122,997 | 83 |
-| RSigma 0.30.0 | 2,863 | 422.3 s (419.7–430.1) | 419.7 s | **106 MiB** | 264,252 | 126 |
+| RSigma 0.30.0 | 2,863 | 268.7 s (265.8–269.5) | 267.7 s | **106 MiB** | 264,252 | 126 |
 
 ## Reading the numbers
 
 - **Zircolite is the fastest and spends the least CPU.** Its workers together use 22.4 and
-  147.1 CPU-seconds. RSigma, the most frugal of the others, needs 3.3 and 2.9 times as
+  147.1 CPU-seconds. RSigma, the most frugal of the others, needs 1.5 and 1.8 times as
   much, Hayabusa 4.4 times, Chainsaw 19 and 11 times.
 - **RSigma runs on one core.** `engine eval` reads a single file, so the eight files of
   eleven channels ran one after another, and its wall time is its CPU time. It holds the
@@ -205,6 +205,11 @@ IDs of its log source. The routes are those of the pySigma Sysmon and Windows pi
 Zircolite's rulesets are built from, with Security 4688 for process creation. The 17 rules
 they cannot route are left out: 15 whose category, such as `file_access`, no Windows log
 records, and 2 for channels pySigma does not map.
+
+The filter runs on every event and its time counts against RSigma, so it changes only what
+the rules read. A filter that rewrites every field, through jq's `with_entries` or
+`map_values`, makes RSigma up to twice as slow with the same detections. RSigma's rows come
+from a second run the same day, beside Zircolite, whose figures it reproduced within 5%.
 
 The tools run in turn, in an order that rotates every pass, after a warm-up pass that fills
 the page cache. Each run is timed from launch to exit while the memory of its process tree

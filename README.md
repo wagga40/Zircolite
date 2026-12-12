@@ -124,7 +124,7 @@ logs it came from. See [Zircolite Viewer](docs/Viewer.md).
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/pics/benchmark-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/pics/benchmark-light.svg">
-  <img alt="Median wall time on a 10-core M1 Max, each tool at its defaults with its own rules. One channel: Zircolite 3.3 s, Hayabusa 19.9 s, Chainsaw 48.1 s, RSigma 74.0 s. Eleven channels: Zircolite 16.9 s, Hayabusa 102.2 s, Chainsaw 179.2 s, RSigma 422.3 s" src="docs/pics/benchmark-light.svg">
+  <img alt="Median wall time on a 10-core M1 Max, each tool at its defaults with its own rules. One channel: Zircolite 3.3 s, Hayabusa 19.9 s, Chainsaw 48.1 s, RSigma 35.0 s. Eleven channels: Zircolite 16.9 s, Hayabusa 102.2 s, Chainsaw 179.2 s, RSigma 268.7 s" src="docs/pics/benchmark-light.svg">
 </picture>
 
 Zircolite also needs the least CPU time, but the most memory, through its parallel workers
