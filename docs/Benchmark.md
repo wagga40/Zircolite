@@ -83,7 +83,7 @@ the shared matcher alone.
 ## Setup and method
 
 The Mac had 64 GB of RAM and an internal SSD. The optimized build of Zircolite
-4.10.2 used Python 3.14.11, SQLite 3.55.0, `evtx` 0.17.0 and the compiled
+4.11.0 used Python 3.14.11, SQLite 3.55.0, `evtx` 0.17.0 and the compiled
 flattening kernel. Both benchmarks sampled process-tree memory every 20 ms.
 
 | Tool | Rules loaded | Rule source |
