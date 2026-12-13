@@ -266,7 +266,7 @@ def tool_benchmark():
 
 
 def write_fake_tool(path, body):
-    """A stand-in for a Hayabusa or Chainsaw binary: a script run by this interpreter."""
+    """Write a stand-in CLI that runs under this interpreter."""
     path.write_text(f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n{body}", encoding="utf-8")
     path.chmod(0o755)
     return path
@@ -291,6 +291,39 @@ print("[!] Loaded 3,524 detection rules (388 not loaded)")
 Path(sys.argv[sys.argv.index("-o") + 1]).write_text('{"id":"x","name":"Rule X"}\\n')
 """
 
+FAKE_RSIGMA = """
+if sys.argv[1] == "--version":
+    print("rsigma 0.31.0")
+    raise SystemExit(0)
+assert sys.argv[1:3] == ["engine", "eval"] and "--jq" not in sys.argv
+assert sys.argv[sys.argv.index("--evtx-shape") + 1] == "flat"
+assert sys.argv.count("--event") == 2
+rules = Path(sys.argv[sys.argv.index("--rules") + 1])
+count = sum(1 for _ in rules.rglob("*.yml"))
+print("Loaded pipeline: tool_benchmark_windows (priority 10)", file=sys.stderr)
+print(f"Loaded {count} rules from {rules}", file=sys.stderr)
+Path(sys.argv[sys.argv.index("--output") + 1]).write_text(
+    '{"rule_id":"p","rule_title":"Proc"}\\n{"rule_id":"p","rule_title":"Proc"}\\n')
+print("Processed 3 EVTX records, 2 matches.", file=sys.stderr)
+"""
+
+PROCESS_RULE = """title: Proc
+id: p
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection:
+        Image|endswith: '\\\\bitsadmin.exe'
+    condition: selection
+"""
+
+
+def write_sigma_rule(path, text=PROCESS_RULE):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
 
 class TestToolBenchmarkCounting:
     def test_zircolite_counts_merged_variants_as_one_rule(self, tool_benchmark, tmp_path):
@@ -311,6 +344,8 @@ class TestToolBenchmarkCounting:
         text = "\x1b[0mTotal detection rules: 4,658\x1b[0m\nDetection rules enabled after channel filter: 2,293\n"
         assert tool_benchmark.rules_loaded("hayabusa", text) == {"loaded": 4658, "after channel filter": 2293}
         assert tool_benchmark.rules_loaded("chainsaw", "[!] Loaded 3,524 detection rules") == {"loaded": 3524}
+        rsigma = "Loaded pipeline: tool_benchmark_windows (priority 10)\nLoaded 2863 rules from /tmp/rules\n"
+        assert tool_benchmark.rules_loaded("rsigma", rsigma) == {"loaded": 2863}
         assert tool_benchmark.rules_loaded("zircolite", "  4,319 rules loaded") == {"loaded": 4319}
         assert tool_benchmark.rules_loaded("zircolite", "  1 rule loaded") == {"loaded": 1}
         assert tool_benchmark.rules_loaded("zircolite", "INFO [+] 4319 rules loaded") == {"loaded": 4319}
@@ -341,9 +376,33 @@ class TestToolBenchmarkCommands:
         command, _, _ = tool_benchmark.chainsaw_command(with_rules, tmp_path)
         assert command[command.index("-r") + 1] == str((tmp_path / "rules").resolve())
 
+    def test_rsigma_runs_once_for_all_evtx_files(self, tool_benchmark, tmp_path):
+        events = tmp_path / "events"
+        for name in ("b.evtx", "sub/a.EVTX", "notes.txt", ".hidden/c.evtx"):
+            (events / name).parent.mkdir(parents=True, exist_ok=True)
+            (events / name).write_bytes(b"")
+        args = tool_benchmark.parse_arguments(["--events", str(events), "--rsigma", str(tmp_path / "rsigma"),
+                                               "--rsigma-sigma", str(tmp_path / "sigma")])
+        command, cwd, output = tool_benchmark.rsigma_command(args, tmp_path)
+        assert [command[i + 1] for i, part in enumerate(command) if part == "--event"] == [
+            f"@{(events / 'b.evtx').resolve()}", f"@{(events / 'sub/a.EVTX').resolve()}"]
+        assert command[command.index("--output") + 1] == str(output)
+        assert cwd == tmp_path.resolve()
+        assert command[1:3] == ["engine", "eval"]
+        assert command[command.index("--pipeline") + 1] == str(tmp_path / "rsigma" / "pipeline.yml")
+
+    def test_rsigma_refuses_a_directory_without_evtx_files(self, tool_benchmark, tmp_path):
+        (tmp_path / "notes.txt").touch()
+        with pytest.raises(SystemExit) as refused:
+            tool_benchmark.parse_arguments(["--events", str(tmp_path), "--only", "rsigma",
+                                            "--rsigma", "rsigma", "--rsigma-sigma", "sigma"])
+        assert refused.value.code == 2
+
     @pytest.mark.parametrize("argv", [
         ["--chainsaw", "chainsaw", "--chainsaw-sigma", "sigma"],
         ["--chainsaw", "chainsaw", "--chainsaw-mapping", "map.yml"],
+        ["--rsigma", "rsigma"],
+        ["--only", "rsigma"],
         ["--idle-cores", "0"],
         ["--runs", "0"],
         ["--warmup", "-1"],
@@ -352,6 +411,105 @@ class TestToolBenchmarkCommands:
         with pytest.raises(SystemExit) as refused:
             tool_benchmark.parse_arguments(["--events", str(tmp_path), *argv])
         assert refused.value.code == 2
+
+
+class TestToolBenchmarkRSigmaSetup:
+    def test_pipeline_separates_sysmon_and_security_and_routes_powershell(self, tool_benchmark):
+        routes = tool_benchmark.rsigma_routes()
+        items = {item["id"]: item for item in tool_benchmark.rsigma_pipeline(*routes)["transformations"]}
+        sysmon = tool_benchmark.SYSMON_CHANNEL
+        assert items["category_process_creation"]["conditions"] == {"Channel": sysmon}
+        assert items["event_process_creation"]["conditions"] == {"EventID": "1"}
+        assert items["category_process_creation_4688"]["conditions"] == {"Channel": "Security"}
+        assert items["event_process_creation_4688"]["conditions"] == {"EventID": "4688"}
+        assert items["audit_fields"]["mapping"]["Image"] == "NewProcessName"
+        assert items["audit_fields"]["rule_conditions"] == items["event_process_creation_4688"]["rule_conditions"]
+        assert items["category_registry_add"]["conditions"] == {"Channel": sysmon, "EventType": "CreateKey"}
+        assert items["event_registry_event"]["conditions"] == {"EventID": ["12", "13", "14"]}
+        assert items["category_ps_script"]["conditions"] == {
+            "Channel": ["Microsoft-Windows-PowerShell/Operational", "PowerShellCore/Operational"]}
+        assert items["event_ps_script"]["conditions"] == {"EventID": "4104"}
+        for source in ("ps_classic_start", "ps_classic_provider_start", "ps_classic_script", "powershell-classic"):
+            assert items[f"data_{source}"]["mapping"]["Data"] == ["Data.#text", "Data"]
+        assert items["service_security"]["conditions"] == {"Channel": "Security"}
+        assert items["service_security"]["rule_conditions"] == [
+            {"type": "logsource", "product": "windows", "service": "security"}]
+
+    def test_only_routable_windows_detection_rules_are_staged(self, tool_benchmark, tmp_path):
+        sigma = tmp_path / "rules"
+        kept = write_sigma_rule(sigma / "windows" / "proc.yml")
+        write_sigma_rule(sigma / "windows" / "service.yml", PROCESS_RULE.replace(
+            "category: process_creation", "service: security"))
+        write_sigma_rule(sigma / "windows" / "bare.yml", PROCESS_RULE.replace("    category: process_creation\n", ""))
+        write_sigma_rule(sigma / "windows" / "access.yml", PROCESS_RULE.replace("process_creation", "file_access"))
+        write_sigma_rule(sigma / "windows" / "unknown.yml", PROCESS_RULE.replace(
+            "category: process_creation", "service: no-such-channel"))
+        write_sigma_rule(sigma / "linux" / "proc.yml", PROCESS_RULE.replace("windows", "linux"))
+        write_sigma_rule(sigma / "windows" / "correlation.yml", "title: C\ncorrelation:\n    type: event_count\n")
+        write_sigma_rule(sigma / "windows" / "twice.yml", f"{PROCESS_RULE}---\n{PROCESS_RULE}")
+        write_sigma_rule(sigma / "windows" / "broken.yml", "title: [unclosed\n")
+        write_sigma_rule(sigma / ".github" / "workflow.yml", PROCESS_RULE)
+        given = tool_benchmark.stage_rsigma_rules([sigma], tmp_path / "staged", *tool_benchmark.rsigma_routes())
+        assert given["staged"] == 3 and given["audit_variants"] == 1
+        assert given["skipped"] == {"category not routed": 1, "not a Windows rule": 1, "not a detection rule": 1,
+                                    "service not routed": 1, "several documents": 1, "unreadable": 1}
+        copy = tmp_path / "staged" / "0-rules" / "windows" / "proc.yml"
+        assert copy.read_text(encoding="utf-8") == kept.read_text(encoding="utf-8")
+        audit = tmp_path / "staged" / "audit" / "0-rules" / "windows" / "proc.yml"
+        variant = tool_benchmark.yaml.safe_load(audit.read_text(encoding="utf-8"))
+        assert variant["logsource"]["category"] == tool_benchmark.AUDIT_CATEGORY
+        variant["logsource"]["category"] = "process_creation"
+        assert variant == tool_benchmark.yaml.safe_load(PROCESS_RULE)
+
+    def test_no_routable_rule_stops_the_benchmark(self, tool_benchmark, tmp_path):
+        sigma = tmp_path / "sigma"
+        write_sigma_rule(sigma / "linux.yml", PROCESS_RULE.replace("windows", "linux"))
+        (tmp_path / "events.evtx").touch()
+        args = tool_benchmark.parse_arguments(["--events", str(tmp_path), "--rsigma", str(tmp_path / "rsigma"),
+                                               "--rsigma-sigma", str(sigma)])
+        out = tmp_path / "out"
+        out.mkdir()
+        with pytest.raises(RuntimeError, match="no Sigma rule"):
+            tool_benchmark.prepare_rsigma(args, out)
+
+    def test_rsigma_rejects_an_incomplete_output(self, tool_benchmark, tmp_path, monkeypatch):
+        def truncated_run(command, console, **kwargs):
+            Path(command[command.index("--output") + 1]).write_text('{"rule_id":"p"}\n')
+            console.write_text("Processed 3 EVTX records, 2 matches.")
+            return 0, 1.0, 1024, "process-tree", 0
+
+        monkeypatch.setattr(tool_benchmark, "load_run_sampled", lambda: truncated_run)
+        monkeypatch.setattr(tool_benchmark, "tool_version", lambda *args: "0.31.0")
+        write_sigma_rule(tmp_path / "sigma" / "proc.yml")
+        with pytest.raises(RuntimeError, match="RSigma EVTX summary"):
+            tool_benchmark.main(["--only", "rsigma", "--rsigma", "rsigma", "--rsigma-sigma", str(tmp_path / "sigma"),
+                                 "--events", str(FIXTURES / "sample_bitsadmin.evtx")])
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="the fake tool is a shebang script")
+    def test_only_rsigma_skips_other_tools_and_their_version_probes(self, tool_benchmark, tmp_path, monkeypatch):
+        events = tmp_path / "events"
+        events.mkdir()
+        for name in ("a.evtx", "b.evtx"):
+            (events / name).touch()
+        sigma = tmp_path / "sigma"
+        write_sigma_rule(sigma / "proc.yml")
+        rsigma = write_fake_tool(tmp_path / "rsigma", FAKE_RSIGMA)
+        report = tmp_path / "report.json"
+        monkeypatch.setattr(tool_benchmark, "zircolite_prefix", lambda args: pytest.fail("unexpected Zircolite"))
+        argv = ["--only", "rsigma", "--rsigma", str(rsigma), "--rsigma-sigma", str(sigma),
+                "--events", str(events), "--report", str(report), "--runs", "2", "--warmup", "1",
+                "--hayabusa", str(tmp_path / "missing"), "--zircolite-ruleset", str(tmp_path / "missing")]
+        assert tool_benchmark.main(argv) == 0
+        data = json.loads(report.read_text())
+        assert list(data["tools"]) == ["rsigma"]
+        result = data["tools"]["rsigma"]
+        assert result["version"] == "0.31.0" and len(result["runs"]) == 2
+        assert result["rules_loaded"] == {"loaded": 2}
+        assert result["rules_given"] == {"staged": 1, "audit_variants": 1, "skipped": {}}
+        assert (result["detections"], result["rules_matched"]) == (2, 1)
+        assert all(run["records"] == 3 for run in result["runs"])
+        assert "zircolite_ruleset_sha256" not in data["sources"]
+        assert "hayabusa_rules" not in data["sources"]
 
 
 class TestToolBenchmarkIdleGate:

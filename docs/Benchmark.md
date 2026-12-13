@@ -1,19 +1,23 @@
 # Benchmark
 
 Zircolite finished both Windows EVTX scans fastest and used the least CPU time.
-Its ten workers also used the most memory. Chainsaw used the least on one
-channel (375 MiB) and Hayabusa on eleven (806 MiB).
+Its ten workers and parent process used the most memory. [RSigma on `main`](#rsigma-on-main)
+finished second on both scans and used the least memory, 203 MiB on one
+channel and 298 MiB on eleven.
 
-![Median wall time by tool on one and eleven channels. Zircolite took 2.9 s and 16.9 s. The tables below give all results.](pics/benchmark.svg)
+![Median wall time on one and eleven channels. Zircolite took 2.9 s and 16.9 s. RSigma took 4.9 s and 31.7 s. The tables below give all results.](pics/benchmark.svg)
 
 ## Results
 
 These December 2026 measurements used the same logs and 10-core Apple M1 Max.
-Each tool ran with its own rules, so detection counts alone cannot tell you
-which tool has better coverage. Only Zircolite was rerun after the optimizations.
+RSigma ran separately on December 13. The Zircolite, Hayabusa and Chainsaw
+figures come from the earlier comparison. Each tool used its own rules, so
+detection counts alone cannot tell you which tool has better coverage.
 
-Times are medians of three runs after one warm-up. Wall time includes startup,
-with the range in parentheses. CPU time and peak memory include all workers.
+Times and peak memory are medians of three runs after one warm-up. Each run
+began after three seconds with less than one core busy. Wall time includes
+startup, with the range in parentheses. CPU time and peak resident memory
+(RSS) include the parent process and all workers.
 
 ### One channel
 
@@ -23,8 +27,9 @@ Zircolite kept 452,554 after filtering.
 | Tool | Wall time (s) | CPU (s) | Peak RSS (MiB) | Detections | Rules matched |
 |---|---:|---:|---:|---:|---:|
 | Zircolite | **2.9** (2.9–3.0) | **20.7** | 1,600 | 162,224 | 108 |
+| RSigma 0.31.0 (`main`) | 4.9 (4.89–4.95) | 33.1 | **203** | 162,225 | 109 |
 | Hayabusa 4.5.2 | 19.9 (19.9–20.0) | 98.6 | 460 | 589,555 | 134 |
-| Chainsaw 2.18.1 | 48.1 (47.1–54.4) | 429.6 | **375** | 41,548 | 100 |
+| Chainsaw 2.18.1 | 48.1 (47.1–54.4) | 429.6 | 375 | 41,548 | 100 |
 
 ### Eleven channels
 
@@ -34,11 +39,66 @@ file (13.3 GiB). Zircolite kept 1,720,383 after filtering.
 | Tool | Wall time (s) | CPU (s) | Peak RSS (MiB) | Detections | Rules matched |
 |---|---:|---:|---:|---:|---:|
 | Zircolite | **16.9** (16.8–17.3) | **141.6** | 2,559 | 264,200 | 124 |
-| Hayabusa 4.5.2 | 102.2 (101.1–102.5) | 639.7 | **806** | 703,920 | 182 |
+| RSigma 0.31.0 (`main`) | 31.7 (31.3–31.8) | 244.2 | **298** | 264,252 | 126 |
+| Hayabusa 4.5.2 | 102.2 (101.1–102.5) | 639.7 | 806 | 703,920 | 182 |
 | Chainsaw 2.18.1 | 179.2 (179.1–185.2) | 1,623.8 | 1,173 | 122,997 | 83 |
 
 Hayabusa's default channel filter can miss events in mixed-channel files.
 With `-A`, it took 109.6 s and found 711,188 detections from 211 rules.
+
+## RSigma on main
+
+The RSigma binary reported version 0.31.0. The benchmark used
+[`main` at `5727894`](https://github.com/timescale/rsigma/commit/57278948b3edaee296c04e8fbe648ac07e6f2b2e)
+and [SigmaHQ rules at `5fe667d`](https://github.com/SigmaHQ/sigma/commit/5fe667d1135e87fd0172173004ef7de4199927e4).
+One `engine eval` invocation per dataset processed all its EVTX files with
+parallel decoding. Timing included rule loading, evaluation and NDJSON
+output without full event payloads.
+
+Before timing, the script selected 2,863 Windows detection rules and built
+the field mappings. For 1,426 process creation rules, it kept the Sysmon
+event 1 version and added a variant for Security event 4688. This brought
+the total to 4,289 loaded rules. Both variants share a Sigma ID and count
+as one matched rule.
+
+<details>
+<summary>All six timed RSigma runs</summary>
+
+| Dataset | Run | Wall time (s) | CPU (s) | Peak RSS (MiB) |
+|---|---:|---:|---:|---:|
+| HANCITOR | 1 | 4.95 | 33.4 | 201.5 |
+| HANCITOR | 2 | 4.91 | 33.1 | 203.1 |
+| HANCITOR | 3 | 4.89 | 33.1 | 203.7 |
+| T001 | 1 | 31.65 | 244.4 | 292.7 |
+| T001 | 2 | 31.33 | 240.4 | 304.1 |
+| T001 | 3 | 31.76 | 244.2 | 298.3 |
+
+RSigma processed every record in both datasets. Detection and matched-rule
+counts stayed the same across all passes for each dataset. The summary
+tables and chart use medians calculated before rounding.
+
+</details>
+
+### Reproduce the RSigma runs
+
+Use local checkouts of the revisions above at `/opt/rsigma` and `/opt/sigma`.
+From the Zircolite checkout, build RSigma once with Cargo's release profile.
+Run the second command once per dataset, replacing `/path/to/corpus` with
+its directory. `--only rsigma` skips the other tools and their version checks.
+
+```sh
+(cd /opt/rsigma && cargo build --locked --release -p rsigma --all-features)
+
+python tools/tool-benchmark.py --events /path/to/corpus --only rsigma \
+  --rsigma /opt/rsigma/target/release/rsigma --rsigma-sigma /opt/sigma/rules \
+  --rsigma-sigma /opt/sigma/rules-emerging-threats \
+  --rsigma-sigma /opt/sigma/rules-threat-hunting --runs 3 --warmup 1 --idle-cores 1
+```
+
+The script prints the summary and the path to the JSON report. Use
+`--report` to choose a different file for each dataset. See the
+[benchmark tool guide](https://github.com/wagga40/Zircolite/tree/master/tools#tool-benchmarkpy)
+for the complete comparison command.
 
 ## EVTX prefilter and worker memory
 
@@ -89,11 +149,11 @@ flattening kernel. Both benchmarks sampled process-tree memory every 20 ms.
 | Tool | Rules loaded | Rule source |
 |---|---:|---|
 | Zircolite | 4,529 | `rules_windows_merged.json` from SigmaHQ `5fe667d` |
+| [RSigma](#rsigma-on-main) | 4,289 | 2,863 Windows rules from SigmaHQ `5fe667d` plus 1,426 Security variants |
 | [Hayabusa](https://github.com/Yamato-Security/hayabusa) | 4,691 | hayabusa-rules `c09d0a4` |
 | [Chainsaw](https://github.com/WithSecureLabs/chainsaw) | 3,641 | Built-in rules and mapped SigmaHQ `5fe667d` rules |
 
-Run each command once per input directory. See the [benchmark tools](https://github.com/wagga40/Zircolite/tree/master/tools)
-for the options to include the other tools.
+Run each Zircolite command once per input directory.
 
 ```sh
 # Time Zircolite on the same input three times

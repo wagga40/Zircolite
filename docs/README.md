@@ -43,6 +43,14 @@ The default `rules/rules_windows_merged.json` covers Windows with or without Sys
 For Linux use `--ruleset rules/rules_linux.json`. For your own Sigma rules, pass a YAML
 file or directory to `--ruleset`. See [rulesets and updates](Usage.md#rulesets-and-rules).
 
+## Windows EVTX benchmark
+
+On a 10-core Apple M1 Max, Zircolite scanned 454,806 events in **2.9 s** and
+1,868,682 events in **16.9 s**. RSigma took **4.9 s** and **31.7 s** and used
+the least memory of the four tools, peaking at 203 MiB and 298 MiB.
+See the [full comparison](Benchmark.md#results) and the
+[RSigma measurements and setup](Benchmark.md#rsigma-on-main).
+
 ## Contents
 
 | Page | Covers |
@@ -51,7 +59,7 @@ file or directory to `--ruleset`. See [rulesets and updates](Usage.md#rulesets-a
 | [Advanced](Advanced.md) | Field transforms, large datasets, filtering, templates |
 | [Zircolite Viewer](Viewer.md) | Packages and the offline browser viewer |
 | [Internals](Internals.md) | Architecture, rule execution, the package pipeline, SQLite behaviour, packaging |
-| [Benchmark](Benchmark.md) | Speed and memory use on Windows logs for Zircolite, Hayabusa and Chainsaw |
+| [Benchmark](Benchmark.md) | Wall time, CPU time, peak memory and detections for Zircolite, RSigma, Hayabusa and Chainsaw |
 
 Contributing, building and releasing are covered in
 [CONTRIBUTING.md](https://github.com/wagga40/Zircolite/blob/master/CONTRIBUTING.md).

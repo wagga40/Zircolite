@@ -199,10 +199,29 @@ apart from builds and test runs.
 
 ## tool-benchmark.py
 
-Times Zircolite against [Hayabusa](https://github.com/Yamato-Security/hayabusa) and
-[Chainsaw](https://github.com/WithSecureLabs/chainsaw) on the same logs. Each tool
-uses its own defaults and rules. See [the benchmark](../docs/Benchmark.md) for
-results and caveats.
+Times Zircolite, [Hayabusa](https://github.com/Yamato-Security/hayabusa),
+[Chainsaw](https://github.com/WithSecureLabs/chainsaw) and
+[RSigma](https://github.com/timescale/rsigma) on the same logs. Each tool uses
+its own rules. See [the benchmark](../docs/Benchmark.md) for results and caveats.
+
+By default the script runs Zircolite and any other tools you specify. Use
+`--only` to run a single tool and skip all other version checks and scans.
+To reproduce the [December RSigma runs](../docs/Benchmark.md#rsigma-on-main),
+use RSigma `5727894` in `/opt/rsigma` and SigmaHQ `5fe667d` in `/opt/sigma`.
+Build once, then run the benchmark on each input directory.
+
+```sh
+(cd /opt/rsigma && cargo build --locked --release -p rsigma --all-features)
+pdm run python tools/tool-benchmark.py --events /path/to/evtx --only rsigma \
+    --rsigma /opt/rsigma/target/release/rsigma \
+    --rsigma-sigma /opt/sigma/rules \
+    --rsigma-sigma /opt/sigma/rules-emerging-threats \
+    --rsigma-sigma /opt/sigma/rules-threat-hunting \
+    --idle-cores 1
+```
+
+To compare all four tools in a single session, omit `--only` and supply
+the paths for each tool.
 
 ```sh
 pdm run python tools/tool-benchmark.py --events /path/to/evtx \
@@ -213,6 +232,10 @@ pdm run python tools/tool-benchmark.py --events /path/to/evtx \
     --chainsaw-sigma /opt/sigma/rules-threat-hunting \
     --chainsaw-rules /opt/chainsaw/rules \
     --chainsaw-mapping /opt/chainsaw/mappings/sigma-event-logs-all.yml \
+    --rsigma /opt/rsigma/target/release/rsigma \
+    --rsigma-sigma /opt/sigma/rules \
+    --rsigma-sigma /opt/sigma/rules-emerging-threats \
+    --rsigma-sigma /opt/sigma/rules-threat-hunting \
     --idle-cores 1
 ```
 
@@ -224,7 +247,16 @@ pdm run python tools/tool-benchmark.py --events /path/to/evtx \
   current rules; the script never does.
 - Chainsaw needs a mapping file and at least one of `--chainsaw-sigma` (repeatable) and
   `--chainsaw-rules`.
-- Hayabusa and Chainsaw are optional. `--runs` (default 3) timed passes follow `--warmup`
+- RSigma needs an EVTX build with flat fields and repeated `--event` support
+  (Git `main` at `5727894`) and at least one `--rsigma-sigma` directory. Each pass
+  runs `engine eval` once for all visible EVTX files. Before timing, the script
+  stages Windows detection rules and builds a pipeline from pySigma's Sysmon
+  and Windows mappings. Process creation rules get separate Sysmon 1 and
+  Security 4688 variants with a shared rule ID. The pipeline uses text event
+  IDs for exact lookups and reads classic PowerShell data from `Data.#text`
+  or `Data`. The report lists the original rule count, extra variants,
+  skipped rules by reason and records processed.
+- `--runs` (default 3) timed passes follow `--warmup`
   (default 1) unrecorded ones. The tools are interleaved and their order rotates every
   pass.
 - `--idle-cores N` makes each run wait until the machine has used fewer than N cores for
@@ -238,10 +270,10 @@ the run: the machine's CPU time minus the run's and the script's own, which also
 what the system does on the run's behalf, such as starting its processes. Detections and
 distinct rules matched are counted after each run, outside the timed region; a tool whose
 count changes between passes stops the benchmark. The JSON report also names each
-tool's version, the rules it says it loaded, the commit of the Hayabusa and Sigma rule
-checkouts, and Zircolite's commit with its ruleset's SHA-256. It lands in the system
-temporary directory unless `--report` names a path, and a markdown table is printed at
-the end.
+tool's version, the rules it says it loaded, the Git revisions of the selected
+rule and RSigma checkouts, and Zircolite's commit and ruleset SHA-256 when
+included. The script prints a Markdown table and writes the JSON report to
+the system temporary directory unless `--report` names a path.
 
 ## sigma-regression.py
 
