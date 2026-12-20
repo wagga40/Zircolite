@@ -726,15 +726,25 @@ class TestTask2BOptimizations:
         assert zip_a.read_bytes() == zip_b.read_bytes()
 
     @pytest.mark.parametrize(("file_size", "compress_size", "header_offset"), [
-        (zipfile.ZIP64_LIMIT, 100, 0),
-        (100, zipfile.ZIP64_LIMIT, 0),
-        (100, 50, zipfile.ZIP64_LIMIT),
+        (zipfile.ZIP64_LIMIT + 1, 100, 0),
+        (100, zipfile.ZIP64_LIMIT + 1, 0),
+        (100, 50, zipfile.ZIP64_LIMIT + 1),
     ])
     def test_zip64_local_header_emits_extra_field(self, tmp_path, file_size, compress_size, header_offset):
         import struct
 
         archive_path = tmp_path / "synthetic.zip"
         with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            _, boundary_zip64 = package._zip_info_for_raw(
+                archive,
+                "data/events.parquet.0000.js",
+                file_size=zipfile.ZIP64_LIMIT,
+                compress_size=zipfile.ZIP64_LIMIT,
+                crc=0x12345678,
+                header_offset=zipfile.ZIP64_LIMIT,
+            )
+            assert boundary_zip64 is False
+
             zinfo, local_zip64 = package._zip_info_for_raw(
                 archive,
                 "data/events.parquet.0000.js",
@@ -751,6 +761,46 @@ class TestTask2BOptimizations:
             extra = header[30 + name_len : 30 + name_len + extra_len]
             tag, size, unpacked_fsize, unpacked_csize = struct.unpack("<HHQQ", extra)
             assert (tag, size, unpacked_fsize, unpacked_csize) == (1, 16, file_size, compress_size)
+
+    def test_zip_info_for_raw_works_on_python_312_zipinfo_shape(self, tmp_path, monkeypatch):
+        class Py312ZipInfo:
+            __slots__ = (
+                "CRC", "compress_size", "compress_type", "date_time", "external_attr",
+                "file_size", "filename", "flag_bits", "header_offset",
+            )
+
+            def __init__(self, filename, date_time=(1980, 1, 1, 0, 0, 0)):
+                self.filename = filename
+                self.date_time = date_time
+                self.flag_bits = 0
+                self.compress_type = zipfile.ZIP_STORED
+                self.external_attr = 0
+                self.file_size = 0
+                self.compress_size = 0
+                self.CRC = 0
+                self.header_offset = 0
+
+        monkeypatch.setattr(zipfile, "ZipInfo", Py312ZipInfo)
+        archive_path = tmp_path / "py312.zip"
+        with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+            zinfo, local_zip64 = package._zip_info_for_raw(
+                archive,
+                "data/events.parquet.0000.js",
+                file_size=123,
+                compress_size=45,
+                crc=0xABCDEF01,
+                header_offset=0,
+                date_time=(2024, 6, 15, 10, 30, 0),
+            )
+            assert local_zip64 is False
+            assert zinfo.date_time == (2024, 6, 15, 10, 30, 0)
+            assert zinfo.compress_type == zipfile.ZIP_DEFLATED
+            assert zinfo.external_attr == 0o600 << 16
+            assert (zinfo.file_size, zinfo.compress_size, zinfo.CRC, zinfo.header_offset) == (123, 45, 0xABCDEF01, 0)
+            dir_info, _ = package._zip_info_for_raw(
+                archive, "data/", file_size=0, compress_size=0, crc=0, header_offset=0,
+            )
+            assert dir_info.external_attr == (0o40775 << 16) | 0x10
 
     def test_cleanup_spools_option_controls_deletion(self, spool, tmp_path):
         def make_part(target_spool):
@@ -824,6 +874,37 @@ class TestTask2BOptimizations:
                 with package._watched(conn, None, "Writing"):
                     shutdown.request_shutdown()
                     time.sleep(0.35)
+            assert conn.interrupted is True
+        finally:
+            shutdown.reset_shutdown_state()
+
+    def test_watched_keeps_polling_shutdown_after_progress_error(self):
+        import time
+
+        from zircolite import shutdown
+
+        class FlakyProgressConnection:
+            def __init__(self):
+                self.interrupted = False
+                self.progress_calls = 0
+
+            def interrupt(self):
+                self.interrupted = True
+
+            def query_progress(self):
+                self.progress_calls += 1
+                raise duckdb.InvalidInputException("no progress")
+
+        conn = FlakyProgressConnection()
+        reported = []
+        shutdown.reset_shutdown_state()
+        try:
+            with pytest.raises(PackageError, match="interrupted"):
+                with package._watched(conn, lambda *args: reported.append(args), "Writing"):
+                    time.sleep(0.3)
+                    shutdown.request_shutdown()
+                    time.sleep(0.35)
+            assert conn.progress_calls == 1
             assert conn.interrupted is True
         finally:
             shutdown.reset_shutdown_state()

@@ -261,7 +261,7 @@ def _watched(connection: duckdb.DuckDBPyConnection, report: Reporter | None, lab
     interrupted = False
 
     def poll() -> None:
-        nonlocal interrupted
+        nonlocal interrupted, report
         while not stop.wait(0.2):
             if is_shutdown_requested():
                 interrupted = True
@@ -272,7 +272,8 @@ def _watched(connection: duckdb.DuckDBPyConnection, report: Reporter | None, lab
                 try:
                     value = connection.query_progress()
                 except duckdb.Error:
-                    return
+                    report = None
+                    continue
                 if value >= 0:
                     report(label, int(value * 10), 1000)
 
@@ -600,20 +601,18 @@ def _zip_info_for_raw(
     header_offset: int,
     date_time: tuple[int, int, int, int, int, int] | None = None,
 ) -> tuple[zipfile.ZipInfo, bool]:
-    zinfo = zipfile.ZipInfo(entry)._for_archive(archive)  # type: ignore[attr-defined]
-    if date_time is not None:
-        zinfo.date_time = date_time
+    zinfo = zipfile.ZipInfo(entry, date_time=date_time if date_time is not None else _archive_date_time())
     zinfo.flag_bits &= 0x800
     zinfo.compress_type = zipfile.ZIP_DEFLATED
-    zinfo.compress_level = archive.compresslevel
+    zinfo.external_attr = (0o40775 << 16) | 0x10 if entry.endswith("/") else 0o600 << 16
     zinfo.file_size = file_size
     zinfo.compress_size = compress_size
     zinfo.CRC = crc
     zinfo.header_offset = header_offset
     local_zip64 = (
-        file_size >= zipfile.ZIP64_LIMIT
-        or compress_size >= zipfile.ZIP64_LIMIT
-        or header_offset >= zipfile.ZIP64_LIMIT
+        file_size > zipfile.ZIP64_LIMIT
+        or compress_size > zipfile.ZIP64_LIMIT
+        or header_offset > zipfile.ZIP64_LIMIT
     )
     return zinfo, local_zip64
 
