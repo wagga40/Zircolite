@@ -288,9 +288,10 @@ export class QueryScheduler {
 
   private async collect(sql: string, keep = true, cancelled: () => boolean = () => false): Promise<Record<string, unknown>[]> {
     const reader = await this.conn.send(sql);
+    if (cancelled()) throw new Superseded();
     const out: Record<string, unknown>[] = [];
     for await (const batch of reader) {
-      if (cancelled()) break;
+      if (cancelled()) throw new Superseded();
       if (!keep) continue;
       if (batch.schema?.fields && typeof batch.getChildAt === 'function' && typeof batch.numRows === 'number') {
         const fields = batch.schema.fields;
@@ -323,6 +324,7 @@ export class QueryScheduler {
         }
       }
     }
+    if (cancelled()) throw new Superseded();
     return out;
   }
 

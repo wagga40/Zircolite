@@ -290,6 +290,64 @@ describe('plain', () => {
     expect(yielded).toBe(1);
   });
 
+  it('throws Superseded on mid-stream cancel during metadata reads without poisoning text/field caches', async () => {
+    const sent: string[] = [];
+    let sizeCalls = 0;
+    let groupCalls = 0;
+    let colSizeCalls = 0;
+    let scheduler: QueryScheduler;
+    const textPred = `_zl_uid IN (SELECT _zl_uid FROM fulltext WHERE contains(_zl_text, lower('alpha')))`;
+    const fieldPred = `_zl_uid IN (SELECT _zl_uid FROM events WHERE contains(lower("CommandLine"), lower('50_off')))`;
+    const sender: Sender = {
+      async send(sql: string) {
+        sent.push(sql);
+        if (sql.includes("parquet_metadata('text.parquet')") && sql.includes('total_uncompressed_size')) {
+          const call = ++sizeCalls;
+          return (async function* () {
+            if (call === 1) scheduler.cancel('t1');
+            yield { toArray: () => [{ toJSON: () => ({ b: 64 * 1024 * 1024 }) }] };
+          })();
+        }
+        if (sql.includes("parquet_metadata('text.parquet')") && sql.includes('stats_min_value')) {
+          const call = ++groupCalls;
+          return (async function* () {
+            if (call === 1) scheduler.cancel('t2');
+            yield { toArray: () => [{ toJSON: () => ({ first: 0 }) }] };
+            yield { toArray: () => [{ toJSON: () => ({ first: 100 }) }] };
+          })();
+        }
+        if (sql.includes("parquet_metadata('events.parquet')") && sql.includes('total_uncompressed_size')) {
+          const call = ++colSizeCalls;
+          return (async function* () {
+            if (call === 1) scheduler.cancel('f1');
+            yield { toArray: () => [{ toJSON: () => ({ c: 'CommandLine', b: 1e9 }) }] };
+          })();
+        }
+        if (sql.includes("parquet_metadata('events.parquet')") && sql.includes('stats_min_value')) {
+          return (async function* () {
+            yield { toArray: () => [{ toJSON: () => ({ first: 0 }) }] };
+          })();
+        }
+        return (async function* () {})();
+      },
+      async cancelSent() {
+        return true;
+      },
+    };
+    scheduler = new QueryScheduler(sender);
+    await expect(scheduler.rows(`SELECT 1 WHERE ${textPred}`, { lane: 't1' })).rejects.toSatisfy(isSuperseded);
+    await expect(scheduler.rows(`SELECT 1 WHERE ${textPred}`, { lane: 't2' })).rejects.toSatisfy(isSuperseded);
+    await scheduler.rows(`SELECT 1 WHERE ${textPred}`, { lane: 't3' });
+    expect(sizeCalls).toBe(2);
+    expect(groupCalls).toBe(2);
+    expect(sent.filter((sql) => /^INSERT INTO _zl_tm_1/.test(sql))).toHaveLength(1);
+
+    await expect(scheduler.rows(`SELECT 1 WHERE ${fieldPred}`, { lane: 'f1' })).rejects.toSatisfy(isSuperseded);
+    await scheduler.rows(`SELECT 1 WHERE ${fieldPred}`, { lane: 'f2' });
+    expect(colSizeCalls).toBe(2);
+    expect(sent.some((sql) => sql.startsWith('CREATE OR REPLACE TEMP TABLE _zl_fm_1'))).toBe(true);
+  });
+
   it('evicts oldest LRU entries when cached bytes exceed cacheMaxBytes and skips oversized entries', async () => {
     expect(CACHE_MAX_BYTES).toBe(32 * 1024 * 1024);
     const c = fakeConnection();

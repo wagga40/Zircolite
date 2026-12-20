@@ -13,7 +13,7 @@ const WASM_URL = 'https://zircolite.local/duckdb-eh.wasm';
 // DuckDB-WASM takes the instantiateStreaming() path for non-data: URLs. Intercepting
 // this synthetic URL in the worker avoids a 44 MiB base64 round-trip and releases the
 // transferred buffer as soon as the Response is handed off, with zero network access.
-const WASM_SHIM = `"use strict";(()=>{let b=null,w=null;const f=globalThis.fetch;globalThis.addEventListener('message',e=>{const d=e.data;if(d&&typeof d==='object'&&d.__zl_wasm){e.stopImmediatePropagation();b=d.__zl_wasm;if(w){const r=w;w=null;r(b);}}},true);globalThis.fetch=function(u,o){const s=typeof u==='string'?u:u&&u.url;if(s===${JSON.stringify(WASM_URL)}){if(b!==null){const x=b;b=null;return Promise.resolve(new Response(x,{status:200,headers:{'Content-Type':'application/wasm'}}));}return new Promise(r=>{w=x=>{b=null;r(new Response(x,{status:200,headers:{'Content-Type':'application/wasm'}}));};});}return f.call(this,u,o);};})();\n`;
+const WASM_SHIM = `"use strict";(()=>{let b=null,w=null;const f=globalThis.fetch;globalThis.addEventListener('message',e=>{const d=e.data;if(d&&typeof d==='object'&&d.__zl_wasm){e.stopImmediatePropagation();b=d.__zl_wasm;if(w){const r=w;w=null;r(b);}}},true);globalThis.fetch=function(u,o){const s=typeof u==='string'?u:u&&(u.url||u.href);if(s===${JSON.stringify(WASM_URL)}){if(b!==null){const x=b;b=null;return Promise.resolve(new Response(x,{status:200,headers:{'Content-Type':'application/wasm'}}));}return new Promise(r=>{w=x=>{b=null;r(new Response(x,{status:200,headers:{'Content-Type':'application/wasm'}}));};});}return f.call(this,u,o);};})();\n`;
 
 function find(manifest: Pick<Manifest, 'files'>, name: string): PackageFile {
   const file = manifest.files.find((entry) => entry.name === name);

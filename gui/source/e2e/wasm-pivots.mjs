@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 import { createDuckDB, NODE_RUNTIME, VoidLogger } from '@duckdb/duckdb-wasm/blocking';
 import { createServer } from 'vite';
 
@@ -50,7 +51,11 @@ if (!manifest.files.some((f) => f.kind === 'data' && f.name === 'explore.parquet
 }
 
 // Load the signed package extension synchronously, as the WASM worker does in a browser.
-const extension = read(manifest.files.find((f) => f.name === 'parquet.duckdb_extension.wasm'));
+const extensionFile = manifest.files.find((f) => f.name === 'parquet.duckdb_extension.wasm.gz')
+  ?? manifest.files.find((f) => f.name === 'parquet.duckdb_extension.wasm');
+if (!extensionFile) throw new Error('the package has no Parquet extension');
+const rawExtension = read(extensionFile);
+const extension = extensionFile.name.endsWith('.gz') ? gunzipSync(rawExtension) : rawExtension;
 const repository = 'data:application/wasm;base64,' + extension.toString('base64');
 globalThis.XMLHttpRequest = class {
   open(method, url) {
