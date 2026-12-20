@@ -862,3 +862,17 @@ class TestSliceReaderFastPath:
             reader.read(8)
         with pytest.raises(ValueError):
             reader.readinto(bytearray(8))
+
+    def test_single_chunk_read_advances_position_by_actual_short_read(self, tmp_path):
+        path = _evtx(tmp_path / "short_single.evtx", [(1, 1)])
+        data = path.read_bytes()
+        truncated = data[:HEADER_SIZE + 500]
+        path.write_bytes(truncated)
+        with SliceReader(EvtxSlice(str(path), 0, 1, (0,), 1, 0)) as reader:
+            reader.seek(HEADER_SIZE + 100)
+            chunk = reader.read(8192)
+            assert chunk == truncated[HEADER_SIZE + 100:]
+            assert len(chunk) == 400
+            assert reader.tell() == HEADER_SIZE + 500
+            assert reader.read(8192) == b""
+            assert reader.tell() == HEADER_SIZE + 500

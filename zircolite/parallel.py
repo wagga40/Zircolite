@@ -380,6 +380,7 @@ class MemoryAwareParallelProcessor:
         self._cached_visible_memory: tuple[int, int] | None = None
         self._cached_memory_percent: float | None = None
         self._cached_next_file_mb: float | None = None
+        self._cached_pending_mb: float | None = None
 
     # ------------------------------------------------------------------
     # Memory helpers
@@ -445,15 +446,19 @@ class MemoryAwareParallelProcessor:
         self,
         pending: int = 0,
         next_file_mb: float | None = None,
+        *,
+        pending_mb: float | None = None,
     ) -> bool:
         """Predictive throttle based on the calibrated per-file estimate.
 
         Returns True when submitting one more file would likely push the
         process RSS past the configured memory budget. ``pending`` counts
-        files submitted so recently that RSS cannot include them yet: a
-        refill submits several within microseconds, and checking each against
-        RSS alone would commit all of them on the strength of one estimate.
-        Inert until adaptive calibration has produced an estimate.
+        files submitted so recently that RSS cannot include them yet; when
+        ``pending_mb`` is supplied (or tracked during a refill batch), the
+        projection sums the exact estimates of already-submitted items plus
+        the next queued file instead of multiplying the next file's size by
+        ``pending + 1``. Inert until adaptive calibration has produced an
+        estimate.
         """
         if self._calibrated_memory_per_file_mb is None:
             return False
@@ -472,10 +477,13 @@ class MemoryAwareParallelProcessor:
                 if file_mb is not None and self._calibrated_ratio is not None
                 else self._calibrated_memory_per_file_mb
             )
-            projected_percent = (
-                (used_mb + (pending + 1) * estimate_mb)
-                / total_mb * 100.0
+            effective_pending_mb = pending_mb if pending_mb is not None else self._cached_pending_mb
+            added_mb = (
+                effective_pending_mb + estimate_mb
+                if effective_pending_mb is not None
+                else (pending + 1) * estimate_mb
             )
+            projected_percent = (used_mb + added_mb) / total_mb * 100.0
             return projected_percent > self.config.memory_limit_percent
         except Exception:
             return False
@@ -785,6 +793,7 @@ class MemoryAwareParallelProcessor:
 
                 def _refill(count_throttle: bool) -> None:
                     refilled = 0
+                    pending_mb = 0.0
                     memory_snapshot, percent_snapshot = self._sample_memory_for_throttle()
                     self._cached_visible_memory = memory_snapshot
                     self._cached_memory_percent = percent_snapshot
@@ -794,9 +803,9 @@ class MemoryAwareParallelProcessor:
                             and len(active_futures) < num_workers
                             and not is_shutdown_requested()
                         ):
-                            self._cached_next_file_mb = (
-                                size_by_item.get(file_queue[0], 0) / (1024 * 1024)
-                            )
+                            next_mb = size_by_item.get(file_queue[0], 0) / (1024 * 1024)
+                            self._cached_next_file_mb = next_mb
+                            self._cached_pending_mb = pending_mb
                             if (self.should_throttle()
                                     or self._would_exceed_memory_budget(pending=refilled)):
                                 if count_throttle:
@@ -804,10 +813,15 @@ class MemoryAwareParallelProcessor:
                                 break
                             submit(file_queue.popleft())
                             refilled += 1
+                            if self._calibrated_ratio is not None:
+                                pending_mb += next_mb * self._calibrated_ratio
+                            elif self._calibrated_memory_per_file_mb is not None:
+                                pending_mb += self._calibrated_memory_per_file_mb
                     finally:
                         self._cached_visible_memory = None
                         self._cached_memory_percent = None
                         self._cached_next_file_mb = None
+                        self._cached_pending_mb = None
 
                 last_refill_attempt = time.monotonic()
 

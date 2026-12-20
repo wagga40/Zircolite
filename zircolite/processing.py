@@ -1576,6 +1576,7 @@ def _write_analysis_snapshot(spool_dir: str, rulesets: list[Any] | None, logger:
             for query in dict.fromkeys(queries)
             if query not in sqlscan._NORMALIZED
             or query not in sqlscan._SCANS
+            or sqlscan._NORMALIZED[query] not in sqlscan._SCANS
             or (
                 sqlscan._NORMALIZED[query] not in prefilter._PLANS
                 and sqlscan._NORMALIZED[query] not in prefilter._PENDING_PLANS
@@ -1598,10 +1599,20 @@ def _write_analysis_snapshot(spool_dir: str, rulesets: list[Any] | None, logger:
                     plans_raw[text] = None
                 else:
                     plans_raw[text] = orjson.dumps(prefilter.plan_to_json(plan, text))
-                    if plan.sql not in (query, text) and plan.sql in sqlscan._SCANS:
+                    if plan.sql not in (query, text):
+                        if plan.sql not in sqlscan._SCANS:
+                            sqlscan.scan_query(plan.sql)
                         scans[plan.sql] = sqlscan._SCANS[plan.sql]
             elif text in prefilter._PENDING_PLANS:
-                pending_raw[text] = prefilter._PENDING_PLANS[text]
+                raw = prefilter._PENDING_PLANS[text]
+                pending_raw[text] = raw
+                if raw != b"null" and not raw.startswith(b"[null,"):
+                    decoded = orjson.loads(raw)
+                    plan_sql = decoded[0] if isinstance(decoded, list) and decoded else None
+                    if isinstance(plan_sql, str) and plan_sql not in (query, text):
+                        if plan_sql not in sqlscan._SCANS:
+                            sqlscan.scan_query(plan_sql)
+                        scans[plan_sql] = sqlscan._SCANS[plan_sql]
         path = os.path.join(spool_dir, _ANALYSIS_SNAPSHOT)
         with open(path, "wb") as handle:
             pickle.dump((normalized, scans, plans_raw, pending_raw), handle, protocol=pickle.HIGHEST_PROTOCOL)
@@ -2007,11 +2018,9 @@ def process_parallel_streaming(
             quit_on_error("[red]    [-] Two inputs resolve to the same path; a package needs one part per file[/]",
                           ctx.logger)
 
-    # Pre-parse field mappings once so workers skip redundant disk reads
-    # Parsed once, then deep-copied per worker: _resolve_file_transforms
-    # writes the loaded source back into the transform dicts, so sharing one
-    # object across threads lets a failed read in one worker install the no-op
-    # fallback into a dict another worker is still baking.
+    # Pre-parse field mappings once and share read-only across workers:
+    # StreamingEventProcessor._resolve_file_transforms shallow-copies only
+    # the transform dicts/lists it modifies, avoiding per-file deepcopy.
     raw_config = load_field_mappings(ctx.config)
 
     # Shared mutable state for workers

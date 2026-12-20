@@ -1839,3 +1839,75 @@ class TestTask2AProcessing:
             prefilter._PLANS.update(saved_plans)
             prefilter._PENDING_PLANS.clear()
             prefilter._PENDING_PLANS.update(saved_pending)
+
+    def test_analysis_snapshot_handles_missing_normalized_scan_and_pending_plan_sql(
+        self, tmp_path, test_logger, monkeypatch
+    ):
+        import orjson
+
+        from zircolite import prefilter, sqlscan
+        from zircolite.processing import (
+            _ANALYSIS_SNAPSHOT,
+            _load_analysis_snapshot,
+            _write_analysis_snapshot,
+        )
+
+        monkeypatch.delenv("ZIRCOLITE_ANALYSIS_CACHE", raising=False)
+        query = "SELECT * FROM logs WHERE EventID = 4688 AND CommandLine LIKE '%foo%'"
+        norm = "SELECT * FROM logs WHERE EventID = 4688 AND CommandLine LIKE '%foo%'"
+        plan_sql = "SELECT * FROM logs WHERE CommandLine LIKE '%foo%'"
+        ruleset = [{"title": "Pending", "rule": [query]}]
+        saved_norm = dict(sqlscan._NORMALIZED)
+        saved_scans = dict(sqlscan._SCANS)
+        saved_plans = dict(prefilter._PLANS)
+        saved_pending = dict(prefilter._PENDING_PLANS)
+        try:
+            sqlscan._NORMALIZED.clear()
+            sqlscan._SCANS.clear()
+            prefilter._PLANS.clear()
+            prefilter._PENDING_PLANS.clear()
+
+            # Case 1: query normalized and scanned, but normalized text's scan is missing.
+            alt_query = "SELECT * FROM logs WHERE EventID = 4688 AND CommandLine LIKE '%bar%'"
+            alt_norm = "SELECT * FROM logs WHERE EventID = 4688 AND CommandLine LIKE '%bar%' COLLATE NOCASE"
+            alt_ruleset = [{"title": "MissingNormScan", "rule": [alt_query]}]
+            sqlscan._NORMALIZED[alt_query] = alt_norm
+            sqlscan.scan_query(alt_query)
+            sqlscan._SCANS.pop(alt_norm, None)
+            spool_one = tmp_path / "spool_one"
+            spool_one.mkdir()
+            _write_analysis_snapshot(str(spool_one), alt_ruleset, test_logger)
+            assert (spool_one / _ANALYSIS_SNAPSHOT).is_file()
+            assert alt_norm in sqlscan._SCANS
+
+            # Case 2: entry exists only in _PENDING_PLANS with a distinct plan.sql.
+            sqlscan._NORMALIZED.clear()
+            sqlscan._SCANS.clear()
+            prefilter._PLANS.clear()
+            prefilter._PENDING_PLANS.clear()
+            sqlscan._NORMALIZED[query] = norm
+            sqlscan.scan_query(query)
+            sqlscan.scan_query(norm)
+            plan_raw = orjson.dumps([plan_sql, plan_sql.index("WHERE") + 6, ["literal", ["foo"]], 3])
+            prefilter._PENDING_PLANS[norm] = plan_raw
+            spool_two = tmp_path / "spool_two"
+            spool_two.mkdir()
+            _write_analysis_snapshot(str(spool_two), ruleset, test_logger)
+            assert (spool_two / _ANALYSIS_SNAPSHOT).is_file()
+
+            sqlscan._NORMALIZED.clear()
+            sqlscan._SCANS.clear()
+            prefilter._PLANS.clear()
+            prefilter._PENDING_PLANS.clear()
+            assert _load_analysis_snapshot(str(spool_two)) is True
+            assert plan_sql in sqlscan._SCANS
+            assert prefilter._PENDING_PLANS[norm] == plan_raw
+        finally:
+            sqlscan._NORMALIZED.clear()
+            sqlscan._NORMALIZED.update(saved_norm)
+            sqlscan._SCANS.clear()
+            sqlscan._SCANS.update(saved_scans)
+            prefilter._PLANS.clear()
+            prefilter._PLANS.update(saved_plans)
+            prefilter._PENDING_PLANS.clear()
+            prefilter._PENDING_PLANS.update(saved_pending)

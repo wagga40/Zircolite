@@ -1301,3 +1301,93 @@ class TestSiblingGroupingAndCancellation:
             mock_vm.return_value.available = 160 * 1024 * 1024  # 840 MB used (84%)
             assert processor._would_exceed_memory_budget(next_file_mb=0.1) is False
             assert processor._would_exceed_memory_budget(next_file_mb=10.0) is True
+
+    def test_mixed_size_refill_uses_accumulated_pending_mb(self, test_logger, tmp_path):
+        import threading
+
+        big = tmp_path / "big.json"
+        small = tmp_path / "small.json"
+        big.write_bytes(b"a" * (50 * 1024 * 1024))
+        small.write_bytes(b"b" * (1 * 1024 * 1024))
+
+        processor = MemoryAwareParallelProcessor(
+            config=ParallelConfig(
+                max_workers=2,
+                memory_limit_percent=85.0,
+                adaptive_memory=False,
+                sort_by_size=False,
+            ),
+            logger=test_logger,
+        )
+        processor._calibrated_memory_per_file_mb = 100.0
+        processor._calibrated_ratio = 2.0
+
+        # Direct projection checks: 700 MB used of 1000 MB (limit 850 MB -> 150 MB headroom).
+        with patch("psutil.virtual_memory") as mock_vm:
+            mock_vm.return_value.total = 1000 * 1024 * 1024
+            mock_vm.return_value.available = 300 * 1024 * 1024
+            # After 60 MB slice (120 MB est), a 1 MB remainder (2 MB est) still fits (822 <= 850).
+            assert processor._would_exceed_memory_budget(pending=1, next_file_mb=1.0, pending_mb=120.0) is False
+            # After 60 MB slice (120 MB est), a 20 MB slice (40 MB est) exceeds budget (860 > 850).
+            assert processor._would_exceed_memory_budget(pending=1, next_file_mb=20.0, pending_mb=120.0) is True
+            # After 1 MB remainder (2 MB est), a 60 MB slice (120 MB est) still fits (822 <= 850).
+            assert processor._would_exceed_memory_budget(pending=1, next_file_mb=60.0, pending_mb=2.0) is False
+
+        # Integration check through _refill: first completion is throttled so one slot
+        # empties; next completion sees 2 open slots and checks [small (2 MB est), big (100 MB est)]
+        # in a single refill batch (105 MB headroom -> pending_mb advances from 0.0 to 2.0).
+        seed = tmp_path / "seed.json"
+        seed.write_bytes(b"s" * (1 * 1024 * 1024))
+        blocker = tmp_path / "blocker.json"
+        blocker.write_bytes(b"k" * (1 * 1024 * 1024))
+        gate = threading.Event()
+        seen_pending: list[float | None] = []
+        throttle_calls = 0
+
+        def throttle_once():
+            nonlocal throttle_calls
+            throttle_calls += 1
+            return throttle_calls == 1
+
+        orig_budget = processor._would_exceed_memory_budget
+
+        def spy(pending=0):
+            seen_pending.append(processor._cached_pending_mb)
+            return orig_budget(pending=pending)
+
+        processor.config.max_workers = 3
+        processor.should_throttle = throttle_once
+        processor._would_exceed_memory_budget = spy
+
+        def run_with_refill(path):
+            if path == seed:
+                return 1, None
+            if path == blocker:
+                gate.wait(timeout=2)
+                return 1, None
+            return 1, None
+
+        # Use 5 files so 3 start initially ([seed, blocker, small_seed]); wait — we need
+        # [small, big] in file_queue! Put [blocker, seed, small_seed] initially and [small, big] queued.
+        small_seed = tmp_path / "small_seed.json"
+        small_seed.write_bytes(b"t" * (1 * 1024 * 1024))
+        with patch("psutil.virtual_memory") as mock_vm:
+            mock_vm.return_value.total = 1000 * 1024 * 1024
+            mock_vm.return_value.available = 255 * 1024 * 1024  # 745 MB used -> 105 MB headroom
+            mock_vm.return_value.percent = 74.5
+
+            def worker(path):
+                if path == small_seed:
+                    gate.wait(timeout=2)
+                if path == seed:
+                    processor._calibrated_memory_per_file_mb = 100.0
+                    processor._calibrated_ratio = 2.0
+                    threading.Timer(0.05, gate.set).start()
+                return run_with_refill(path)
+
+            processor.process_files_parallel(
+                [seed, blocker, small_seed, small, big], worker, disable_progress=True
+            )
+
+        assert 0.0 in seen_pending
+        assert 2.0 in seen_pending

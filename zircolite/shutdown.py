@@ -73,6 +73,8 @@ def _sigint_handler(signum, frame):
         "Press Ctrl+C again to force quit.\n"
     )
     with contextlib.suppress(OSError, ValueError):
+        if sys.stderr is None:
+            return
         try:
             fd = sys.stderr.fileno()
         except (AttributeError, ValueError, io.UnsupportedOperation, OSError):
