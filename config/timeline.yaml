@@ -142,7 +142,7 @@ details:
     - {when: {Channel: Security, EventID: [4661, 4662, 4663]}, title: Object access,
        show: [ObjectName, ObjectType, OperationType, ProcessName, AccessMask, SubjectUserName,
               SubjectDomainName, SubjectLogonId]}
-    - {when: {Channel: Security, EventID: [4765, 4766]}, title: SID history added,
+    - {when: {Channel: Security, EventID: [4765, 4766]}, title: SID history added or attempted,
        show: [TargetUserName, SourceUserName, SourceSid, SubjectUserName]}
     - {when: {Channel: Security, EventID: 4768}, title: Kerberos TGT requested,
        show: [TargetUserName, TargetDomainName, IpAddress, Status, TicketEncryptionType, PreAuthType, ServiceName]}

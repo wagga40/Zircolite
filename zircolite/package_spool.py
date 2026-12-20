@@ -526,8 +526,8 @@ class PartWriter:
                     return
 
         forwarder = threading.Thread(target=_forward_stop, name="zircolite-spool-stop", daemon=True)
-        forwarder.start()
         try:
+            forwarder.start()
             futures: dict[Future, int] = {}
             try:
                 with _sigint_held():
@@ -568,7 +568,8 @@ class PartWriter:
                             other.cancel()
         finally:
             stop_done.set()
-            forwarder.join()
+            if forwarder.is_alive():
+                forwarder.join()
             pool.shutdown(wait=True, cancel_futures=True)
             self.record.event_files = [path for index, task in enumerate(tasks)
                                        for path in _range_files(task, results[index])]

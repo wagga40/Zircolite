@@ -1091,7 +1091,7 @@ def process_db_input(
             except (RuntimeError, sqlite3.Error) as e:
                 zircolite_core.metrics.data["status"] = "failed"
                 if file_list is None:
-                    quit_on_error(f"[red]    [-] {e}[/]", ctx.logger)
+                    quit_on_error(f"[red]    [-] {literal(e)}[/]", ctx.logger)
                 ctx.logger.warning(
                     f"[yellow]    [!] Could not load database '{literal(file_name)}': {literal(e)}. Skipping.[/]"
                 )
