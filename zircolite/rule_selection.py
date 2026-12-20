@@ -44,6 +44,10 @@ def _tags(rule: dict[str, Any]) -> list[str]:
     return [str(tag).lower() for tag in tags]
 
 
+def _tag_matches(tags: Iterable[str], pattern_pairs: Iterable[tuple[str, str]]) -> bool:
+    return any(tag == pattern or tag.startswith(prefix) for pattern, prefix in pattern_pairs for tag in tags)
+
+
 def has_tag(rule: dict[str, Any], patterns: Iterable[str]) -> bool:
     """Whether a tag equals a pattern or sits below one at a dot.
 
@@ -51,7 +55,8 @@ def has_tag(rule: dict[str, Any], patterns: Iterable[str]) -> bool:
     Patterns are expected lower case.
     """
     tags = _tags(rule)
-    return any(tag == pattern or tag.startswith(pattern + ".") for pattern in patterns for tag in tags)
+    pattern_pairs = [(pattern, pattern + ".") for pattern in patterns]
+    return _tag_matches(tags, pattern_pairs)
 
 
 def tag_problem(tag: Any) -> str | None:
@@ -121,10 +126,23 @@ def select_rules(rules: list[dict[str, Any]], selection: RuleSelection,
 
     if description := selection.describe():
         logger.info(f"[+] Rule selection: {description}")
-    for flag, patterns in (("--include-tag", selection.include_tags), ("--exclude-tag", selection.exclude_tags)):
-        for pattern in patterns:
-            if not any(has_tag(rule, (pattern,)) for rule in rules):
-                logger.warning(f"[yellow]   [!] {flag} {pattern}: no loaded rule carries this tag[/]")
+    include_pairs = tuple((pattern, pattern + ".") for pattern in selection.include_tags)
+    exclude_pairs = tuple((pattern, pattern + ".") for pattern in selection.exclude_tags)
+    rule_tags_by_id: dict[int, tuple[str, ...]] = {}
+    if include_pairs or exclude_pairs:
+        rule_tags_by_id = {id(rule): tuple(_tags(rule)) for rule in rules}
+        all_prefixes: set[str] = set()
+        for tags in rule_tags_by_id.values():
+            for tag in tags:
+                all_prefixes.add(tag)
+                pos = tag.find(".")
+                while pos != -1:
+                    all_prefixes.add(tag[:pos])
+                    pos = tag.find(".", pos + 1)
+        for flag, patterns in (("--include-tag", selection.include_tags), ("--exclude-tag", selection.exclude_tags)):
+            for pattern in patterns:
+                if pattern not in all_prefixes:
+                    logger.warning(f"[yellow]   [!] {flag} {pattern}: no loaded rule carries this tag[/]")
 
     if selection.rule_filters:
         keep(lambda rule: not title_filtered(rule, selection.rule_filters), "removed by --rulefilter")
@@ -132,9 +150,10 @@ def select_rules(rules: list[dict[str, Any]], selection: RuleSelection,
         floor = RULE_LEVELS.index(selection.min_level)
         keep(lambda rule: level_rank(rule) >= floor, f"below level {selection.min_level} left out")
     if selection.statuses:
-        keep(lambda rule: rule_status(rule) in selection.statuses, "left out by --rule-status")
-    if selection.include_tags:
-        keep(lambda rule: has_tag(rule, selection.include_tags), "left out by --include-tag")
-    if selection.exclude_tags:
-        keep(lambda rule: not has_tag(rule, selection.exclude_tags), "left out by --exclude-tag")
+        status_set = frozenset(selection.statuses)
+        keep(lambda rule: rule_status(rule) in status_set, "left out by --rule-status")
+    if include_pairs:
+        keep(lambda rule: _tag_matches(rule_tags_by_id[id(rule)], include_pairs), "left out by --include-tag")
+    if exclude_pairs:
+        keep(lambda rule: not _tag_matches(rule_tags_by_id[id(rule)], exclude_pairs), "left out by --exclude-tag")
     return kept

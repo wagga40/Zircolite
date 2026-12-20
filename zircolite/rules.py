@@ -16,7 +16,9 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 from collections.abc import Sequence
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -139,6 +141,21 @@ class RulesUpdateError(Exception):
     """The downloaded rules release cannot be installed as it stands."""
 
 
+def _sigma_files_in_dir(directory: Path) -> list[Path]:
+    yml_files: list[Path] = []
+    yaml_files: list[Path] = []
+    for root, _dirs, names in os.walk(directory):
+        root_path = Path(root)
+        for name in names:
+            if name.endswith(".yml"):
+                yml_files.append(root_path / name)
+            elif name.endswith(".yaml"):
+                yaml_files.append(root_path / name)
+    yml_files.sort()
+    yaml_files.sort()
+    return yml_files + yaml_files
+
+
 class RulesUpdater:
     """Install the rulesets published by the Zircolite-Rules-v2 repository.
 
@@ -171,10 +188,28 @@ class RulesUpdater:
             rules_dir: Where to install rulesets (resolved from the install if None)
         """
         self.logger = logger or logging.getLogger(__name__)
-        self.tempFile = f'tmp-rules-{random_suffix(4)}.zip'
-        self.tmpDir = f'tmp-rules-{random_suffix(4)}'
         self.rules_dir = rules_dir if rules_dir is not None else self._install_rules_dir()
+        self._staging_dir: Path | None = None
+        self._default_temp_file = f'tmp-rules-{random_suffix(4)}.zip'
+        self._default_tmp_dir = f'tmp-rules-{random_suffix(4)}'
+        self.tempFile = self._default_temp_file
+        self.tmpDir = self._default_tmp_dir
         self.updated_rulesets: list[str] = []
+
+    def _ensure_staging(self) -> None:
+        if self.tempFile != self._default_temp_file and self.tmpDir != self._default_tmp_dir:
+            return
+        if self._staging_dir is None:
+            parent = Path(self.rules_dir).resolve().parent
+            if parent.is_dir() and os.access(parent, os.W_OK):
+                with suppress(OSError):
+                    self._staging_dir = Path(tempfile.mkdtemp(prefix="tmp-zircolite-rules-", dir=parent))
+            if self._staging_dir is None:
+                self._staging_dir = Path(tempfile.mkdtemp(prefix="tmp-zircolite-rules-"))
+        if self.tempFile == self._default_temp_file:
+            self.tempFile = str(self._staging_dir / "rules.zip")
+        if self.tmpDir == self._default_tmp_dir:
+            self.tmpDir = str(self._staging_dir / "extracted")
 
     def _install_rules_dir(self) -> Path:
         """The ``rules/`` directory a run would read, not the one the shell is in.
@@ -212,14 +247,16 @@ class RulesUpdater:
             disable=is_quiet(),
         )
 
+        self._ensure_staging()
         with progress:
             task_id = progress.add_task(f"Downloading {self.tempFile}", total=total)
             with open(self.tempFile, 'wb') as file:
-                for data in resp.iter_content(chunk_size=1024):
+                for data in resp.iter_content(chunk_size=65536):
                     size = file.write(data)
                     progress.update(task_id, advance=size)
 
     def unzip(self) -> None:
+        self._ensure_staging()
         shutil.unpack_archive(self.tempFile, self.tmpDir, "zip")
 
     def _release_root(self) -> Path:
@@ -408,6 +445,9 @@ class RulesUpdater:
             os.remove(self.tempFile)
         if Path(self.tmpDir).exists():
             shutil.rmtree(self.tmpDir)
+        if self._staging_dir is not None and self._staging_dir.exists():
+            shutil.rmtree(self._staging_dir, ignore_errors=True)
+            self._staging_dir = None
 
     def run(self) -> bool:
         """Download, check and install; False when nothing could be installed."""
@@ -800,11 +840,12 @@ class RulesetHandler:
         documents: list[SigmaCollection] = []
         # Resolved file -> index of the path it was loaded from
         origin: dict[Path, int] = {}
+        origin_by_str: dict[str, int] = {}
         invalid = [0] * len(paths)
         unloadable = [0] * len(paths)
         parsed_yaml = parsed_yaml or {}
         for index, path in enumerate(paths):
-            files = sorted(path.rglob("*.yml")) + sorted(path.rglob("*.yaml")) if path.is_dir() else [path]
+            files = _sigma_files_in_dir(path) if path.is_dir() else [path]
             loaded_path = False
             for file in files:
                 resolved = file.resolve()
@@ -844,6 +885,8 @@ class RulesetHandler:
                     unloadable[index] += 1
                     continue
                 origin[resolved] = index
+                origin_by_str[str(file)] = index
+                origin_by_str[str(resolved)] = index
                 loaded_path = True
             if invalid[index]:
                 self.logger.debug(f"[yellow]    [!] Skipped {invalid[index]} invalid Sigma rule(s)[/]")
@@ -878,7 +921,14 @@ class RulesetHandler:
             task_id = progress.add_task("Converting rules", total=len(rule_collection))
             for rule in rule_collection:
                 rule_path = _rule_path(rule)
-                index = origin.get(Path(rule_path).resolve(), 0) if rule_path else 0
+                if rule_path:
+                    cached_index = origin_by_str.get(rule_path)
+                    if cached_index is None:
+                        cached_index = origin.get(Path(rule_path).resolve(), 0)
+                        origin_by_str[rule_path] = cached_index
+                    index = cached_index
+                else:
+                    index = 0
                 # A rule referenced by a correlation, and not generated on its own,
                 # returns no standalone query; converting it still stores the
                 # predicates the correlation is compiled from. References come
@@ -960,8 +1010,8 @@ class RulesetHandler:
             if ruleset_path.is_file():
                 if ruleset_path.suffix == ".json":
                     try:
-                        with open(ruleset_path, encoding='utf-8') as f:
-                            parsed = json.loads(f.read())
+                        with open(ruleset_path, "rb") as f:
+                            parsed = json.loads(f.read().removeprefix(b"\xef\xbb\xbf"))
                         # A Zircolite ruleset is an array of rule objects. Well-formed
                         # JSON of any other shape reached the rule loop and died on a
                         # bare AttributeError naming neither the file nor the problem.

@@ -1080,18 +1080,30 @@ def _prepare_exports(kinds: set[str], outputs: list[str], time_field: str, logge
     return ExportSpool(directory=str(directory), kinds=tuple(sorted(kinds)), time_field=time_field or "")
 
 
-def _spooled_exports(ctx: ProcessingContext) -> Callable[[str, str, bool], None]:
-    """Writes a row export from the parts the rules filled, in the order they were filled."""
+def _spooled_exports(
+    ctx: ProcessingContext,
+    summaries: list[dict[str, Any]] | None = None,
+    consumers: Counter[str] | None = None,
+) -> Callable[[str, str, bool], None]:
+    """Writes a spooled export from the parts the rules filled, in the order they were filled."""
     def write(kind: str, output: str, append: bool) -> None:
         if ctx.export_errors:
             raise ExportError("; ".join(ctx.export_errors[:3]))
         if ctx.export_spool is None or kind not in ctx.export_spool.kinds:
-            # The template was not a row export when the run started: its
+            # The template was not a spooled export when the run started: its
             # rows were never written, and an empty file would pass for none.
             raise ExportError(f"the {kind} rows were not collected during this run")
+        can_move = consumers is not None and consumers[kind] == 1 and kind != "sarif"
         with Steps() as steps:
-            write_spooled(output, [record.files[kind] for record in ctx.export_parts if kind in record.files],
-                          append, lambda done, total: steps("Writing", done, total, item=Path(output).name))
+            write_spooled(
+                output,
+                [record.files[kind] for record in ctx.export_parts if kind in record.files],
+                append,
+                lambda done, total: steps("Writing", done, total, item=Path(output).name),
+                kind=kind,
+                summaries=summaries if kind == "sarif" else None,
+                move=can_move,
+            )
     return write
 
 
@@ -1162,8 +1174,15 @@ def handle_templating(
         )
         template_generator = TemplateEngine(tmpl_config, logger=ctx.logger,
                                             sources=getattr(ctx, "template_sources", None))
-        succeeded = template_generator.run(
-            results, spooled=_spooled_exports(ctx) if ctx.export_spool is not None else None)
+        spooled = None
+        if ctx.export_spool is not None:
+            consumers: Counter[str] = Counter()
+            export_map = template_generator.row_exports()
+            for spec in args.template or ():
+                if (kind := export_map.get(spec[0])) is not None:
+                    consumers[kind] += 1
+            spooled = _spooled_exports(ctx, summaries=results, consumers=consumers)
+        succeeded = template_generator.run(results, spooled=spooled)
         ctx.written_reports.extend(("Export", path) for path in template_generator.written_outputs)
 
     if ctx.package:

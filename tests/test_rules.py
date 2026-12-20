@@ -2029,6 +2029,66 @@ class TestRulesetHandlerRobustness:
             with pytest.raises(requests.exceptions.HTTPError):
                 updater.download()
 
+    def test_download_uses_64k_chunks(self, test_logger, tmp_path):
+        mock_resp = MagicMock()
+        mock_resp.headers.get.return_value = "4"
+        mock_resp.iter_content.return_value = [b"data"]
+        with patch("requests.get", return_value=mock_resp):
+            updater = RulesUpdater(logger=test_logger, rules_dir=tmp_path / "rules")
+            updater.download()
+            mock_resp.iter_content.assert_called_once_with(chunk_size=65536)
+            updater.clean()
+
+    @pytest.mark.skipif(sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                        reason="POSIX non-root permission check")
+    def test_updater_stages_outside_readonly_cwd(self, test_logger, tmp_path, monkeypatch):
+        import io
+        import zipfile
+
+        ro_cwd = tmp_path / "readonly_cwd"
+        ro_cwd.mkdir()
+        rules_parent = tmp_path / "install"
+        rules_dir = rules_parent / "rules"
+        rules_dir.mkdir(parents=True)
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("Zircolite-Rules-v2-main/rules_test.json", '[{"title":"ok","rule":["SELECT 1"]}]')
+        payload = buf.getvalue()
+
+        mock_resp = MagicMock()
+        mock_resp.headers.get.return_value = str(len(payload))
+        mock_resp.iter_content.return_value = [payload]
+
+        monkeypatch.chdir(ro_cwd)
+        ro_cwd.chmod(0o555)
+        try:
+            with patch("requests.get", return_value=mock_resp):
+                updater = RulesUpdater(logger=test_logger, rules_dir=rules_dir)
+                assert updater.run() is True
+                assert (rules_dir / "rules_test.json").is_file()
+                assert list(ro_cwd.iterdir()) == []
+                assert not list(rules_parent.glob("tmp-zircolite-rules-*"))
+        finally:
+            ro_cwd.chmod(0o755)
+
+    def test_ruleset_parsing_handles_utf8_bom(self, tmp_path, test_logger):
+        ruleset = tmp_path / "bom.json"
+        content = json.dumps([{"title": "BOM Rule", "level": "high", "rule": ["SELECT * FROM logs"]}])
+        ruleset.write_bytes(b"\xef\xbb\xbf" + content.encode("utf-8"))
+        handler = RulesetHandler(RulesetConfig(ruleset=[str(ruleset)]), logger=test_logger)
+        assert [r["title"] for r in handler.rulesets] == ["BOM Rule"]
+
+    def test_sigma_files_in_dir_preserves_sorted_partitioned_order(self, tmp_path):
+        from zircolite.rules import _sigma_files_in_dir
+
+        sub = tmp_path / "sub"
+        sub.mkdir()
+        for rel in ("b.yaml", "a.yml", "sub/c.yml", "sub/d.yaml", "ignore.txt"):
+            (tmp_path / rel).write_text("")
+        found = [p.relative_to(tmp_path).as_posix() for p in _sigma_files_in_dir(tmp_path)]
+        assert found == ["a.yml", "sub/c.yml", "b.yaml", "sub/d.yaml"]
+
     def test_event_filter_tolerates_non_numeric_eventid(self, test_logger):
         """A ruleset with a non-numeric eventid must not crash EventFilter."""
         from zircolite.rules import EventFilter

@@ -73,7 +73,7 @@ def in_tmp_cwd(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("template_name,custom", [
     ("exportSummaryCSV.tmpl", False), ("exportForAttackNavigator.tmpl", False),
-    ("exportSummaryCSV.tmpl", True),
+    ("exportForSARIF.tmpl", False), ("exportSummaryCSV.tmpl", True),
 ])
 def test_summary_templates_do_not_retain_matches(tmp_path, monkeypatch, template_name, custom):
     events = tmp_path / "events.json"
@@ -103,6 +103,10 @@ def test_summary_templates_do_not_retain_matches(tmp_path, monkeypatch, template
     assert json.loads((tmp_path / "detections.json").read_text())[0]["count"] == 1
     if template_name == "exportForAttackNavigator.tmpl":
         assert json.loads(output.read_text())["techniques"][0]["score"] == 1
+    elif template_name == "exportForSARIF.tmpl":
+        sarif = json.loads(output.read_text())
+        assert sarif["runs"][0]["tool"]["driver"]["rules"][0]["id"] == "r"
+        assert sarif["runs"][0]["results"][0]["properties"]["CommandLine"] == "present"
     else:
         assert '"Matched","r","high",1' in output.read_text()
     if custom:
@@ -1780,6 +1784,64 @@ class TestCLITemplateGeneration:
         with pytest.raises(ExportError, match="splunk"):
             _spooled_exports(ctx)("splunk", str(tmp_path / "out.json"), False)
         assert not (tmp_path / "out.json").exists()
+
+    def test_duplicate_export_kind_outputs_both_receive_full_file(self, tmp_path):
+        events = tmp_path / "events.jsonl"
+        events.write_text('{"Value": "x1"}\n{"Value": "x2"}\n')
+        rules = tmp_path / "rules.json"
+        rules.write_text(json.dumps([{"title": "all", "id": "r1", "rule": ["SELECT * FROM logs"]}]))
+        ndjson = str(WORKSPACE_ROOT / "templates" / "exportNDJSON.tmpl")
+        first = tmp_path / "first.jsonl"
+        second = tmp_path / "second.jsonl"
+        result = subprocess.run([
+            sys.executable, str(WORKSPACE_ROOT / "zircolite.py"), "-e", str(events), "-j", "-r", str(rules),
+            "-o", str(tmp_path / "out.json"), "-l", str(tmp_path / "run.log"), "--quiet",
+            "--no-auto-mode", "--no-parallel",
+            "-t", ndjson, "-T", str(first),
+            "-t", ndjson, "-T", str(second),
+        ], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert first.read_bytes() == second.read_bytes()
+        assert len(first.read_text(encoding="utf-8").splitlines()) == 2
+
+    def test_sarif_parallel_evtx_run_matches_jinja(self, tmp_path):
+        from zircolite.processing import ProcessingContext, _slicing_possible
+        from zircolite.templates import _make_jinja2_env
+        from zircolite.utils import MemoryTracker
+
+        sample = WORKSPACE_ROOT / "tests" / "fixtures" / "sample_bitsadmin.evtx"
+        rules = tmp_path / "rules.json"
+        rules.write_text(json.dumps([{"title": "BITS", "id": "b1", "level": "medium",
+                                      "description": "bits check", "tags": ["attack.t1197"],
+                                      "rule": ["SELECT * FROM logs"]}]))
+        sarif_tmpl = WORKSPACE_ROOT / "templates" / "exportForSARIF.tmpl"
+        sarif_out = tmp_path / "out.sarif"
+        det_out = tmp_path / "det.json"
+        result = subprocess.run([
+            sys.executable, str(WORKSPACE_ROOT / "zircolite.py"), "-e", str(sample), "-r", str(rules),
+            "-o", str(det_out), "-l", str(tmp_path / "run.log"), "--quiet",
+            "--executor", "process", "--parallel-workers", "2",
+            "-t", str(sarif_tmpl), "-T", str(sarif_out),
+        ], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stdout + result.stderr
+        detections = json.loads(det_out.read_text(encoding="utf-8"))
+        expected = json.loads(
+            _make_jinja2_env().from_string(sarif_tmpl.read_text(encoding="utf-8")).render(
+                data=detections, timeField="SystemTime"
+            )
+        )
+        assert json.loads(sarif_out.read_text(encoding="utf-8")) == expected
+
+        ctx = ProcessingContext(
+            config="", logger=logging.getLogger("t"), no_output=True,
+            events_after=time.strptime("1970-01-01T00:00:00", "%Y-%m-%dT%H:%M:%S"),
+            events_before=time.strptime("9999-12-31T23:59:59", "%Y-%m-%dT%H:%M:%S"),
+            limit=-1, csv_mode=False, time_field="SystemTime", db_location=":memory:",
+            delimiter=";", rulesets=[{"title": "BITS", "rule": ["SELECT * FROM logs"]}],
+            outfile="out.json", ready_for_templating=True, package=False, dbfile=None,
+            keepflat=False, memory_tracker=MemoryTracker(), retain_results=False,
+        )
+        assert _slicing_possible(ctx, "evtx") is True
 
     def test_template_output(self, tmp_path):
         """Test template output generation."""

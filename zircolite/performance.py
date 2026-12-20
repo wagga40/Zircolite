@@ -1,6 +1,5 @@
 """Low-overhead, exclusive stage timings and serializable run diagnostics."""
 
-import json
 import os
 import tempfile
 from contextlib import contextmanager
@@ -8,6 +7,8 @@ from functools import wraps
 from pathlib import Path
 from time import perf_counter
 from typing import Any
+
+import orjson
 
 STAGES = ("setup", "ingestion", "indexes", "prefilter", "detection", "output", "finalization")
 STAGE_LABELS = {
@@ -75,9 +76,9 @@ def write_performance_report(path, report):
     destination = Path(path)
     fd, temporary = tempfile.mkstemp(prefix=".zircolite-metrics-", dir=destination.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as output:
-            json.dump(report, output, indent=2, ensure_ascii=False)
-            output.write("\n")
+        with os.fdopen(fd, "wb") as output:
+            output.write(orjson.dumps(report, option=orjson.OPT_INDENT_2 | orjson.OPT_NON_STR_KEYS, default=str))
+            output.write(b"\n")
         os.replace(temporary, destination)
     finally:
         Path(temporary).unlink(missing_ok=True)

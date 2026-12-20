@@ -1025,3 +1025,231 @@ class TestTemplatesSerialiseAnyMatch:
         else:
             assert json.loads(document["group_keys"]) == {"Host": "h"}
             assert json.loads(document["event_ids"]) == ["0:1", "0:2"]
+
+
+class TestBuiltinSarifAndStreaming:
+    """Parity, spooling, multi-export dedup, move=True, and Jinja streaming tests."""
+
+    SARIF_TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "exportForSARIF.tmpl"
+
+    @pytest.mark.parametrize("case", ["empty", "zero_matches", "single", "multi_and_duplicate", "special_chars"])
+    def test_builtin_sarif_matches_jinja_for_direct_and_spooled_exports(self, tmp_path, case, monkeypatch):
+        from zircolite import exports
+        from zircolite.exports import ExportSpool, write_spooled
+        from zircolite.templates import _make_jinja2_env, builtin_template_kind
+
+        assert builtin_template_kind(self.SARIF_TEMPLATE) == "sarif"
+        datasets = {
+            "empty": [],
+            "zero_matches": [
+                {"id": "r0", "title": "Quiet", "description": "No hits", "rule_level": "low",
+                 "tags": ["attack.discovery"], "matches": []},
+            ],
+            "single": [
+                {"id": "r1", "title": "High hit", "description": "Desc", "rule_level": "high",
+                 "tags": ["attack.execution"], "matches": [{"SystemTime": "2026-01-01", "x": 1}]},
+            ],
+            "multi_and_duplicate": [
+                {"id": "r1", "title": "Crit", "description": "First", "rule_level": "critical",
+                 "tags": ["attack.t1059"], "matches": [{"a": 1}, {"a": 2}]},
+                {"id": "r2", "title": "Med", "description": "Second", "rule_level": "medium",
+                 "tags": [], "matches": [{"b": 3}]},
+                {"id": "r3", "title": "Info", "description": "Third", "rule_level": "informational",
+                 "tags": ["attack.discovery"], "matches": []},
+                {"id": "r1", "title": "Crit", "description": "First", "rule_level": "critical",
+                 "tags": ["attack.t1059"], "matches": [{"a": 4}]},
+            ],
+            "special_chars": [
+                {"id": "r<&'\"1", "title": "Rule <&'\" café 日本語", "description": "line1\nline2 <&'\"",
+                 "rule_level": "unknown", "tags": ["tag<1>", "tag&'2"],
+                 "matches": [{"cmd": "echo '<&\">' && café", "nested": {"k": [1, None, "日本語"]}}, {}]},
+            ],
+        }
+        data = datasets[case]
+        expected_text = _make_jinja2_env().from_string(self.SARIF_TEMPLATE.read_text(encoding="utf-8")).render(
+            data=data, timeField="SystemTime"
+        )
+        expected = json.loads(expected_text)
+
+        direct_out = tmp_path / "direct.sarif"
+        engine = TemplateEngine(TemplateConfig(time_field="SystemTime"))
+        assert engine.generate_from_template(str(self.SARIF_TEMPLATE), str(direct_out), data)
+        direct_text = direct_out.read_text(encoding="utf-8")
+        assert json.loads(direct_text) == expected
+        if case == "special_chars":
+            assert not any(ch in direct_text for ch in "<>&'")
+            assert "café" in direct_text and "日本語" in direct_text
+
+        spool_dir = tmp_path / "spool"
+        spool_dir.mkdir()
+        spool = ExportSpool(directory=str(spool_dir), kinds=("sarif",), time_field="SystemTime")
+        parts = []
+        for idx in range(0, len(data), 1):
+            part = spool.open_part()
+            part.sink(data[idx])
+            parts.append(part.finish())
+        summaries = [{k: v for k, v in elem.items() if k != "matches"} for elem in data]
+        files = [record.files["sarif"] for record in parts if "sarif" in record.files]
+
+        # Test tight chunk sizes so splits land before, on, and after newlines.
+        from zircolite.exports import _sarif_header, _sarif_spooled_chunks
+
+        total_bytes = sum(Path(p).stat().st_size for p in files)
+        monkeypatch.setattr(exports, "COPY_BYTES", 1)
+        one_byte_out = b"".join(_sarif_spooled_chunks(_sarif_header(summaries), files, total_bytes, None))
+        assert json.loads(one_byte_out.decode("utf-8")) == expected
+
+        for chunk_size in (2, 7, 64, 1 << 20):
+            monkeypatch.setattr(exports, "COPY_BYTES", chunk_size)
+            spooled_out = tmp_path / f"spooled_{chunk_size}.sarif"
+            progress = []
+            write_spooled(str(spooled_out), files, False,
+                          lambda done, total, _p=progress: _p.append((done, total)),
+                          kind="sarif", summaries=summaries, move=True)
+            assert json.loads(spooled_out.read_text(encoding="utf-8")) == expected
+            for path in files:
+                assert Path(path).exists(), "SARIF must never move a part file"
+            if files:
+                assert progress[-1][0] == progress[-1][1]
+
+    def test_modified_sarif_template_falls_back_to_jinja(self, tmp_path):
+        from zircolite.templates import builtin_template_kind
+
+        modified = tmp_path / "exportForSARIF.tmpl"
+        modified.write_text(self.SARIF_TEMPLATE.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        assert builtin_template_kind(modified) is None
+        engine = TemplateEngine(TemplateConfig(template=[[str(modified)]]))
+        assert engine.needs_matches() is True
+        assert engine.row_exports() == {}
+
+    def test_multi_export_reads_matches_once_and_matches_single_exports(self, tmp_path):
+        from zircolite.exports import ExportSpool, export_rows, export_sarif_results, write_spooled
+
+        class CountingMatches:
+            def __init__(self, rows):
+                self._rows = list(rows)
+                self.iters = 0
+
+            def __len__(self):
+                return len(self._rows)
+
+            def __iter__(self):
+                self.iters += 1
+                return iter(self._rows)
+
+        raw_rows = [
+            {"SystemTime": "2026-01-01", "title": "src", "x": 1, "nested": {"k": [1, "<&'>"]}},
+            {"SystemTime": "2026-01-02", "plain": "hello", "num": 42},
+            {},
+        ]
+        counted = CountingMatches(raw_rows)
+        result = {"title": "R1", "id": "id1", "description": "desc", "rule_level": "high",
+                  "tags": ["attack.execution"], "matches": counted}
+        kinds = ("ndjson", "splunk", "splunk-id", "elk", "zinc", "timesketch", "sarif")
+        spool = ExportSpool(directory=str(tmp_path / "spool"), kinds=kinds, time_field="SystemTime")
+        Path(spool.directory).mkdir()
+        part = spool.open_part()
+        part.sink(result)
+        record = part.finish()
+
+        assert counted.iters == 1
+        assert record.rows == 3
+        plain_result = {**result, "matches": raw_rows}
+        for kind in kinds:
+            out = tmp_path / f"{kind}.out"
+            write_spooled(str(out), [record.files[kind]], False, kind=kind,
+                          summaries=[{k: v for k, v in result.items() if k != "matches"}])
+            if kind == "sarif":
+                expected = b"".join(export_sarif_results(plain_result))
+                assert Path(record.files[kind]).read_bytes() == expected
+                parsed = json.loads(out.read_text(encoding="utf-8"))
+                assert len(parsed["runs"][0]["results"]) == 3
+            else:
+                assert out.read_bytes() == b"".join(export_rows(kind, [plain_result], "SystemTime"))
+
+    def test_zinc_export_yields_one_chunk_per_match(self):
+        from zircolite.exports import export_rows
+
+        result = {"title": "R", "id": "1", "description": "d", "rule_level": "low",
+                  "matches": [{"a": 1}, {"a": 2}]}
+        chunks = list(export_rows("zinc", [result], "SystemTime"))
+        assert len(chunks) == 2
+        assert all(chunk.startswith(b'{ "index" : { "_index" : "zircolite" } } \n') for chunk in chunks)
+
+    def test_write_spooled_move_and_exdev_fallback(self, tmp_path, monkeypatch):
+        from zircolite.exports import ExportSpool, write_spooled
+
+        spool = ExportSpool(directory=str(tmp_path / "spool"), kinds=("ndjson",), time_field="SystemTime")
+        Path(spool.directory).mkdir()
+        part = spool.open_part()
+        part.sink({"title": "t", "id": "i", "description": "d", "rule_level": "low", "matches": [{"x": 1}]})
+        rec = part.finish()
+        part_path = Path(rec.files["ndjson"])
+        part_inode = part_path.stat().st_ino
+        dest = tmp_path / "moved.jsonl"
+        progress = []
+        write_spooled(str(dest), [str(part_path)], False, lambda d, t: progress.append((d, t)),
+                      kind="ndjson", move=True)
+        assert not part_path.exists()
+        assert dest.stat().st_ino == part_inode
+        assert progress == [(dest.stat().st_size, dest.stat().st_size)]
+
+        import errno
+
+        part2 = spool.open_part()
+        part2.sink({"title": "t", "id": "i", "description": "d", "rule_level": "low", "matches": [{"x": 2}]})
+        rec2 = part2.finish()
+        part2_path = Path(rec2.files["ndjson"])
+        dest2 = tmp_path / "copied.jsonl"
+        real_replace = os.replace
+
+        def fail_cross_device(src, dst):
+            if Path(src) == part2_path:
+                raise OSError(errno.EXDEV, "cross-device link")
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", fail_cross_device)
+        write_spooled(str(dest2), [str(part2_path)], False, kind="ndjson", move=True)
+        assert json.loads(dest2.read_text(encoding="utf-8"))["x"] == 2
+        assert part2_path.exists()
+
+    @pytest.mark.parametrize("existing,append", [(False, False), (True, False), (True, True)])
+    def test_streaming_jinja_error_leaves_destination_untouched(self, tmp_path, existing, append):
+        template = tmp_path / "failing.tmpl"
+        template.write_text("HEADER\n{% for elem in data %}{{ elem.title }}\n{{ 1 / elem.div }}{% endfor %}")
+        output = tmp_path / "out.txt"
+        if existing:
+            output.write_text("previous\n")
+        data = [{"title": "ok", "div": 1}, {"title": "boom", "div": 0}]
+        engine = TemplateEngine()
+        assert engine.generate_from_template(str(template), str(output), data, append=append) is False
+        if existing:
+            assert output.read_text() == "previous\n"
+        else:
+            assert not output.exists()
+        assert sorted(p.name for p in tmp_path.iterdir()) == (
+            ["failing.tmpl", "out.txt"] if existing else ["failing.tmpl"]
+        )
+
+    def test_template_engine_reuses_jinja_environment(self, tmp_path, monkeypatch):
+        from zircolite import templates as templates_mod
+
+        calls = 0
+        real_make = templates_mod._make_jinja2_env
+
+        def counting_make():
+            nonlocal calls
+            calls += 1
+            return real_make()
+
+        monkeypatch.setattr(templates_mod, "_make_jinja2_env", counting_make)
+        t1 = tmp_path / "a.tmpl"
+        t2 = tmp_path / "b.tmpl"
+        t1.write_text("A:{{ data | length }}")
+        t2.write_text("B:{{ data | length }}")
+        engine = TemplateEngine()
+        assert engine.generate_from_template(str(t1), str(tmp_path / "a.txt"), [{"x": 1}])
+        assert engine.generate_from_template(str(t2), str(tmp_path / "b.txt"), [{"x": 1}, {"x": 2}])
+        assert calls == 1
+        assert (tmp_path / "a.txt").read_text() == "A:1"
+        assert (tmp_path / "b.txt").read_text() == "B:2"

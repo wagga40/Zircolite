@@ -680,3 +680,15 @@ def test_evtx_results_skip_only_proven_null_columns(tmp_path, field_mappings_fil
             assert ("json_each" in selects[-1]) == (layout == "selective")
         else:
             assert all("*" in q for q in selects)
+
+
+def test_write_performance_report_handles_paths_non_str_keys_and_unicode(tmp_path):
+    from zircolite.performance import write_performance_report
+
+    report_path = tmp_path / "perf.json"
+    write_performance_report(report_path, {"path": tmp_path / "a.evtx", "note": "café", 1: "one"})
+    raw = report_path.read_text(encoding="utf-8")
+    assert raw.endswith("\n")
+    assert "café" in raw
+    assert json.loads(raw) == {"path": str(tmp_path / "a.evtx"), "note": "café", "1": "one"}
+    assert [p.name for p in tmp_path.iterdir()] == ["perf.json"]

@@ -120,6 +120,13 @@ class TestSelectRules:
         assert kept == titles(self.RULES)
         assert "--exclude-tag attack.t9999: no loaded rule carries this tag" in caplog.text
 
+    def test_prefix_warning_respects_dot_boundaries(self, caplog):
+        with caplog.at_level(logging.WARNING):
+            kept = self.select(include_tags=["attack.t105"])
+
+        assert kept == []
+        assert "--include-tag attack.t105: no loaded rule carries this tag" in caplog.text
+
 
 class TestSelection:
     def test_flags_name_only_the_settings_used(self):

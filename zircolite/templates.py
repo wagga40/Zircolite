@@ -6,9 +6,14 @@ This module contains:
 """
 
 import hashlib
+import io
 import logging
 import os
+import secrets
+import shutil
+import tempfile
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from jinja2 import Environment
@@ -16,7 +21,16 @@ from jinja2 import Environment
 from .attack import extract_attack_tactics, extract_attack_techniques
 from .config import TemplateConfig
 from .console import literal
-from .exports import ROW_EXPORTS, export_rows, flat_json, timesketch_event_fields, write_export
+from .exports import (
+    COPY_BYTES,
+    ROW_EXPORTS,
+    SPOOLED_EXPORTS,
+    export_rows,
+    export_sarif,
+    flat_json,
+    timesketch_event_fields,
+    write_export,
+)
 from .progress import Steps
 
 _LEVEL_ORDER = {'unknown': -1, 'informational': 0, 'low': 1, 'medium': 2, 'high': 3, 'critical': 4}
@@ -40,11 +54,17 @@ _BUILTIN_TEMPLATES = {
     "bf6095d3fe35877354f0a6333ee87dea170e4a21147ad1bafa6d365b083bcadf": "timesketch",
     "d5711e794b09c9d7ffd7fcedb486fbb53a834ba5c2457f70e14c449521233679": "navigator",
     "e0d63184d3f4f14502382aa1a219534366e0f18bbe69dee9e9c39e8c27556811": "summary",
+    "5a0447663a39af4cfbf383e593c646fc0dbd1a221aae96349ed06802ed5ef460": "sarif",
 }
 
 
 def _builtin_template(source: str) -> str | None:
     return _BUILTIN_TEMPLATES.get(hashlib.sha256(source.encode("utf-8")).hexdigest())
+
+
+def builtin_template_kind(path: Path) -> str | None:
+    """Return the built-in exporter name matching ``path``'s contents, or None."""
+    return _builtin_template(path.read_text(encoding="utf-8"))
 
 
 def _count_label(count: int, singular: str) -> str:
@@ -160,6 +180,38 @@ def _make_jinja2_env() -> Environment:
     return env
 
 
+def _write_jinja_stream(
+    template: Any,
+    output_filename: str,
+    data: list[dict[str, Any]],
+    time_field: str,
+    append: bool,
+) -> None:
+    """Stream Jinja output before replacing/updating the destination."""
+    target = Path(output_filename)
+    stream = template.stream(data=data, timeField=time_field)
+    if append or target.exists():
+        with tempfile.TemporaryFile(mode="w+b", buffering=COPY_BYTES) as staged:
+            text_out = io.TextIOWrapper(staged, encoding="utf-8")
+            try:
+                stream.dump(text_out)
+                text_out.flush()
+            finally:
+                text_out.detach()
+            staged.seek(0)
+            with target.open("ab" if append else "wb", buffering=COPY_BYTES) as output:
+                shutil.copyfileobj(staged, output, COPY_BYTES)
+        return
+    resolved = target.resolve()
+    temporary = resolved.parent / f".zircolite-{secrets.token_hex(8)}.tmp"
+    try:
+        with temporary.open("x", encoding="utf-8", buffering=COPY_BYTES) as handle:
+            stream.dump(handle)
+        os.replace(temporary, resolved)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 class TemplateEngine:
     """Engine for generating output from Jinja2 templates."""
 
@@ -186,6 +238,12 @@ class TemplateEngine:
         self.append = cfg.append
         self.written_outputs: list[str] = []
         self.sources = dict(sources or {})
+        self._jinja_env: Environment | None = None
+
+    def _env(self) -> Environment:
+        if self._jinja_env is None:
+            self._jinja_env = _make_jinja2_env()
+        return self._jinja_env
 
     def _source(self, filename: str) -> str:
         if filename in self.sources:
@@ -216,9 +274,9 @@ class TemplateEngine:
         return needs_matches
 
     def row_exports(self) -> dict[str, str]:
-        """The captured shipped row exports, template file to kind."""
+        """The captured shipped spooled exports, template file to kind."""
         kinds = {name: _builtin_template(source) for name, source in self.sources.items()}
-        return {name: kind for name, kind in kinds.items() if kind in ROW_EXPORTS}
+        return {name: kind for name, kind in kinds.items() if kind in SPOOLED_EXPORTS}
 
     def generate_from_template(
         self,
@@ -233,29 +291,26 @@ class TemplateEngine:
 
         If ``append`` is ``None``, the engine-wide ``self.append`` setting is
         used. Pass ``True``/``False`` explicitly to override per-call.
-        ``spooled(kind, output, append)`` writes a shipped row export that
+        ``spooled(kind, output, append)`` writes a shipped export that
         was rendered as the rules ran, instead of rendering ``data``.
         """
         try:
             source = self._source(template_file)
             kind = _builtin_template(source)
             should_append = self.append if append is None else append
-            if kind in ROW_EXPORTS and spooled is not None:
+            if kind in SPOOLED_EXPORTS and spooled is not None:
                 spooled(kind, output_filename, should_append)
                 return True
             with Steps() as steps:
                 steps("Writing", item=os.path.basename(output_filename))
+                if kind == "sarif":
+                    write_export(output_filename, export_sarif(data), should_append)
+                    return True
                 if kind in ROW_EXPORTS:
                     write_export(output_filename, export_rows(kind, data, self.time_field), should_append)
                     return True
-                template = _make_jinja2_env().from_string(source)
-
-                # Render before opening the output file so a render failure does
-                # not leave a truncated/empty file behind
-                rendered = template.render(data=data, timeField=self.time_field)
-            mode = 'a' if should_append else 'w'
-            with open(output_filename, mode, encoding='utf-8') as tpl:
-                tpl.write(rendered)
+                template = self._env().from_string(source)
+                _write_jinja_stream(template, output_filename, data, self.time_field, should_append)
             return True
         except Exception as e:
             # The message has to name the cause: a pipeline that consumes the
