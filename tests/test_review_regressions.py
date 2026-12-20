@@ -369,7 +369,7 @@ def test_progress_failure_closes_detection_spool(field_mappings_file):
     spool = RowSpool()
     try:
         core.create_db("n INTEGER")
-        core.insert_data_to_db({"n": 1})
+        core.db_connection.executemany("INSERT INTO logs (n) VALUES (?)", [(i,) for i in range(513)])
         core.load_ruleset_from_var([{"title": "match", "rule": ["SELECT * FROM logs"]}], rule_filters=None)
         def progress(done, total):
             if done:
@@ -442,6 +442,11 @@ def test_spool_creates_its_file_only_once_a_row_arrives(field_mappings_file):
         rules = [{"title": f"quiet {i}", "rule": [f"SELECT * FROM logs WHERE n = {i + 2}"]} for i in range(20)]
         rules.append({"title": "match", "rule": ["SELECT * FROM logs WHERE n = 1"]})
         core.load_ruleset_from_var(rules, rule_filters=None)
+        with patch("zircolite.results.tempfile.TemporaryFile", counting):
+            core.execute_ruleset("unused", stream_results=True, disable_progress=True, show_table=False)
+        assert len(created) == 0
+        # Crossing the in-memory threshold (512 rows) creates exactly one file.
+        core.db_connection.executemany("INSERT INTO logs (n) VALUES (?)", [(1,) for _ in range(512)])
         with patch("zircolite.results.tempfile.TemporaryFile", counting):
             core.execute_ruleset("unused", stream_results=True, disable_progress=True, show_table=False)
     finally:

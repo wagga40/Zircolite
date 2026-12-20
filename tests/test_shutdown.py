@@ -184,3 +184,93 @@ class TestLoopsObserveShutdown:
         assert ctx.total_events == 0, (
             "The per-file loop must stop at its checkpoint, leaving later files unread"
         )
+
+    def test_shutdown_after_ingestion_skips_execute_ruleset(
+        self, tmp_path, field_mappings_file, test_logger, sample_ruleset, monkeypatch
+    ):
+        from zircolite.core import ZircoliteCore
+        from zircolite.processing import (
+            process_single_file_worker,
+            process_unified_streaming,
+        )
+
+        event_file = tmp_path / "events.json"
+        event_file.write_text(json.dumps(
+            {"Event": {"System": {"EventID": 1}, "EventData": {"CommandLine": "powershell.exe"}}}
+        ))
+        original_run_streaming = ZircoliteCore.run_streaming
+
+        def interrupt_after_ingest(self, *args, **kwargs):
+            result = original_run_streaming(self, *args, **kwargs)
+            shutdown.request_shutdown()
+            return result
+
+        executed = []
+        monkeypatch.setattr(ZircoliteCore, "run_streaming", interrupt_after_ingest)
+        monkeypatch.setattr(ZircoliteCore, "execute_ruleset", lambda *a, **k: executed.append(True))
+        args = Namespace(json_input=True, keepflat=False, limit=-1)
+
+        # Unified
+        shutdown.reset_shutdown_state()
+        ctx = self._context(tmp_path, field_mappings_file, test_logger, sample_ruleset)
+        core, results = process_unified_streaming(ctx, [event_file], "json", None, args)
+        try:
+            assert core.metrics.data["status"] == "interrupted"
+            assert results == []
+            assert executed == []
+        finally:
+            core.close()
+
+        # Per-file
+        shutdown.reset_shutdown_state()
+        ctx = self._context(tmp_path, field_mappings_file, test_logger, sample_ruleset)
+        _, results = process_perfile_streaming(ctx, [event_file], "json", None, args)
+        assert ctx.performance_files[0]["status"] == "interrupted"
+        assert results == []
+        assert executed == []
+
+        # Worker
+        import threading
+
+        shutdown.reset_shutdown_state()
+        ctx = self._context(tmp_path, field_mappings_file, test_logger, sample_ruleset)
+        local = threading.local()
+        try:
+            _, summary = process_single_file_worker(
+                event_file,
+                ctx,
+                "json",
+                None,
+                args,
+                counter_lock=threading.Lock(),
+                worker_counter=[0],
+                total_filtered_count=[0, 0],
+                thread_local=local,
+            )
+            assert summary["performance"]["status"] == "interrupted"
+            assert summary["results"] == []
+            assert executed == []
+        finally:
+            if hasattr(local, "core"):
+                local.core.close()
+
+    def test_process_db_input_stops_when_shutdown_requested(
+        self, tmp_path, field_mappings_file, test_logger, sample_ruleset
+    ):
+        import sqlite3
+
+        from zircolite.processing import process_db_input
+
+        db_path = tmp_path / "sample.db"
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("CREATE TABLE logs (row_id INTEGER PRIMARY KEY, EventID INT)")
+            conn.execute("INSERT INTO logs (EventID) VALUES (1)")
+        ctx = self._context(tmp_path, field_mappings_file, test_logger, sample_ruleset)
+        args = Namespace(evtx=str(db_path), keepflat=False, limit=-1)
+        shutdown.request_shutdown()
+        core, results = process_db_input(ctx, args, file_list=[db_path])
+        try:
+            assert results == []
+            assert ctx.total_events == 0
+        finally:
+            core.close()

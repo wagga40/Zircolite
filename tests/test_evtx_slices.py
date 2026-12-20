@@ -750,3 +750,115 @@ def test_an_all_events_timeline_with_a_time_range_keeps_files_whole(tmp_path, fi
     for bound in ({"events_after": time.strptime("2020-01-01T00:00:00", "%Y-%m-%dT%H:%M:%S")},
                   {"events_before": time.strptime("2030-01-01T00:00:00", "%Y-%m-%dT%H:%M:%S")}):
         assert processing._slicing_allowed(replace(ctx, **bound), "evtx") == (scope == "detections"), bound
+
+
+class TestRowSpool:
+    def test_in_memory_fast_path_creates_no_temp_file(self):
+        spool = RowSpool()
+        for i in range(10):
+            spool.append({"row_id": i, "msg": f"event {i}"})
+        assert len(spool) == 10
+        assert spool.file is None
+        assert list(spool) == [{"row_id": i, "msg": f"event {i}"} for i in range(10)]
+        chunks = b"".join(spool.json_chunks())
+        assert json.loads(b"[" + chunks + b"]") == list(spool)
+        spool.close()
+
+    def test_spill_transition_preserves_rows_and_json_chunks(self):
+        spool = RowSpool()
+        expected = [{"row_id": i, "val": f"v{i}"} for i in range(600)]
+        for row in expected:
+            spool.append(row)
+        assert spool.file is not None
+        assert spool._rows is None
+        assert len(spool) == 600
+        assert list(spool) == expected
+        chunks = b"".join(spool.json_chunks())
+        assert json.loads(b"[" + chunks + b"]") == expected
+        spool.close()
+
+    def test_checkpoint_before_spill_and_rollback_after_spill(self):
+        spool = RowSpool()
+        for i in range(50):
+            spool.append({"row_id": i})
+        cp = spool.checkpoint()
+        assert spool.file is None
+        for i in range(50, 600):
+            spool.append({"row_id": i, "extra": "x" * 20})
+        assert spool.file is not None
+        spool.rollback(cp)
+        assert len(spool) == 50
+        assert list(spool) == [{"row_id": i} for i in range(50)]
+        spool.close()
+
+    def test_extend_serialized_flushes_in_memory_rows_first(self):
+        import io
+
+        spool = RowSpool()
+        spool.append({"row_id": 1})
+        spool.append({"row_id": 2})
+        cp = spool.checkpoint()
+        raw = io.BytesIO(b'{"row_id":3}\n{"row_id":4}\n')
+        spool.extend_serialized(raw, 2)
+        assert spool.file is not None
+        assert len(spool) == 4
+        assert list(spool) == [{"row_id": 1}, {"row_id": 2}, {"row_id": 3}, {"row_id": 4}]
+        spool.rollback(cp)
+        assert len(spool) == 2
+        assert list(spool) == [{"row_id": 1}, {"row_id": 2}]
+        spool.close()
+
+
+class TestMergeLargeAndStream:
+    def test_merge_over_70_slices_evicts_lru_and_matches_direct_stream(self, tmp_path):
+        import io
+
+        parts = [
+            _spool(tmp_path / f"s{i:03d}.json", [(0, "rule0", [{"row_id": i}])])
+            for i in range(75)
+        ]
+        destination = tmp_path / "merged.json"
+        file_summaries = merge_result_spools(parts, destination)
+        stream = io.BytesIO()
+        stream.write(b"[")
+        stream_summaries = merge_result_spools(parts, None, stream=stream, first_item=True)
+        stream.write(b"]")
+        assert stream.getvalue() == destination.read_bytes()
+        assert stream_summaries == file_summaries
+        merged = json.loads(stream.getvalue())
+        assert merged[0]["count"] == 75
+        assert [m["row_id"] for m in merged[0]["matches"]] == list(range(75))
+
+    def test_merge_direct_stream_honors_first_item_false(self, tmp_path):
+        import io
+
+        part = _spool(tmp_path / "one.json", [(0, "r0", [{"row_id": 1}])])
+        stream = io.BytesIO()
+        stream.write(b'[{"existing": true}')
+        merge_result_spools([part], None, stream=stream, first_item=False)
+        stream.write(b"]")
+        parsed = json.loads(stream.getvalue())
+        assert len(parsed) == 2
+        assert parsed[0] == {"existing": True}
+        assert parsed[1]["title"] == "r0"
+
+
+class TestSliceReaderFastPath:
+    def test_single_chunk_and_coalesced_reads_and_closed_value_error(self, tmp_path):
+        path = _evtx(tmp_path / "four.evtx", [(1, 1), (2, 2), (3, 3), (4, 4)])
+        data = path.read_bytes()
+        evtx_slice = EvtxSlice(str(path), 0, 1, (0, 1, 2, 3), 4, 0)
+        with SliceReader(evtx_slice) as reader:
+            reader.seek(HEADER_SIZE + 16)
+            assert reader.read(8192) == data[HEADER_SIZE + 16:HEADER_SIZE + 16 + 8192]
+            reader.seek(HEADER_SIZE)
+            pieces = list(reader._pieces(3 * CHUNK_SIZE))
+            assert pieces == [(HEADER_SIZE, 3 * CHUNK_SIZE)]
+            assert reader.read(3 * CHUNK_SIZE) == data[HEADER_SIZE:HEADER_SIZE + 3 * CHUNK_SIZE]
+            # Read to EOF via negative size
+            reader.seek(HEADER_SIZE + 3 * CHUNK_SIZE)
+            assert reader.read(-1) == data[HEADER_SIZE + 3 * CHUNK_SIZE:HEADER_SIZE + 4 * CHUNK_SIZE]
+        with pytest.raises(ValueError):
+            reader.read(8)
+        with pytest.raises(ValueError):
+            reader.readinto(bytearray(8))

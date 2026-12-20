@@ -1232,3 +1232,72 @@ class TestParallelMemoryInsideACgroup:
             mock_vm.return_value.total = 32 << 30
             mock_vm.return_value.available = 28 << 30
             assert processor._would_exceed_memory_budget() is True  # 900 of 1000 MiB
+
+
+class TestSiblingGroupingAndCancellation:
+    def test_sort_files_by_size_groups_sibling_slices_together(self, tmp_path):
+        from zircolite.evtx_slices import CHUNK_SIZE, EvtxSlice
+
+        plain_big = tmp_path / "big.json"
+        plain_big.write_bytes(b"a" * (CHUNK_SIZE * 20))
+        plain_small = tmp_path / "small.json"
+        plain_small.write_bytes(b"b" * (CHUNK_SIZE * 5))
+        s_a0 = EvtxSlice(str(tmp_path / "a.evtx"), 0, 2, tuple(range(10)), 100, 0)
+        s_a1 = EvtxSlice(str(tmp_path / "a.evtx"), 1, 2, (10,), 10, 100)
+        s_b0 = EvtxSlice(str(tmp_path / "b.evtx"), 0, 2, tuple(range(8)), 80, 0)
+        s_b1 = EvtxSlice(str(tmp_path / "b.evtx"), 1, 2, (8,), 8, 80)
+
+        ordered = MemoryAwareParallelProcessor.sort_files_by_size(
+            [plain_small, s_b1, s_a1, plain_big, s_b0, s_a0]
+        )
+        assert ordered == [plain_big, s_a0, s_a1, s_b0, s_b1, plain_small]
+
+        plain_mid = tmp_path / "mid.json"
+        plain_mid.write_bytes(b"c" * (CHUNK_SIZE * 10))
+        assert MemoryAwareParallelProcessor.sort_files_by_size(
+            [plain_small, plain_big, plain_mid]
+        ) == [plain_big, plain_mid, plain_small]
+
+    def test_measured_pool_sets_cancel_event_on_exception(self, test_logger, tmp_path):
+        import threading
+
+        files = [tmp_path / f"f{i}.json" for i in range(2)]
+        for f in files:
+            f.write_text("{}")
+        cancel = threading.Event()
+        processor = MemoryAwareParallelProcessor(
+            config=ParallelConfig(max_workers=2, adaptive_memory=False),
+            logger=test_logger,
+        )
+
+        def fail_on_result(_result):
+            raise OSError("disk full")
+
+        with pytest.raises(OSError, match="disk full"):
+            processor.process_files_parallel(
+                files,
+                lambda p: (1, {"file": str(p)}),
+                disable_progress=True,
+                on_result=fail_on_result,
+                cancel_event=cancel,
+            )
+        assert cancel.is_set() is True
+
+    def test_calibrate_ratio_and_next_file_mb_budget(self, test_logger, tmp_path):
+        f = tmp_path / "large.evtx"
+        f.write_bytes(b"x" * (10 * 1024 * 1024))
+        processor = MemoryAwareParallelProcessor(
+            config=ParallelConfig(executor="process", memory_limit_percent=85.0),
+            logger=test_logger,
+        )
+        processor._first_file_memory_before = 100.0
+        # 2 workers baseline = 256 MB; total delta = 306 MB -> 50 MB above baseline for 10 MB resident
+        processor.calibrate_memory(f, 406.0, resident_bytes=10 * 1024 * 1024, worker_count=2)
+        assert processor._calibrated_ratio is not None
+        assert processor._calibrated_ratio == pytest.approx(0.7 * 5.0 + 0.3 * 4.0, rel=0.01)
+
+        with patch("psutil.virtual_memory") as mock_vm:
+            mock_vm.return_value.total = 1000 * 1024 * 1024
+            mock_vm.return_value.available = 160 * 1024 * 1024  # 840 MB used (84%)
+            assert processor._would_exceed_memory_budget(next_file_mb=0.1) is False
+            assert processor._would_exceed_memory_budget(next_file_mb=10.0) is True

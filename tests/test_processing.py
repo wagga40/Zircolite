@@ -1107,8 +1107,9 @@ class TestPerfileShutdownFinalization:
         )
         args = Namespace(logs_encoding=None)
 
-        # First loop iteration runs, the second check triggers the shutdown break
-        checks = iter([False, True, True, True])
+        # First loop iteration runs (loop-entry and post-ingestion checks),
+        # the next loop iteration triggers the shutdown break.
+        checks = iter([False, False, True, True])
         monkeypatch.setattr(
             "zircolite.processing.is_shutdown_requested", lambda: next(checks, True)
         )
@@ -1664,3 +1665,177 @@ def test_process_workers_keep_result_and_execution_data_without_copying_catalog(
     assert first["tags"] is not second["tags"]
     assert first["tags"][0] is second["tags"][0]
     assert first["required_fields"][0] is second["required_fields"][0]
+
+
+class TestTask2AProcessing:
+    def test_check_output_paths_empty_resolved_and_inode(self, tmp_path):
+        from zircolite.processing import OutputPathConflict, check_output_paths
+
+        source = tmp_path / "events.json"
+        source.write_text("{}")
+        hardlink = tmp_path / "hardlink.json"
+        os.link(source, hardlink)
+        other = tmp_path / "other.json"
+
+        # Empty outputs fast path
+        check_output_paths([], [source], "Output")
+        check_output_paths([str(other)], [source], "Output")
+
+        with pytest.raises(OutputPathConflict):
+            check_output_paths([str(source)], [source], "Output")
+
+        with pytest.raises(OutputPathConflict):
+            check_output_paths([str(hardlink)], [source], "Output")
+
+    def test_write_csv_results_sanitizes_title_and_level(self, tmp_path, dummy_ctx):
+        from zircolite.processing import _write_csv_results
+
+        dummy_ctx.no_output = False
+        dummy_ctx.csv_mode = True
+        dummy_ctx.outfile = str(tmp_path / "sanitized.csv")
+        _write_csv_results(dummy_ctx, [
+            {"title": "=BAD()", "description": "line1\nline2", "rule_level": "+high", "count": 1,
+             "matches": [{"User": "alice"}]},
+        ])
+        with open(dummy_ctx.outfile, encoding="utf-8", newline="") as fh:
+            rows = list(csv.DictReader(fh, delimiter=dummy_ctx.delimiter))
+        assert rows == [{
+            "rule_title": "'=BAD()",
+            "rule_description": "line1 line2",
+            "rule_level": "'+high",
+            "rule_count": "1",
+            "User": "alice",
+        }]
+
+    def test_csv_result_spool_adopt_file_reads_and_unlinks(self, tmp_path):
+        from types import SimpleNamespace
+
+        import orjson
+
+        from zircolite.performance import FileMetrics
+        from zircolite.processing import _CsvResultSpool
+
+        worker_spool = tmp_path / "worker.jsonl"
+        worker_spool.write_bytes(
+            orjson.dumps({"rule_title": "R1", "rule_description": "", "rule_level": "low",
+                          "rule_count": "1", "User": "bob"}) + b"\n"
+        )
+        out = tmp_path / "final.csv"
+        ctx = SimpleNamespace(outfile=str(out), delimiter=";", parent_metrics=FileMetrics())
+        spool = _CsvResultSpool(ctx)
+        spool.columns.add("User")
+        spool.adopt_file(str(worker_spool), 1)
+        spool.finish()
+        assert not worker_spool.exists()
+        with out.open(encoding="utf-8", newline="") as fh:
+            assert list(csv.DictReader(fh, delimiter=";")) == [{
+                "rule_title": "R1", "rule_description": "", "rule_level": "low",
+                "rule_count": "1", "User": "bob",
+            }]
+
+    def test_compact_ipc_tuples_and_hydration(
+        self, tmp_path, make_processing_context, default_args_config, sample_ruleset
+    ):
+        import threading
+
+        from zircolite.processing import (
+            _hydrate_summary,
+            _rule_metadata,
+            process_single_file_worker,
+        )
+
+        event_file = tmp_path / "events.json"
+        event_file.write_text(json.dumps(
+            {"Event": {"System": {"EventID": 1}, "EventData": {"CommandLine": "powershell.exe"}}}
+        ))
+        spool_dir = tmp_path / "spool"
+        spool_dir.mkdir()
+        ctx = make_processing_context(
+            rulesets=sample_ruleset,
+            outfile=str(tmp_path / "out.json"),
+            no_output=False,
+            retain_results=False,
+        )
+        local = threading.local()
+        try:
+            _, data = process_single_file_worker(
+                event_file,
+                ctx,
+                "json",
+                None,
+                default_args_config,
+                counter_lock=threading.Lock(),
+                worker_counter=[0],
+                total_filtered_count=[0, 0],
+                thread_local=local,
+                spool_dir=str(spool_dir),
+            )
+            assert data["results"]
+            assert all(isinstance(entry, tuple) and len(entry) == 2 for entry in data["results"])
+            meta = _rule_metadata(sample_ruleset)
+            hydrated = [_hydrate_summary(meta, pos, info) for pos, info in data["results"]]
+            assert hydrated[0]["title"] == sample_ruleset[0]["title"]
+            assert hydrated[0]["sigma"] == sample_ruleset[0]["rule"]
+            assert hydrated[0]["count"] == 1
+        finally:
+            if hasattr(local, "core"):
+                local.core.close()
+
+    def test_resolve_file_transforms_does_not_mutate_caller_config(self, tmp_path, test_logger, default_args_config):
+        from zircolite.config import ProcessingConfig
+        from zircolite.streaming import StreamingEventProcessor
+
+        transform_file = tmp_path / "t.py"
+        transform_file.write_text("def transform(param):\n    return param\n")
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text("exclusions: []\nuseless: [null]\nmappings: {}\nalias: {}\nsplit: {}\ntransforms: {}\ntransforms_enabled: false\n")
+        raw_transform = {"type": "python_file", "file": str(transform_file), "alias": False}
+        raw_config = {
+            "exclusions": [],
+            "useless": [None],
+            "mappings": {},
+            "alias": {},
+            "split": {},
+            "transforms": {"Field": [raw_transform]},
+            "transforms_enabled": True,
+        }
+        proc = StreamingEventProcessor(
+            config_file=str(config_file),
+            args_config=default_args_config,
+            processing_config=ProcessingConfig(disable_progress=True),
+            logger=test_logger,
+            _raw_config=raw_config,
+        )
+        assert "code" not in raw_transform
+        assert "code" in proc.transforms["Field"][0]
+
+    def test_analysis_snapshot_round_trip(self, tmp_path, test_logger, sample_ruleset, monkeypatch):
+        from zircolite import prefilter, sqlscan
+        from zircolite.processing import _load_analysis_snapshot, _write_analysis_snapshot
+
+        monkeypatch.delenv("ZIRCOLITE_ANALYSIS_CACHE", raising=False)
+        spool_dir = tmp_path / "spool"
+        spool_dir.mkdir()
+        _write_analysis_snapshot(str(spool_dir), sample_ruleset, test_logger)
+        saved_norm = dict(sqlscan._NORMALIZED)
+        saved_scans = dict(sqlscan._SCANS)
+        saved_plans = dict(prefilter._PLANS)
+        saved_pending = dict(prefilter._PENDING_PLANS)
+        try:
+            sqlscan._NORMALIZED.clear()
+            sqlscan._SCANS.clear()
+            prefilter._PLANS.clear()
+            prefilter._PENDING_PLANS.clear()
+            assert _load_analysis_snapshot(str(spool_dir)) is True
+            query = sample_ruleset[0]["rule"][0]
+            assert query in sqlscan._NORMALIZED
+            assert query in sqlscan._SCANS
+        finally:
+            sqlscan._NORMALIZED.clear()
+            sqlscan._NORMALIZED.update(saved_norm)
+            sqlscan._SCANS.clear()
+            sqlscan._SCANS.update(saved_scans)
+            prefilter._PLANS.clear()
+            prefilter._PLANS.update(saved_plans)
+            prefilter._PENDING_PLANS.clear()
+            prefilter._PENDING_PLANS.update(saved_pending)

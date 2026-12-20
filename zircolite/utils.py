@@ -12,6 +12,7 @@ This module contains:
 import csv
 import gzip
 import logging
+import math
 import multiprocessing
 import os
 import random
@@ -20,10 +21,11 @@ import string
 import sys
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import (
     Any,
@@ -475,6 +477,11 @@ def sevenzip_members(archive) -> list[str]:
     ]
 
 
+_INPUT_SIZE_CACHE_MAX = 1024
+_INPUT_SIZE_CACHE: OrderedDict[tuple[str, int, int], int] = OrderedDict()
+_INPUT_SIZE_CACHE_LOCK = threading.Lock()
+
+
 def estimate_input_size(path: Path | str) -> int:
     """Estimate expanded bytes for scheduling without decompressing the input.
 
@@ -486,26 +493,42 @@ def estimate_input_size(path: Path | str) -> int:
     if sliced is not None:
         return sliced
     p = Path(path)
+    suffix = p.suffix.lower()
     try:
+        if suffix in (".zip", ".7z", ".gz"):
+            st = os.stat(path)
+            size = st.st_size
+            cache_key = (str(p), st.st_mtime_ns, size)
+            with _INPUT_SIZE_CACHE_LOCK:
+                cached = _INPUT_SIZE_CACHE.get(cache_key)
+                if cached is not None:
+                    _INPUT_SIZE_CACHE.move_to_end(cache_key)
+                    return cached
+            if suffix == ".zip":
+                import zipfile
+                with zipfile.ZipFile(p) as archive:
+                    estimated = max(size, sum(info.file_size for info in archive.infolist() if not info.is_dir()))
+            elif suffix == ".7z":
+                import py7zr
+                with py7zr.SevenZipFile(p) as archive:
+                    estimated = max(size, sum(info.uncompressed or 0 for info in archive.list()))
+            else:
+                with p.open("rb") as source:
+                    source.seek(-4, os.SEEK_END)
+                    estimated = max(size * 4, int.from_bytes(source.read(4), "little"))
+            with _INPUT_SIZE_CACHE_LOCK:
+                _INPUT_SIZE_CACHE[cache_key] = estimated
+                _INPUT_SIZE_CACHE.move_to_end(cache_key)
+                if len(_INPUT_SIZE_CACHE) > _INPUT_SIZE_CACHE_MAX:
+                    _INPUT_SIZE_CACHE.popitem(last=False)
+            return estimated
         size = os.path.getsize(path)
-        if p.suffix.lower() == ".zip":
-            import zipfile
-            with zipfile.ZipFile(p) as archive:
-                return max(size, sum(info.file_size for info in archive.infolist() if not info.is_dir()))
-        if p.suffix.lower() == ".7z":
-            import py7zr
-            with py7zr.SevenZipFile(p) as archive:
-                return max(size, sum(info.uncompressed or 0 for info in archive.list()))
-        if p.suffix.lower() == ".gz":
-            with p.open("rb") as source:
-                source.seek(-4, os.SEEK_END)
-                return max(size * 4, int.from_bytes(source.read(4), "little"))
-        if p.suffix.lower() == ".bz2":
+        if suffix == ".bz2":
             return size * 8
         return size
     except Exception:
         try:
-            return p.stat().st_size * (8 if p.suffix.lower() in COMPRESSED_SUFFIXES else 1)
+            return p.stat().st_size * (8 if suffix in COMPRESSED_SUFFIXES else 1)
         except OSError:
             return 0
 
@@ -840,6 +863,23 @@ class MemoryTracker:
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 CGROUP_MEMBERSHIP = Path("/proc/self/cgroup")
 CGROUP_MOUNTINFO = Path("/proc/self/mountinfo")
+CGROUP_CPU_MAX = Path("/sys/fs/cgroup/cpu.max")
+
+
+def _cgroup_cpus() -> int | None:
+    """The whole CPUs a cgroup v2 quota allows (``docker run --cpus``), or None without one."""
+    try:
+        quota, period = CGROUP_CPU_MAX.read_text().split()
+        return max(1, math.ceil(int(quota) / int(period)))
+    except (OSError, ValueError, ZeroDivisionError):
+        return None
+
+
+def usable_cpus() -> int:
+    """Usable CPU count, bounded by ``os.cpu_count()`` and any cgroup v2 CPU quota."""
+    host = os.cpu_count() or 1
+    quota = _cgroup_cpus()
+    return max(1, min(host, quota)) if quota is not None else max(1, host)
 
 
 def _cgroup_counters(directory: Path) -> tuple[int, int] | None:
@@ -869,26 +909,29 @@ def _mount_path(field: bytes) -> Path:
     return Path(os.fsdecode(field))
 
 
-def _cgroup_mount_root() -> Path:
-    """The hierarchy path mounted at CGROUP_ROOT, which can be a delegated subtree."""
+@lru_cache(maxsize=16)
+def _cached_cgroup_mount_root_for(root: Path, mountinfo: Path, pid: int) -> Path:
     try:
-        lines = CGROUP_MOUNTINFO.read_bytes().splitlines()
+        lines = mountinfo.read_bytes().splitlines()
     except OSError:
         return Path("/")
     for line in lines:
         before, separator, _ = line.partition(b" - cgroup2 ")
         fields = before.split()
-        if separator and len(fields) >= 5 and _mount_path(fields[4]) == CGROUP_ROOT:
+        if separator and len(fields) >= 5 and _mount_path(fields[4]) == root:
             return _mount_path(fields[3])
     return Path("/")
 
 
-def cgroup_memory() -> tuple[int, int] | None:
-    """The tightest visible cgroup v2 limit on the standard Linux mount, and the headroom under it."""
-    if sys.platform != "linux":
-        return None
+def _cgroup_mount_root() -> Path:
+    """The hierarchy path mounted at CGROUP_ROOT, which can be a delegated subtree."""
+    return _cached_cgroup_mount_root_for(CGROUP_ROOT, CGROUP_MOUNTINFO, os.getpid())
+
+
+@lru_cache(maxsize=16)
+def _cgroup_directories(root: Path, membership_path: Path, mountinfo_path: Path, pid: int) -> tuple[Path, ...] | None:
     try:
-        membership = CGROUP_MEMBERSHIP.read_bytes().splitlines()
+        membership = membership_path.read_bytes().splitlines()
     except OSError:
         return None
     member = next((Path(os.fsdecode(line[3:])) for line in membership if line.startswith(b"0::/")), None)
@@ -897,18 +940,31 @@ def cgroup_memory() -> tuple[int, int] | None:
     # A private mount can expose its root limit while namespace-relative
     # membership points above it. Never walk outside the visible hierarchy.
     if ".." in member.parts:
-        return _cgroup_counters(CGROUP_ROOT)
-    mount_root = _cgroup_mount_root()
+        return (root,)
+    mount_root = _cached_cgroup_mount_root_for(root, mountinfo_path, pid)
     relative = member.relative_to(mount_root) if member.is_relative_to(mount_root) else member.relative_to("/")
-    group = CGROUP_ROOT / relative
-    found = []
+    group = root / relative
+    chain: list[Path] = []
     # A child can be unlimited while its siblings consume an ancestor's quota.
     for directory in (group, *group.parents):
+        chain.append(directory)
+        if directory == root:
+            break
+    return tuple(chain)
+
+
+def cgroup_memory() -> tuple[int, int] | None:
+    """The tightest visible cgroup v2 limit on the standard Linux mount, and the headroom under it."""
+    if sys.platform != "linux":
+        return None
+    directories = _cgroup_directories(CGROUP_ROOT, CGROUP_MEMBERSHIP, CGROUP_MOUNTINFO, os.getpid())
+    if directories is None:
+        return None
+    found = []
+    for directory in directories:
         counters = _cgroup_counters(directory)
         if counters is not None:
             found.append(counters)
-        if directory == CGROUP_ROOT:
-            break
     if not found:
         return None
     return min(limit for limit, _ in found), min(headroom for _, headroom in found)
@@ -980,7 +1036,7 @@ def analyze_files_and_recommend_mode(
     """
     try:
         total_ram, available_ram = visible_memory()
-        cpu_count = os.cpu_count() or 4
+        cpu_count = usable_cpus()
         has_psutil = True
     except Exception:
         available_ram = 4 * 1024 * 1024 * 1024  # Assume 4GB if psutil not available

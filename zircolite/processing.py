@@ -36,7 +36,7 @@ import time
 from bisect import bisect_left
 from collections.abc import Callable, Collection
 from contextlib import closing, contextmanager, nullcontext, suppress
-from copy import deepcopy
+from copy import copy as shallow_copy
 from dataclasses import dataclass, field, fields
 from functools import partial
 from pathlib import Path
@@ -56,7 +56,7 @@ from .console import (
     print_section,
     sort_key_severity,
 )
-from .core import ZircoliteCore, regex_timeout_warning
+from .core import ZircoliteCore, regex_timeout_warning, runnable_rules
 from .evtx_slices import (
     CHUNKS_PER_MIB,
     SLICE_CHUNKS,
@@ -86,8 +86,8 @@ from .utils import (
     random_suffix,
     rounded_integer_warning,
     sanitize_row_for_csv,
-    sanitize_value_for_csv,
     select_files,
+    usable_cpus,
     write_csv_header,
 )
 
@@ -311,22 +311,47 @@ class OutputPathConflict(ValueError):
 
 def check_output_paths(outputs: list[str], files: list[Path], label: str) -> None:
     """Refuse an output that names one of *files*, directly or through a link."""
-    sources = [Path(source) for source in files]
+    if not outputs:
+        return
+    resolved_outputs: dict[Path, Path] = {}
+    inode_outputs: dict[tuple[int, int], Path] = {}
+    existing_outputs: list[Path] = []
+    zero_ino_outputs: list[Path] = []
     for name in outputs:
         output = Path(name)
-        resolved = output.resolve()
-        output_exists = output.exists()
-        for source in sources:
-            same_file = resolved == source.resolve()
-            if not same_file and output_exists:
-                # Ingestion will report a source that disappeared.
-                with suppress(FileNotFoundError):
-                    same_file = output.samefile(source)
-            if same_file:
-                raise OutputPathConflict(
-                    f"{label} '{output}' refers to input '{source}'. "
-                    "Choose a separate output path."
-                )
+        resolved_outputs.setdefault(output.resolve(), output)
+        with suppress(OSError):
+            st = output.stat()
+            existing_outputs.append(output)
+            if st.st_ino:
+                inode_outputs.setdefault((st.st_dev, st.st_ino), output)
+            else:
+                zero_ino_outputs.append(output)
+    for raw_source in files:
+        source = Path(raw_source)
+        conflict: Path | None = resolved_outputs.get(source.resolve())
+        if conflict is None and existing_outputs:
+            with suppress(OSError):
+                st = source.stat()
+                if st.st_ino:
+                    conflict = inode_outputs.get((st.st_dev, st.st_ino))
+                    if conflict is None and zero_ino_outputs:
+                        for candidate in zero_ino_outputs:
+                            with suppress(FileNotFoundError):
+                                if candidate.samefile(source):
+                                    conflict = candidate
+                                    break
+                else:
+                    for candidate in existing_outputs:
+                        with suppress(FileNotFoundError):
+                            if candidate.samefile(source):
+                                conflict = candidate
+                                break
+        if conflict is not None:
+            raise OutputPathConflict(
+                f"{label} '{conflict}' refers to input '{source}'. "
+                "Choose a separate output path."
+            )
 
 
 def _validate_output_path(ctx: ProcessingContext, files: list[Path]) -> None:
@@ -559,12 +584,15 @@ def _keepflat_context(ctx: 'ProcessingContext', *, thread_safe: bool = False):
 # ============================================================================
 
 _CSV_PROGRESS_ROWS = 4096
+_STREAM_BUFFER_BYTES = 1 << 20
 
 
 def _csv_metadata(result):
     return sanitize_row_for_csv({
-        "rule_title": result["title"], "rule_description": result["description"],
-        "rule_level": result["rule_level"], "rule_count": result["count"],
+        "rule_title": result.get("title", ""),
+        "rule_description": result.get("description") or "",
+        "rule_level": result.get("rule_level", ""),
+        "rule_count": result.get("count", 0),
     })
 
 
@@ -573,12 +601,17 @@ class _CsvResultSpool:
         self.ctx = ctx
         self.rows = RowSpool()
         self.columns = set()
+        self._adopted: list[tuple[str, int]] = []
 
     def add(self, result):
         metadata = _csv_metadata(result)
         for row in result.get("matches", ()):
             self.columns.update(row)
             self.rows.append({**metadata, **sanitize_row_for_csv(row)})
+
+    def adopt_file(self, path: str, rows: int) -> None:
+        """Take ownership of a worker's JSONL spool file without copying it."""
+        self._adopted.append((path, rows))
 
     def finish(self):
         with self.ctx.parent_metrics.stage("output"):
@@ -588,20 +621,36 @@ class _CsvResultSpool:
     def _finish(self):
         try:
             columns = sorted(self.columns - {"row_id", "rule_title", "rule_description", "rule_level", "rule_count"})
-            with open(self.ctx.outfile, "w", encoding="utf-8", newline="") as fh, Steps() as steps:
+            total = len(self.rows) + sum(rows for _, rows in self._adopted)
+            done = 0
+            with (
+                open(self.ctx.outfile, "w", encoding="utf-8", newline="", buffering=_STREAM_BUFFER_BYTES) as fh,
+                Steps() as steps,
+            ):
                 writer = csv.DictWriter(fh, delimiter=self.ctx.delimiter, extrasaction="ignore",
                     fieldnames=["rule_title", "rule_description", "rule_level", "rule_count", *columns])
                 write_csv_header(writer)
-                total = len(self.rows)
-                for done, row in enumerate(self.rows, 1):
+                for row in self.rows:
                     writer.writerow(row)
+                    done += 1
                     if not done % _CSV_PROGRESS_ROWS:
                         steps("Writing the detections", done, total)
+                for path, _ in self._adopted:
+                    with open(path, "rb", buffering=_STREAM_BUFFER_BYTES) as source:
+                        for line in source:
+                            writer.writerow(orjson.loads(line))
+                            done += 1
+                            if not done % _CSV_PROGRESS_ROWS:
+                                steps("Writing the detections", done, total)
         finally:
             self.close()
 
     def close(self):
         self.rows.close()
+        for path, _ in self._adopted:
+            with suppress(OSError):
+                Path(path).unlink(missing_ok=True)
+        self._adopted.clear()
 
 
 def _summary_sink(results, csv_spool=None):
@@ -651,6 +700,10 @@ def process_unified_streaming(
         ctx.total_time_filtered_events += time_filtered_count
         ctx.total_events += total_events
         ctx.memory_tracker.sample()
+
+        if is_shutdown_requested():
+            zircolite_core.metrics.data["status"] = "interrupted"
+            return zircolite_core, []
 
         if ctx.dbfile:
             zircolite_core.save_db_to_disk(ctx.dbfile)
@@ -818,13 +871,17 @@ def process_perfile_streaming(
                     event_filter=ctx.event_filter,
                     return_filtered_count=True,
                     keepflat_file=kf,
-                    _raw_config=deepcopy(raw_config),
+                    _raw_config=raw_config,
                 )
                 event_count, filtered_count, time_filtered_count = _unpack_streaming_result(result)
                 ctx.total_filtered_events += filtered_count
                 ctx.total_time_filtered_events += time_filtered_count
                 ctx.total_events += event_count
                 ctx.memory_tracker.sample()
+
+                if is_shutdown_requested():
+                    zircolite_core.metrics.data["status"] = "interrupted"
+                    break
 
                 if ctx.dbfile:
                     file_db_name = str(db_paths[file_idx])
@@ -1003,6 +1060,8 @@ def process_db_input(
 
     try:
         for file_idx, db_path in enumerate(db_files):
+            if is_shutdown_requested():
+                break
             file_name = db_path.name
             steps.source = file_name
             file_link = make_file_link(str(db_path), file_name)
@@ -1136,7 +1195,7 @@ def process_db_input(
             else:
                 ctx.detections_written = True
 
-    if not processed_any:
+    if not processed_any and not is_shutdown_requested():
         # Every database was unreadable or skipped: nothing was analysed, so the
         # run must not exit 0 while the summary advertises an output file
         quit_on_error(
@@ -1252,6 +1311,18 @@ def process_single_file_worker(
             total_filtered_count[0] += filtered_count
             total_filtered_count[1] += time_filtered_count
 
+        if is_shutdown_requested():
+            metrics.data["status"] = "interrupted"
+            return (event_count, {
+                "performance": metrics.data,
+                "name": file_name,
+                "path": str(log_file),
+                "results": [],
+                "events": event_count,
+                "filtered": filtered_count,
+                "time_filtered": time_filtered_count,
+            })
+
         package_error = None
         if ctx.package_spool is not None:
             part = ctx.package_spool.part_of.get(str(log_file))
@@ -1293,28 +1364,45 @@ def process_single_file_worker(
         progress_callback = None if slot is None else (
             lambda done, total: slot("rules", done, total) if not done % 32 or done == total else None)
         spool_output = spool_dir is not None
-        file_results = []
+        compact_results = spool_output and not ctx.retain_results
+        file_results: list[Any] = []
         result_path = None
         csv_columns = set()
         csv_rows = 0
         csv_spooled = spool_output and ctx.csv_mode and not ctx.retain_results
         if spool_output and (not ctx.no_output or ctx.retain_results):
             fd, result_path = tempfile.mkstemp(dir=spool_dir, suffix=".jsonl" if csv_spooled else ".json")
-            output = os.fdopen(fd, "wb")
+            output = os.fdopen(fd, "wb", buffering=_STREAM_BUFFER_BYTES)
         else:
             output = None
         first = True
-        # Per result of a slice: (rule position, summary, matches offset, length)
+        # Per result of a slice: (rule position, summary or compact info, matches offset, length)
         # in the spool, which is how the main process merges a file's slices.
-        result_index: list[tuple[int, dict[str, Any], int, int]] = []
+        result_index: list[tuple[int, Any, int, int]] = []
 
         def receive(result):
             nonlocal first, csv_rows
-            summary = result_summary(result)
-            file_results.append(summary)
+            if compact_results:
+                info: Any = (
+                    result["count"]
+                    if result.get("result_type") != "correlation"
+                    else {
+                        "count": result["count"],
+                        "result_type": "correlation",
+                        "alert_count": result.get("alert_count", result["count"]),
+                        "event_count": result.get("event_count", 0),
+                        "diagnostics": result.get("diagnostics", {}),
+                    }
+                )
+                if not sliced:
+                    file_results.append((core.rule_index, info))
+            else:
+                summary = result_summary(result)
+                info = summary
+                file_results.append(summary)
             if output is None:
                 if sliced:
-                    result_index.append((core.rule_index, summary, 0, 0))
+                    result_index.append((core.rule_index, info, 0, 0))
                 return
             if csv_spooled:
                 metadata = _csv_metadata(result)
@@ -1328,7 +1416,7 @@ def process_single_file_worker(
                 start = output.tell()
                 head, body = write_result_json(output.write, result)
                 if sliced:
-                    result_index.append((core.rule_index, summary, start + head, body))
+                    result_index.append((core.rule_index, info, start + head, body))
                 first = False
 
         timeline_spool = _timeline_spool_for(ctx)
@@ -1436,6 +1524,113 @@ _PROCESS_STATE = None
 
 
 _WORKER_PAYLOAD = "worker-payload.pickle"
+_ANALYSIS_SNAPSHOT = "analysis-snapshot.pickle"
+
+
+def _rule_metadata(rulesets: list[Any]) -> dict[int, dict[str, Any]]:
+    """Immutable per-rule metadata in the parent, matching ``load_ruleset_from_var`` indices."""
+    return {
+        index: {
+            "title": rule.get("title", "Unnamed Rule"),
+            "id": rule.get("id", ""),
+            "description": rule.get("description", ""),
+            "sigmafile": rule.get("filename", ""),
+            "sigma": rule.get("rule"),
+            "rule_level": rule.get("level", "unknown"),
+            "tags": list(rule.get("tags", [])),
+        }
+        for index, rule in enumerate(runnable_rules(rulesets))
+    }
+
+
+def _hydrate_summary(
+    rule_meta: dict[int, dict[str, Any]],
+    position: int,
+    info: Any,
+) -> dict[str, Any]:
+    if isinstance(info, dict):
+        if "title" in info:
+            return info
+        return {**rule_meta.get(position, {}), **info}
+    return {**rule_meta.get(position, {}), "count": info}
+
+
+def _write_analysis_snapshot(spool_dir: str, rulesets: list[Any] | None, logger: logging.Logger) -> None:
+    """Share parent SQL analysis with process workers when no disk cache file exists."""
+    if not rulesets:
+        return
+    try:
+        from . import analysis_cache, prefilter, sqlscan
+        from .prefilter import rule_queries
+
+        queries = rule_queries(rulesets)
+        if not queries:
+            return
+        cache_dir = os.environ.get(analysis_cache.ENV_DIRECTORY)
+        if cache_dir:
+            cache_path = Path(cache_dir) / f"analysis-{analysis_cache.cache_key(queries)[:40]}.json"
+            if cache_path.is_file():
+                return
+        missing = tuple(
+            query
+            for query in dict.fromkeys(queries)
+            if query not in sqlscan._NORMALIZED
+            or query not in sqlscan._SCANS
+            or (
+                sqlscan._NORMALIZED[query] not in prefilter._PLANS
+                and sqlscan._NORMALIZED[query] not in prefilter._PENDING_PLANS
+            )
+        )
+        if missing:
+            analysis_cache._analyse(missing)
+        normalized: dict[str, str] = {}
+        scans: dict[str, Any] = {}
+        plans_raw: dict[str, bytes | None] = {}
+        pending_raw: dict[str, bytes] = {}
+        for query in dict.fromkeys(queries):
+            text = sqlscan._NORMALIZED[query]
+            normalized[query] = text
+            scans[query] = sqlscan._SCANS[query]
+            scans[text] = sqlscan._SCANS[text]
+            if text in prefilter._PLANS:
+                plan = prefilter._PLANS[text]
+                if plan is None:
+                    plans_raw[text] = None
+                else:
+                    plans_raw[text] = orjson.dumps(prefilter.plan_to_json(plan, text))
+                    if plan.sql not in (query, text) and plan.sql in sqlscan._SCANS:
+                        scans[plan.sql] = sqlscan._SCANS[plan.sql]
+            elif text in prefilter._PENDING_PLANS:
+                pending_raw[text] = prefilter._PENDING_PLANS[text]
+        path = os.path.join(spool_dir, _ANALYSIS_SNAPSHOT)
+        with open(path, "wb") as handle:
+            pickle.dump((normalized, scans, plans_raw, pending_raw), handle, protocol=pickle.HIGHEST_PROTOCOL)
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        logger.debug(f"Could not snapshot SQL analysis for workers: {exc}")
+
+
+def _load_analysis_snapshot(spool_dir: str) -> bool:
+    """Load the parent's uncached SQL analysis snapshot into this worker, if present."""
+    path = os.path.join(spool_dir, _ANALYSIS_SNAPSHOT)
+    if not os.path.isfile(path):
+        return False
+    from . import prefilter, sqlscan
+
+    with open(path, "rb") as handle:
+        normalized, scans, plans_raw, pending_raw = pickle.load(handle)  # noqa: S301 -- parent spool file
+    sqlscan._NORMALIZED.update(normalized)
+    sqlscan._SCANS.update(scans)
+    for text, raw in plans_raw.items():
+        if text in prefilter._PLANS:
+            continue
+        if raw is None:
+            prefilter._PLANS[text] = None
+        else:
+            prefilter._PENDING_PLANS[text] = raw
+    for text, raw in pending_raw.items():
+        if text not in prefilter._PLANS:
+            prefilter._PENDING_PLANS.setdefault(text, raw)
+    return True
 
 
 def _worker_rules(rules):
@@ -1506,8 +1701,9 @@ def _initialize_process_worker(payload_path, spool_dir, cancel_event, shared=Non
     set_worker_shutdown_event(cancel_event)
     logger = create_silent_logger("zircolite_process")
     ctx = ProcessingContext(**payload, logger=logger, memory_tracker=MemoryTracker(logger=logger))
-    from . import analysis_cache
-    analysis_cache.warm(ctx.rulesets)
+    if not _load_analysis_snapshot(spool_dir):
+        from . import analysis_cache
+        analysis_cache.warm(ctx.rulesets)
     local = threading.local()
     state = dict(ctx=ctx, args=args, input_type=input_type,
         extractor=create_extractor(args, logger, input_type), raw_config=raw_config,
@@ -1532,12 +1728,11 @@ def _process_file_job(log_file):
     if _PROCESS_STATE is None:
         raise RuntimeError("Process worker was not initialized")
     state = dict(_PROCESS_STATE)
-    state["raw_config"] = deepcopy(state["raw_config"])
     keepflat_path = None
     keepflat = None
     if state["ctx"].keepflat:
         fd, keepflat_path = tempfile.mkstemp(dir=state["spool_dir"], suffix=".flat.jsonl")
-        keepflat = os.fdopen(fd, "wb")
+        keepflat = os.fdopen(fd, "wb", buffering=_STREAM_BUFFER_BYTES)
     try:
         count, result = process_single_file_worker(log_file, **state, keepflat_file=keepflat)
         if keepflat_path is not None:
@@ -1569,7 +1764,7 @@ class _IncrementalResultWriter:
     def __enter__(self):
         if self._ctx.no_output:
             return self
-        self._fh = open(self._ctx.outfile, "wb")
+        self._fh = open(self._ctx.outfile, "wb", buffering=_STREAM_BUFFER_BYTES)
         self._fh.write(b"[")
         return self
 
@@ -1585,11 +1780,11 @@ class _IncrementalResultWriter:
             if not self._first_json:
                 self._fh.write(b",\n")
             self._first_json = False
-            with open(result_path, "rb") as source:
+            with open(result_path, "rb", buffering=_STREAM_BUFFER_BYTES) as source:
                 source.read(1)
                 remaining = size - 2
                 while remaining:
-                    chunk = source.read(min(remaining, 1024 * 1024))
+                    chunk = source.read(min(remaining, _STREAM_BUFFER_BYTES))
                     if not chunk:
                         raise OSError("Incomplete worker result spool")
                     self._fh.write(chunk)
@@ -1646,29 +1841,19 @@ def _write_csv_results(
     fieldnames = ["rule_title", "rule_description", "rule_level", "rule_count", *sorted(all_keys)]
     total = sum(len(result.get("matches", ())) for result in all_results)
     done = 0
-    with open(ctx.outfile, "w", encoding="utf-8", newline="") as f, Steps() as steps:
+    with open(ctx.outfile, "w", encoding="utf-8", newline="", buffering=_STREAM_BUFFER_BYTES) as f, Steps() as steps:
         writer = csv.DictWriter(
             f, delimiter=ctx.delimiter, fieldnames=fieldnames, extrasaction="ignore"
         )
         write_csv_header(writer)
         for result in all_results:
-            steps("Writing the detections", done, total)
-            done += len(result.get("matches", ()))
-            title = result.get("title", "")
-            description = sanitize_value_for_csv(result.get("description") or "")
-            level = result.get("rule_level", "")
-            count = result.get("count", 0)
+            metadata = _csv_metadata(result)
             for row in result.get("matches", []):
                 clean_row = sanitize_row_for_csv(row)
-                writer.writerow(
-                    {
-                        "rule_title": title,
-                        "rule_description": description,
-                        "rule_level": level,
-                        "rule_count": count,
-                        **clean_row,
-                    }
-                )
+                writer.writerow({**metadata, **clean_row})
+                done += 1
+                if not done % _CSV_PROGRESS_ROWS:
+                    steps("Writing the detections", done, total)
     ctx.detections_written = True
 
 
@@ -1741,16 +1926,33 @@ def plan_work_items(ctx: ProcessingContext, input_type: str, file_list: list[Pat
         return _work_items(ctx, input_type, file_list, steps)
 
 
-def _merge_slices(group: list[dict | None], spool_dir: str | None) -> dict[str, Any]:
+def _merge_slices(
+    group: list[dict | None],
+    spool_dir: str | None,
+    *,
+    rule_meta: dict[int, dict[str, Any]] | None = None,
+    stream: Any = None,
+    first_item: bool = True,
+) -> dict[str, Any]:
     """One file's result from its slices' results, as if it had been one database."""
     present = [item for item in group if isinstance(item, dict)]
     path = present[0]["slice"][0]
     destination = None
-    if spool_dir is not None and any(item.get("result_path") for item in present):
+    if stream is None and spool_dir is not None and any(item.get("result_path") for item in present):
         fd, destination = tempfile.mkstemp(dir=spool_dir, suffix=".json")
         os.close(fd)
-    summaries = merge_result_spools(
-        [(item.get("result_path"), item.get("result_index") or ()) for item in present], destination)
+    parts = []
+    for item in present:
+        raw_index = item.get("result_index") or ()
+        if rule_meta is not None:
+            hydrated_index = [
+                (pos, _hydrate_summary(rule_meta, pos, info), offset, length)
+                for pos, info, offset, length in raw_index
+            ]
+        else:
+            hydrated_index = list(raw_index)
+        parts.append((item.get("result_path"), hydrated_index))
+    summaries = merge_result_spools(parts, destination, stream=stream, first_item=first_item)
     return {
         "name": Path(path).name,
         "path": path,
@@ -1837,12 +2039,18 @@ def process_parallel_streaming(
         ctx.logger.info(f"[+] [cyan]Workers:[/] [yellow]{worker_count}[/]{sliced}")
     if ctx.package_spool is not None:
         ctx.package_spool.concurrent_writers = worker_count
-    ctx.evtx_threads = max(1, (os.cpu_count() or 1) // worker_count)
+    ctx.evtx_threads = max(1, usable_cpus() // worker_count)
     process_mode = parallel_config.executor == "process"
     spool_results = process_mode or not ctx.retain_results
+    rule_meta = _rule_metadata(ctx.rulesets) if spool_results and not ctx.retain_results else None
     csv_spool = _CsvResultSpool(ctx) if ctx.csv_mode and not ctx.no_output and not ctx.retain_results else None
     all_results: list = []
     file_stats: list = []
+    rules_in_error: dict = {}
+    rounded_fields: set[str] = set()
+    regex_timeouts: dict[str, int] = {}
+    # What workers warned about, with the number of databases that did.
+    worker_warnings: dict[str, int] = {}
 
     def _discard_file_spools(file_data):
         if not isinstance(file_data, dict):
@@ -1861,6 +2069,14 @@ def process_parallel_streaming(
             return
         if file_data.get("performance"):
             ctx.performance_files.append(file_data["performance"])
+        if file_data.get("error"):
+            errors.append((file_data.get("name", "unknown"), file_data["error"]))
+        rules_in_error.update(file_data.get("rules_in_error") or {})
+        rounded_fields.update(file_data.get("rounded_integer_fields") or ())
+        for title, count in (file_data.get("regex_timeouts") or {}).items():
+            regex_timeouts[title] = regex_timeouts.get(title, 0) + count
+        for message in file_data.get("warnings") or ():
+            worker_warnings[message] = worker_warnings.get(message, 0) + 1
         _collect_package_part(ctx, file_data.get("package_part"), file_data.get("package_error"))
         _collect_timeline_part(ctx, file_data.get("timeline_part"), file_data.get("timeline_error"))
         _collect_export_part(ctx, file_data.get("export_part"), file_data.get("export_error"))
@@ -1878,18 +2094,28 @@ def process_parallel_streaming(
             return
         result_path = file_data.get("result_path")
         if result_path and ctx.retain_results:
-            with open(result_path, "rb") as source:
+            with open(result_path, "rb", buffering=_STREAM_BUFFER_BYTES) as source:
                 # Retention is explicitly unbounded (templates/library API).
                 # A result may contain far more than one event's parser limit.
                 file_data["results"] = orjson.loads(source.read())
         elif result_path and csv_spool is not None:
             csv_spool.columns.update(file_data.get("csv_columns", []))
-            with open(result_path, "rb") as source:
-                csv_spool.rows.extend_serialized(source, file_data.get("csv_rows", 0))
+            rows = file_data.get("csv_rows", 0)
+            if rows > 0:
+                csv_spool.adopt_file(result_path, rows)
+                file_data["result_path"] = None
         if file_data.get("keepflat_path") and kf is not None:
-            with open(file_data["keepflat_path"], "rb") as source:
-                shutil.copyfileobj(source, kf)
-        file_results = file_data.get("results", [])
+            with open(file_data["keepflat_path"], "rb", buffering=_STREAM_BUFFER_BYTES) as source:
+                shutil.copyfileobj(source, kf, length=_STREAM_BUFFER_BYTES)
+        raw_results = file_data.get("results", [])
+        if raw_results and rule_meta is not None:
+            file_results = [
+                _hydrate_summary(rule_meta, entry[0], entry[1])
+                if isinstance(entry, tuple) else entry
+                for entry in raw_results
+            ]
+        else:
+            file_results = raw_results
         if file_results:
             all_results.extend(file_results)
         file_stats.append({
@@ -1911,7 +2137,7 @@ def process_parallel_streaming(
         # More slots than workers costs a few integers, and the pool may
         # start more workers than counted above once memory is measured again,
         # up to twice the CPUs.
-        slots = max(worker_count, 2 * (os.cpu_count() or 1))
+        slots = max(worker_count, 2 * usable_cpus())
         board = (WorkerBoard.shared(slots, multiprocessing.get_context("spawn"))
                  if process_mode else WorkerBoard(slots))
 
@@ -1919,7 +2145,7 @@ def process_parallel_streaming(
         with (
             closing(csv_spool) if csv_spool is not None else nullcontext(),
             tempfile.TemporaryDirectory(prefix="zircolite-results-") as spool_dir,
-            _keepflat_context(ctx, thread_safe=True) as kf,
+            _keepflat_context(ctx, thread_safe=not process_mode) as kf,
         ):
 
             def _process_file(log_file: Path) -> tuple:
@@ -1934,7 +2160,7 @@ def process_parallel_streaming(
                     worker_counter=worker_counter,
                     total_filtered_count=total_filtered_count,
                     thread_local=thread_local,
-                    raw_config=deepcopy(raw_config),
+                    raw_config=raw_config,
                     keepflat_file=kf,
                     spool_dir=spool_dir if spool_results else None,
                     progress_board=board,
@@ -1949,12 +2175,20 @@ def process_parallel_streaming(
                 spawn = multiprocessing.get_context("spawn")
                 cancel_event = SharedFlag(spawn)
                 payload = {f.name: getattr(ctx, f.name) for f in fields(ctx)
-                           if f.init and f.name not in ("logger", "memory_tracker", "parent_metrics", "performance_files")}
+                           if f.init and f.name not in (
+                               "logger", "memory_tracker", "parent_metrics",
+                               "performance_files", "template_sources",
+                           )}
                 if ctx.rulesets:
                     payload["rulesets"] = _worker_rules(ctx.rulesets)
+                worker_args = shallow_copy(args)
+                for attr in ("_early_detection", "_early_detection_files"):
+                    if hasattr(worker_args, attr):
+                        delattr(worker_args, attr)
+                _write_analysis_snapshot(spool_dir, ctx.rulesets, ctx.logger)
                 worker = _process_file_job
                 payload_path = _write_worker_payload(
-                    spool_dir, (payload, args, input_type, raw_config, progress_files if board is not None else None))
+                    spool_dir, (payload, worker_args, input_type, raw_config, progress_files if board is not None else None))
                 del payload
                 shared = (board, spawn.Value("i", 0)) if board is not None else None
                 process_options.update(initializer=_initialize_process_worker,
@@ -1979,11 +2213,28 @@ def process_parallel_streaming(
                         def _write_merged(group: list[dict | None]) -> None:
                             try:
                                 with ctx.parent_metrics.stage("output"):
-                                    merged = _merge_slices(group, spool_dir if spool_results else None)
+                                    if writer._fh is not None and not ctx.retain_results:
+                                        merged = _merge_slices(
+                                            group,
+                                            None,
+                                            rule_meta=rule_meta,
+                                            stream=writer._fh,
+                                            first_item=writer._first_json,
+                                        )
+                                        if merged["results"]:
+                                            writer._first_json = False
+                                        _collect_file(merged)
+                                    else:
+                                        merged = _merge_slices(
+                                            group,
+                                            spool_dir if spool_results else None,
+                                            rule_meta=rule_meta,
+                                        )
+                                        _collect_file(merged)
+                                        writer.write_file_results(merged)
                             finally:
                                 for item in group:
                                     _discard_file_spools(item)
-                            _write_file(merged)
 
                         def _on_result(file_data) -> None:
                             sliced = file_data.get("slice") if isinstance(file_data, dict) else None
@@ -2001,13 +2252,14 @@ def process_parallel_streaming(
                                 del pending_slices[path]
                                 _write_merged(group)
 
-                        results_list, stats = processor.process_files_parallel(
+                        _, stats = processor.process_files_parallel(
                             work_list,
                             worker,
                             desc="Processing",
                             disable_progress=is_quiet(),
                             on_result=_on_result,
                             board=board,
+                            collect_results=False,
                             **process_options,
                         )
                         # A slice whose worker died never reports: its file still
@@ -2022,13 +2274,14 @@ def process_parallel_streaming(
                         finally:
                             _discard_file_spools(file_data)
 
-                    results_list, stats = processor.process_files_parallel(
+                    _, stats = processor.process_files_parallel(
                         work_list,
                         worker,
                         desc="Processing",
                         disable_progress=is_quiet(),
                         on_result=_on_csv_result,
                         board=board,
+                        collect_results=False,
                         **process_options,
                     )
                     if csv_spool is not None:
@@ -2058,11 +2311,6 @@ def process_parallel_streaming(
             missing_metrics["input_slice"] = _input_slice_metrics(input_slice)
         ctx.performance_files.append(missing_metrics)
 
-    # Collect errors
-    for file_data in results_list:
-        if isinstance(file_data, dict) and file_data.get("error"):
-            errors.append((file_data.get("name", "unknown"), file_data["error"]))
-
     if errors:
         ctx.logger.error(f"[!] {len(errors)} file(s) failed to process:")
         for fname, err in errors[:5]:
@@ -2070,19 +2318,6 @@ def process_parallel_streaming(
         if len(errors) > 5:
             ctx.logger.error(f"    \u2192 ... and {len(errors) - 5} more")
 
-    rules_in_error: dict = {}
-    rounded_fields: set[str] = set()
-    regex_timeouts: dict[str, int] = {}
-    # What workers warned about, with the number of databases that did.
-    worker_warnings: dict[str, int] = {}
-    for file_data in results_list:
-        if isinstance(file_data, dict):
-            rules_in_error.update(file_data.get("rules_in_error") or {})
-            rounded_fields.update(file_data.get("rounded_integer_fields") or ())
-            for title, count in (file_data.get("regex_timeouts") or {}).items():
-                regex_timeouts[title] = regex_timeouts.get(title, 0) + count
-            for message in file_data.get("warnings") or ():
-                worker_warnings[message] = worker_warnings.get(message, 0) + 1
     for message, count in worker_warnings.items():
         ctx.logger.warning(message if count == 1 else f"{message} [dim]({count} databases)[/]")
     if regex_timeouts:

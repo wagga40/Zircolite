@@ -1269,8 +1269,10 @@ class StreamingEventProcessor:
         Transforms with ``type: python`` (or missing type) are left untouched
         (backward compatible).
         """
-        for field_name, field_transforms in self.transforms.items():
-            for transform in field_transforms:
+        copied_map = False
+        for field_name, field_transforms in list(self.transforms.items()):
+            updated = None
+            for index, transform in enumerate(field_transforms):
                 ttype = transform.get("type", "python")
                 if ttype != "python_file":
                     continue
@@ -1279,24 +1281,32 @@ class StreamingEventProcessor:
                     self.logger.warning(
                         f"    [!] Transform for '{literal(field_name)}' has type python_file but no 'file' key – skipped"
                     )
-                    transform["code"] = _NOOP_TRANSFORM_CODE
-                    continue
-                file_path = Path(rel_path)
-                if not file_path.is_absolute():
-                    file_path = self.transforms_dir / file_path
-                try:
-                    stat = file_path.stat()
-                    transform["code"] = _read_transform(str(file_path), stat.st_mtime_ns, stat.st_size)
-                except FileNotFoundError:
-                    self.logger.error(
-                        f"    [!] Transform file not found: {literal(file_path)} (field '{literal(field_name)}')"
-                    )
-                    transform["code"] = _NOOP_TRANSFORM_CODE
-                except Exception as exc:
-                    self.logger.error(
-                        f"    [!] Error reading transform file {literal(file_path)}: {literal(exc)}"
-                    )
-                    transform["code"] = _NOOP_TRANSFORM_CODE
+                    code = _NOOP_TRANSFORM_CODE
+                else:
+                    file_path = Path(rel_path)
+                    if not file_path.is_absolute():
+                        file_path = self.transforms_dir / file_path
+                    try:
+                        stat = file_path.stat()
+                        code = _read_transform(str(file_path), stat.st_mtime_ns, stat.st_size)
+                    except FileNotFoundError:
+                        self.logger.error(
+                            f"    [!] Transform file not found: {literal(file_path)} (field '{literal(field_name)}')"
+                        )
+                        code = _NOOP_TRANSFORM_CODE
+                    except Exception as exc:
+                        self.logger.error(
+                            f"    [!] Error reading transform file {literal(file_path)}: {literal(exc)}"
+                        )
+                        code = _NOOP_TRANSFORM_CODE
+                if updated is None:
+                    updated = list(field_transforms)
+                updated[index] = {**transform, "code": code}
+            if updated is not None:
+                if not copied_map:
+                    self.transforms = dict(self.transforms)
+                    copied_map = True
+                self.transforms[field_name] = updated
 
     def _extract_event_filter_fields(self, event_dict: dict) -> tuple:
         """Channel and EventID of a raw event for early filtering, failing open.

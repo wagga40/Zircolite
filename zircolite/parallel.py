@@ -48,11 +48,12 @@ from .evtx_slices import (
     CHUNKS_PER_MIB,
     HEADER_SIZE,
     MAX_CHUNK_RECORDS,
+    EvtxSlice,
     auto_chunks,
 )
 from .progress import WorkerBoard, shorten_filename, show_board, worker_progress
 from .shutdown import is_shutdown_requested
-from .utils import cgroup_memory, estimate_input_size, visible_memory
+from .utils import cgroup_memory, estimate_input_size, usable_cpus, visible_memory
 
 # How often the workers' board is read (matches Live refresh_per_second=10)
 _BOARD_POLL_SECONDS = 0.1
@@ -103,6 +104,8 @@ def _sigint_held_for_new_workers():
 
 def is_plain_evtx(path: Path | str) -> bool:
     """True for an uncompressed EVTX file, recognised by its signature rather than its name."""
+    if isinstance(path, EvtxSlice):
+        return True
     try:
         with open(path, "rb", buffering=0) as source:
             return source.read(len(EVTX_MAGIC)) == EVTX_MAGIC
@@ -119,6 +122,8 @@ _EVTX_HEADER_SIZE = HEADER_SIZE
 _EVTX_CHUNK_SIZE = CHUNK_SIZE
 _EVTX_CHUNK_MAGIC = CHUNK_MAGIC
 _MAX_CHUNK_RECORDS = MAX_CHUNK_RECORDS
+_UNPACK_RANGE = struct.Struct("<QQ").unpack_from
+_pread = getattr(os, "pread", None)
 
 
 def evtx_record_count(path: Path | str, limit: int | None = None) -> int:
@@ -134,12 +139,17 @@ def evtx_record_count(path: Path | str, limit: int | None = None) -> int:
         with open(path, "rb", buffering=0) as source:
             if source.read(len(EVTX_MAGIC)) != EVTX_MAGIC:
                 return 0
+            fd = source.fileno()
             while limit is None or count < limit:
-                source.seek(_EVTX_HEADER_SIZE + chunk * _EVTX_CHUNK_SIZE)
-                head = source.read(24)
+                offset = _EVTX_HEADER_SIZE + chunk * _EVTX_CHUNK_SIZE
+                if _pread is not None:
+                    head = _pread(fd, 24, offset)
+                else:
+                    source.seek(offset)
+                    head = source.read(24)
                 if len(head) < 24 or not head.startswith(_EVTX_CHUNK_MAGIC):
                     break
-                first, last = struct.unpack_from("<QQ", head, 8)
+                first, last = _UNPACK_RANGE(head, 8)
                 if first <= last < first + _MAX_CHUNK_RECORDS:
                     count += last - first + 1
                 chunk += 1
@@ -365,7 +375,11 @@ class MemoryAwareParallelProcessor:
         self.stats = ParallelStats()
         self._process = psutil.Process(os.getpid())
         self._calibrated_memory_per_file_mb: float | None = None
+        self._calibrated_ratio: float | None = None
         self._first_file_memory_before: float | None = None
+        self._cached_visible_memory: tuple[int, int] | None = None
+        self._cached_memory_percent: float | None = None
+        self._cached_next_file_mb: float | None = None
 
     # ------------------------------------------------------------------
     # Memory helpers
@@ -374,7 +388,10 @@ class MemoryAwareParallelProcessor:
     def get_available_memory_mb(self) -> float:
         """Get available memory in MB, bounded by a cgroup limit."""
         try:
-            return visible_memory()[1] / (1024 * 1024)
+            memory = self._cached_visible_memory
+            if memory is None:
+                memory = visible_memory()
+            return memory[1] / (1024 * 1024)
         except Exception:
             return 4096
 
@@ -397,6 +414,8 @@ class MemoryAwareParallelProcessor:
 
     def get_memory_percent(self) -> float:
         """Get current memory usage as percentage of total, or of a cgroup limit."""
+        if self._cached_memory_percent is not None:
+            return self._cached_memory_percent
         try:
             if cgroup_memory() is None:
                 return psutil.virtual_memory().percent
@@ -405,11 +424,28 @@ class MemoryAwareParallelProcessor:
         except Exception:
             return 50.0
 
+    def _sample_memory_for_throttle(self) -> tuple[tuple[int, int] | None, float | None]:
+        try:
+            cg = cgroup_memory()
+            vm = psutil.virtual_memory()
+            if cg is not None:
+                total = min(vm.total, cg[0])
+                available = min(vm.available, cg[1])
+                percent = 100.0 * (total - available) / total if total > 0 else 100.0
+                return (total, available), percent
+            return (vm.total, vm.available), vm.percent
+        except Exception:
+            return None, None
+
     def should_throttle(self) -> bool:
         """Check if we should reduce workers due to high memory usage."""
         return self.get_memory_percent() > self.config.memory_limit_percent
 
-    def _would_exceed_memory_budget(self, pending: int = 0) -> bool:
+    def _would_exceed_memory_budget(
+        self,
+        pending: int = 0,
+        next_file_mb: float | None = None,
+    ) -> bool:
         """Predictive throttle based on the calibrated per-file estimate.
 
         Returns True when submitting one more file would likely push the
@@ -422,18 +458,27 @@ class MemoryAwareParallelProcessor:
         if self._calibrated_memory_per_file_mb is None:
             return False
         try:
-            total, available = visible_memory()
+            memory = self._cached_visible_memory
+            if memory is None:
+                memory = visible_memory()
+            total, available = memory
+            total_mb = total / (1024 * 1024)
+            if total_mb <= 0:
+                return False
+            used_mb = (total - available) / (1024 * 1024)
+            file_mb = next_file_mb if next_file_mb is not None else self._cached_next_file_mb
+            estimate_mb = (
+                file_mb * self._calibrated_ratio
+                if file_mb is not None and self._calibrated_ratio is not None
+                else self._calibrated_memory_per_file_mb
+            )
+            projected_percent = (
+                (used_mb + (pending + 1) * estimate_mb)
+                / total_mb * 100.0
+            )
+            return projected_percent > self.config.memory_limit_percent
         except Exception:
             return False
-        total_mb = total / (1024 * 1024)
-        if total_mb <= 0:
-            return False
-        used_mb = (total - available) / (1024 * 1024)
-        projected_percent = (
-            (used_mb + (pending + 1) * self._calibrated_memory_per_file_mb)
-            / total_mb * 100.0
-        )
-        return projected_percent > self.config.memory_limit_percent
 
     # ------------------------------------------------------------------
     # Estimation & calibration
@@ -467,6 +512,9 @@ class MemoryAwareParallelProcessor:
         file_path: Path,
         memory_after_mb: float,
         resident_bytes: int | None = None,
+        *,
+        worker_count: int = 0,
+        file_size_bytes: int | None = None,
     ):
         """
         Calibrate memory-per-file estimate using the actual memory delta
@@ -486,13 +534,17 @@ class MemoryAwareParallelProcessor:
             return
 
         memory_delta = memory_after_mb - self._first_file_memory_before
+        if self.config.executor == "process" and worker_count > 0:
+            memory_delta -= worker_count * 128.0
         if memory_delta <= 0:
             return
 
-        try:
-            file_size_mb = estimate_input_size(file_path) / (1024 * 1024)
-        except OSError:
-            return
+        if file_size_bytes is None:
+            try:
+                file_size_bytes = estimate_input_size(file_path)
+            except OSError:
+                return
+        file_size_mb = file_size_bytes / (1024 * 1024)
 
         if file_size_mb < 0.01:
             return
@@ -507,6 +559,7 @@ class MemoryAwareParallelProcessor:
         heuristic_ratio = heuristic / max(file_size_mb, 0.01)
         blended_ratio = 0.7 * actual_ratio + 0.3 * heuristic_ratio
 
+        self._calibrated_ratio = blended_ratio
         self._calibrated_memory_per_file_mb = file_size_mb * blended_ratio
         self.logger.debug(
             f"Memory calibrated: {actual_ratio:.1f}x actual, "
@@ -518,10 +571,17 @@ class MemoryAwareParallelProcessor:
     # Worker calculation
     # ------------------------------------------------------------------
 
-    def calculate_optimal_workers(self, file_list: list[Path]) -> int:
+    def calculate_optimal_workers(
+        self,
+        file_list: list[Path],
+        sizes: dict[Any, int] | None = None,
+    ) -> int:
         """Calculate optimal workers, delegating to the module-level function."""
         file_sizes = []
         for f in file_list:
+            if sizes is not None and f in sizes:
+                file_sizes.append(sizes[f])
+                continue
             try:
                 file_sizes.append(estimate_input_size(f))
             except OSError:
@@ -530,7 +590,7 @@ class MemoryAwareParallelProcessor:
         return calculate_optimal_workers(
             file_sizes=file_sizes,
             available_memory_mb=self.get_available_memory_mb(),
-            cpu_count=os.cpu_count() or 4,
+            cpu_count=usable_cpus(),
             min_workers=self.config.min_workers,
             max_workers=self.config.max_workers,
             executor=self.config.executor,
@@ -542,16 +602,41 @@ class MemoryAwareParallelProcessor:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def sort_files_by_size(file_list: list[Path]) -> list[Path]:
-        """Sort files largest-first (Longest Processing Time scheduling)."""
+    def sort_files_by_size(
+        file_list: list[Path],
+        sizes: dict[Any, int] | None = None,
+    ) -> list[Path]:
+        """Sort files largest-first (Longest Processing Time scheduling).
 
+        Sibling ``EvtxSlice`` items stay grouped right after their largest
+        sibling so sliced files finish, merge, and release slice spools early.
+        Plain ``Path`` items sort strictly descending by size.
+        """
         def _safe_size(f):
+            if sizes is not None and f in sizes:
+                return sizes[f]
             try:
                 return estimate_input_size(f)
             except OSError:
                 return 0
 
-        return sorted(file_list, key=_safe_size, reverse=True)
+        item_sizes = {f: _safe_size(f) for f in file_list}
+        max_sibling: dict[str, int] = {}
+        for f in file_list:
+            if isinstance(f, EvtxSlice):
+                size = item_sizes[f]
+                if size > max_sibling.get(f.path, -1):
+                    max_sibling[f.path] = size
+        if not max_sibling:
+            return sorted(file_list, key=item_sizes.__getitem__, reverse=True)
+
+        def _group_key(f):
+            size = item_sizes[f]
+            if isinstance(f, EvtxSlice):
+                return (max_sibling[f.path], f.path, size)
+            return (size, "", size)
+
+        return sorted(file_list, key=_group_key, reverse=True)
 
     # ------------------------------------------------------------------
     # Main processing loop
@@ -569,6 +654,7 @@ class MemoryAwareParallelProcessor:
         initargs: tuple = (),
         cancel_event=None,
         workers: int | None = None,
+        collect_results: bool = True,
     ) -> tuple[list[Any], ParallelStats]:
         """
         Process files in parallel with memory awareness.
@@ -605,13 +691,16 @@ class MemoryAwareParallelProcessor:
         # Reset calibration state so a reused processor instance does not
         # inherit estimates from a previous run
         self._calibrated_memory_per_file_mb = None
+        self._calibrated_ratio = None
         self._first_file_memory_before = None
+
+        size_by_item = {item: _file_size(item) for item in file_list}
 
         # LPT scheduling
         if self.config.sort_by_size:
-            file_list = self.sort_files_by_size(file_list)
+            file_list = self.sort_files_by_size(file_list, sizes=size_by_item)
 
-        num_workers = workers or self.calculate_optimal_workers(file_list)
+        num_workers = workers or self.calculate_optimal_workers(file_list, sizes=size_by_item)
         self.stats.workers_used = num_workers
 
         # Snapshot memory before first file for adaptive calibration
@@ -668,6 +757,10 @@ class MemoryAwareParallelProcessor:
                     with pool as active_pool:
                         try:
                             yield active_pool
+                        except BaseException:
+                            if cancel_event is not None:
+                                cancel_event.set()
+                            raise
                         finally:
                             shutdown_started = time.perf_counter()
                 finally:
@@ -679,15 +772,44 @@ class MemoryAwareParallelProcessor:
 
                 def submit(path: Path) -> None:
                     nonlocal inflight_bytes
-                    inflight_bytes += _file_size(path)
+                    inflight_bytes += size_by_item.get(path, _file_size(path))
                     # A process pool spawns its workers here, on submit.
                     with (_sigint_held_for_new_workers()
                           if self.config.executor == "process" else nullcontext()):
                         future = executor.submit(process_func, path)
                     active_futures[future] = path
 
-                for _ in range(min(num_workers, len(file_queue))):
+                initial_workers = min(num_workers, len(file_queue))
+                for _ in range(initial_workers):
                     submit(file_queue.popleft())
+
+                def _refill(count_throttle: bool) -> None:
+                    refilled = 0
+                    memory_snapshot, percent_snapshot = self._sample_memory_for_throttle()
+                    self._cached_visible_memory = memory_snapshot
+                    self._cached_memory_percent = percent_snapshot
+                    try:
+                        while (
+                            file_queue
+                            and len(active_futures) < num_workers
+                            and not is_shutdown_requested()
+                        ):
+                            self._cached_next_file_mb = (
+                                size_by_item.get(file_queue[0], 0) / (1024 * 1024)
+                            )
+                            if (self.should_throttle()
+                                    or self._would_exceed_memory_budget(pending=refilled)):
+                                if count_throttle:
+                                    self.stats.throttle_events += 1
+                                break
+                            submit(file_queue.popleft())
+                            refilled += 1
+                    finally:
+                        self._cached_visible_memory = None
+                        self._cached_memory_percent = None
+                        self._cached_next_file_mb = None
+
+                last_refill_attempt = time.monotonic()
 
                 while active_futures:
                     if is_shutdown_requested():
@@ -713,7 +835,7 @@ class MemoryAwareParallelProcessor:
                             # A file split into slices counts once, by its last one.
                             if getattr(file_path, "index", 0) == getattr(file_path, "count", 1) - 1:
                                 self.stats.processed_files += 1
-                            if result is not None:
+                            if collect_results and result is not None:
                                 results.append(result)
 
                             progress_main.update(
@@ -740,9 +862,11 @@ class MemoryAwareParallelProcessor:
                                 file_path,
                                 self.get_current_memory_mb(),
                                 resident_bytes=inflight_bytes,
+                                worker_count=initial_workers,
+                                file_size_bytes=size_by_item.get(file_path),
                             )
 
-                        inflight_bytes -= _file_size(file_path)
+                        inflight_bytes -= size_by_item.get(file_path, _file_size(file_path))
 
                     # Top the pool back up to num_workers rather than replacing
                     # only the files that just finished: otherwise every slot
@@ -750,19 +874,18 @@ class MemoryAwareParallelProcessor:
                     # pressure is gone, and the run ends up one file at a time.
                     # Pressure is checked before each submission; a deferral
                     # counts once per batch of completions, not once per slot.
+                    now = time.monotonic()
                     if done:
-                        refilled = 0
-                        while (
-                            file_queue
-                            and len(active_futures) < num_workers
-                            and not is_shutdown_requested()
-                        ):
-                            if (self.should_throttle()
-                                    or self._would_exceed_memory_budget(pending=refilled)):
-                                self.stats.throttle_events += 1
-                                break
-                            submit(file_queue.popleft())
-                            refilled += 1
+                        last_refill_attempt = now
+                        _refill(count_throttle=True)
+                    elif (
+                        file_queue
+                        and len(active_futures) < num_workers
+                        and not is_shutdown_requested()
+                        and now - last_refill_attempt >= 1.0
+                    ):
+                        last_refill_attempt = now
+                        _refill(count_throttle=False)
 
                     if not active_futures and file_queue and not is_shutdown_requested():
                         submit(file_queue.popleft())

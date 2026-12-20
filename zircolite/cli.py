@@ -138,7 +138,12 @@ from zircolite.timeline import (
     resolve_timezone,
     timeline_format,
 )
-from zircolite.utils import COMPRESSED_SUFFIXES, estimate_input_size, visible_memory
+from zircolite.utils import (
+    COMPRESSED_SUFFIXES,
+    estimate_input_size,
+    usable_cpus,
+    visible_memory,
+)
 
 ################################################################
 # NOTE: ProcessingContext and all process_* functions live in
@@ -185,7 +190,7 @@ def _slice_chunks(args: argparse.Namespace, input_type: str, file_list: list[Pat
         # The workload analysis assumes a machine too when psutil cannot tell.
         memory_mb = None
     total = sum(estimate_input_size(path) for path in file_list)
-    return slice_chunks_for(total, os.cpu_count() or 1, memory_mb)
+    return slice_chunks_for(total, usable_cpus(), memory_mb)
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -752,7 +757,13 @@ def resolve_run_config(args, logger) -> argparse.Namespace:
 ################################################################
 # POST-PROCESSING
 ################################################################
-def _prepare_package(args: argparse.Namespace, rulesets: list[Any], logger: logging.Logger) -> PackageSpool:
+def _prepare_package(
+    args: argparse.Namespace,
+    rulesets: list[Any],
+    logger: logging.Logger,
+    *,
+    rule_keys: Any = None,
+) -> PackageSpool:
     """Check what --package needs before any file is read, then open its spool.
 
     A missing viewer or a duckdb that cannot write Parquet used to surface
@@ -781,7 +792,7 @@ def _prepare_package(args: argparse.Namespace, rulesets: list[Any], logger: logg
         directory=str(directory),
         time_field=args.timefield or "",
         timestamp_format=getattr(args, "timestamp_format", None) or "iso",
-        rule_keys=rule_index(rulesets),
+        rule_keys=rule_keys if rule_keys is not None else rule_index(rulesets),
         max_processes=max_processes,
     )
 
@@ -1015,8 +1026,15 @@ def _check_timeline_options(args: argparse.Namespace, flags_given: list[str],
     return presentation, columns
 
 
-def _prepare_timeline(args: argparse.Namespace, rulesets: list[Any], presentation: Presentation,
-                      columns: tuple[str, ...], logger: logging.Logger) -> TimelineSpool:
+def _prepare_timeline(
+    args: argparse.Namespace,
+    rulesets: list[Any],
+    presentation: Presentation,
+    columns: tuple[str, ...],
+    logger: logging.Logger,
+    *,
+    rule_keys: Any = None,
+) -> TimelineSpool:
     """Open the spool beside the timeline, as the package does, so the parts share its disk."""
     fmt = timeline_format(args.timeline) or "csv"
     if args.timeline_scope == "all":
@@ -1040,7 +1058,7 @@ def _prepare_timeline(args: argparse.Namespace, rulesets: list[Any], presentatio
         timezone=args.timezone,
         time_field=args.timefield or "",
         timestamp_format=getattr(args, "timestamp_format", None) or "iso",
-        rule_keys=rule_index(rulesets),
+        rule_keys=rule_keys if rule_keys is not None else rule_index(rulesets),
     )
 
 
@@ -1624,13 +1642,14 @@ def _run_processing(
     # they are handed: slices wherever a file is cut, so the plan comes first.
     # Only processes read slices side by side: threads would queue on the GIL.
     work_list: list[Any] | None = None
+    has_slices = False
     requested_executor = getattr(args, "executor", "thread")
     if (not args.unified_db and not getattr(args, "no_parallel", False) and not force_sequential
             and (requested_executor == "process" or (requested_executor == "auto" and not args.no_auto_mode))):
         planned = plan_work_items(ctx, input_type, file_list)
-        if len(planned) > len(file_list):
-            work_list = planned
-    sliced: dict[str, Any] = {} if work_list is None else {"work_items": work_list}
+        work_list = planned
+        has_slices = len(planned) > len(file_list)
+    sliced: dict[str, Any] = {"work_items": work_list} if has_slices else {}
 
     # A correlation only sees the events of its database, and per-file and
     # parallel modes give every file a database of its own.
@@ -1672,7 +1691,7 @@ def _run_processing(
             if stats.get('parallel_recommended', False):
                 use_parallel = True
                 parallel_workers = stats.get('parallel_workers', 1)
-            elif forced_workers and forced_workers > 1 and (len(file_list) > 1 or work_list):
+            elif forced_workers and forced_workers > 1 and (len(file_list) > 1 or has_slices):
                 use_parallel = True
                 parallel_workers = forced_workers
     elif args.unified_db:
@@ -1683,7 +1702,7 @@ def _run_processing(
         logger.info(f"[+] [cyan]Database mode:[/] [green]UNIFIED[/] ({reason})")
         logger.info("")
     else:
-        if not getattr(args, 'no_parallel', False) and not force_sequential and (len(file_list) > 1 or work_list):
+        if not getattr(args, 'no_parallel', False) and not force_sequential and (len(file_list) > 1 or has_slices):
             _, _, stats = analyze_files_and_recommend_mode(
                 file_list, getattr(args, "executor", "thread"),
                 auto_mode=False, max_workers=getattr(args, "parallel_workers", None), **sliced,
@@ -1712,13 +1731,14 @@ def _run_processing(
         logger.info("")
 
     # Streaming processing (single-pass pipeline)
-    if (getattr(args, 'executor', 'thread') == 'process' and (len(file_list) > 1 or work_list)
+    if (getattr(args, 'executor', 'thread') == 'process' and (len(file_list) > 1 or has_slices)
             and not args.unified_db and not args.no_parallel and not force_sequential):
         use_parallel = True
-    if work_list is not None and not (use_parallel and stats.get("executor") == "process"):
+    if has_slices and not (use_parallel and stats.get("executor") == "process"):
         # No process pool for these slices: a single file is read whole, and
         # threads plan their own.
         work_list = None
+        has_slices = False
         use_parallel = use_parallel and len(file_list) > 1
     if use_parallel:
         # The workload analysis sized its worker count for this executor.
@@ -1726,10 +1746,11 @@ def _run_processing(
         logger.info(f"[+] Executor: {args.executor} ({executor_reason})")
     elif getattr(args, "executor", "thread") == "auto":
         args.executor = "thread"
-    if args.executor == "thread" and args.slice_size == "auto":
+    if args.executor == "thread" and args.slice_size == "auto" and ctx.slice_chunks != SLICE_CHUNKS:
         # Smaller slices are for a pool of processes: threads take them one
         # after another, and each one more only costs.
         ctx.slice_chunks = SLICE_CHUNKS
+        work_list = None
     extractor = create_extractor(args, logger, input_type)
 
     if use_parallel and len(file_list) > 1 and getattr(args, "dbfile", None):
@@ -1741,7 +1762,7 @@ def _run_processing(
         sys.exit(2)
 
     ctx.parent_metrics.data["seconds"]["setup"] += time.perf_counter() - phase_setup_end
-    if use_parallel and not args.unified_db and (len(file_list) > 1 or work_list):
+    if use_parallel and not args.unified_db and (len(file_list) > 1 or has_slices):
         zircolite_core, all_results = process_parallel_streaming(
             ctx, file_list, input_type, extractor, args, parallel_workers, work_list=work_list
         )
@@ -2204,9 +2225,17 @@ def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
             sys.exit(2)
         _check_named_output("flattened events file", "keepflat", args)
 
-    package_spool = _prepare_package(args, rulesets_manager.rulesets, logger) if args.package else None
-    timeline_spool = (_prepare_timeline(args, rulesets_manager.rulesets, *timeline_choice, logger)
-                      if timeline_choice else None)
+    shared_rule_keys = rule_index(rulesets_manager.rulesets) if (args.package or timeline_choice) else None
+    package_spool = (
+        _prepare_package(args, rulesets_manager.rulesets, logger, rule_keys=shared_rule_keys)
+        if args.package else None
+    )
+    timeline_spool = (
+        _prepare_timeline(
+            args, rulesets_manager.rulesets, *timeline_choice, logger, rule_keys=shared_rule_keys
+        )
+        if timeline_choice else None
+    )
     export_spool = None
     if row_exports:
         # Opened last, so an earlier refusal leaves no spool behind.

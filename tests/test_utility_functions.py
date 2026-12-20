@@ -1022,3 +1022,52 @@ class TestVisibleMemory:
         assert stats["available_ram"] == 480 << 20
         assert stats["total_ram"] == 512 << 20
         assert stats["parallel_recommended"] is False
+
+
+class TestUsableCpusAndInputSizeCache:
+    def test_usable_cpus_respects_cpu_count_and_cgroup_quota(self, tmp_path, monkeypatch):
+        import os
+
+        from zircolite import utils
+
+        quota_file = tmp_path / "cpu.max"
+        quota_file.write_text("150000 100000\n")
+        monkeypatch.setattr(utils, "CGROUP_CPU_MAX", quota_file)
+        monkeypatch.setattr(os, "cpu_count", lambda: 8)
+        assert utils.usable_cpus() == 2
+
+        quota_file.write_text("400000 100000\n")
+        monkeypatch.setattr(os, "cpu_count", lambda: 2)
+        assert utils.usable_cpus() == 2
+
+        quota_file.write_text("max 100000\n")
+        monkeypatch.setattr(os, "cpu_count", lambda: 6)
+        assert utils.usable_cpus() == 6
+
+    def test_estimate_input_size_caches_zip_headers(self, tmp_path, monkeypatch):
+        import zipfile
+
+        from zircolite import utils
+
+        archive = tmp_path / "sample.zip"
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("events.json", "x" * 4096)
+
+        calls = 0
+        real_zip = zipfile.ZipFile
+
+        def counting_zip(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return real_zip(*args, **kwargs)
+
+        monkeypatch.setattr(zipfile, "ZipFile", counting_zip)
+        assert utils.estimate_input_size(archive) >= 4096
+        assert utils.estimate_input_size(archive) >= 4096
+        assert calls == 1
+
+        # Rewriting the file with a new size invalidates the stat-keyed cache entry.
+        with real_zip(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("events.json", "y" * 8192)
+        assert utils.estimate_input_size(archive) >= 8192
+        assert calls == 2

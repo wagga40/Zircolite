@@ -24,6 +24,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
+from typing import Any
 
 from .shutdown import is_shutdown_requested
 
@@ -141,9 +142,16 @@ def slot_counts(paths: Sequence[str | PathLike[str]], records: int = SLICE_RECOR
 
 
 _Heads = list[tuple[int, int] | None]
+_UNPACK_RANGE = struct.Struct("<QQ").unpack_from
+_MAX_OPEN_SCAN_FILES = 64
 
 
-def _read_heads(path: str | PathLike[str], first: int, stop: int) -> tuple[_Heads, float] | None:
+def _read_heads(
+    path: str | PathLike[str],
+    first: int,
+    stop: int,
+    fd: int | None = None,
+) -> tuple[_Heads, float] | None:
     """``(first, last)`` record numbers per slot from ``first`` to ``stop``, and the seconds the reads took.
 
     A slot without a chunk gives None. None for the whole range when a stop
@@ -152,22 +160,34 @@ def _read_heads(path: str | PathLike[str], first: int, stop: int) -> tuple[_Head
     if is_shutdown_requested():
         return None
     heads: _Heads = []
+    if fd is not None and _pread is not None:
+        started = time.perf_counter()
+        for position in range(first, stop):
+            head = _pread(fd, 24, HEADER_SIZE + position * CHUNK_SIZE)
+            if len(head) < 24 or not head.startswith(CHUNK_MAGIC):
+                heads.append(None)
+            else:
+                heads.append(_UNPACK_RANGE(head, 8))
+        return heads, time.perf_counter() - started
     with open(path, "rb", buffering=0) as source:
-        fd = source.fileno()
+        source_fd = source.fileno()
         started = time.perf_counter()
         for position in range(first, stop):
             offset = HEADER_SIZE + position * CHUNK_SIZE
             if _pread is not None:
-                head = _pread(fd, 24, offset)
+                head = _pread(source_fd, 24, offset)
             else:
                 source.seek(offset)
                 head = source.read(24)
             if len(head) < 24 or not head.startswith(CHUNK_MAGIC):
                 heads.append(None)
             else:
-                heads.append(struct.unpack_from("<QQ", head, 8))
+                heads.append(_UNPACK_RANGE(head, 8))
         seconds = time.perf_counter() - started
     return heads, seconds
+
+
+_ORIGINAL_READ_HEADS = _read_heads
 
 
 def _chunk_list(heads: _Heads) -> list[tuple[int, int, int, bool]] | None:
@@ -233,9 +253,16 @@ def _plan(path: str | PathLike[str], chunks: list[tuple[int, int, int, bool]], r
     return slices
 
 
-def _scan_segment(path: str | PathLike[str], first: int, stop: int) -> tuple[_Heads, float] | None:
+def _scan_segment(
+    path: str | PathLike[str],
+    first: int,
+    stop: int,
+    fd: int | None = None,
+) -> tuple[_Heads, float] | None:
     """``_read_heads``, with a file that cannot be read as a stop for that file."""
     try:
+        if fd is not None:
+            return _read_heads(path, first, stop, fd=fd)
         return _read_heads(path, first, stop)
     except OSError:
         return None
@@ -262,6 +289,27 @@ def plan_files(paths: Sequence[str | PathLike[str]], records: int = SLICE_RECORD
     failed: set[int] = set()
     scanned = 0
     files = len(paths) - len(pending)
+    use_shared_fd = _pread is not None and _read_heads is _ORIGINAL_READ_HEADS
+    open_sources: dict[int, Any] = {}
+
+    def _get_fd(index: int) -> int | None:
+        if not use_shared_fd or is_shutdown_requested():
+            return None
+        source = open_sources.get(index)
+        if source is None:
+            if len(open_sources) >= _MAX_OPEN_SCAN_FILES:
+                return None
+            try:
+                source = open(paths[index], "rb", buffering=0)  # noqa: SIM115 -- closed on completion/finally
+            except OSError:
+                return None
+            open_sources[index] = source
+        return source.fileno()
+
+    def _close_source(index: int) -> None:
+        source = open_sources.pop(index, None)
+        if source is not None:
+            source.close()
 
     def finish(index: int, first: int, read: tuple[_Heads, float] | None) -> None:
         nonlocal scanned, files
@@ -272,6 +320,7 @@ def plan_files(paths: Sequence[str | PathLike[str]], records: int = SLICE_RECORD
             scanned += len(heads) * CHUNK_SIZE
         pending[index] -= 1
         if not pending[index]:
+            _close_source(index)
             files += 1
             if index not in failed:
                 ordered = [head for _, piece in sorted(parts[index].items()) for head in piece]
@@ -281,23 +330,30 @@ def plan_files(paths: Sequence[str | PathLike[str]], records: int = SLICE_RECORD
         if progress is not None:
             progress(scanned, total, files)
 
-    position = 0
-    while position < len(segments):
-        index, first, stop = segments[position]
-        position += 1
-        read = _scan_segment(paths[index], first, stop)
-        finish(index, first, read)
-        if read is not None and read[1] > SLOW_READ_SECONDS * (stop - first):
-            break
-    if position < len(segments):
-        pool = ThreadPoolExecutor(SCAN_THREADS, thread_name_prefix="zircolite-plan")
-        try:
-            tasks = {pool.submit(_scan_segment, paths[index], first, stop): (index, first)
-                     for index, first, stop in segments[position:]}
-            for task in as_completed(tasks):
-                finish(*tasks[task], task.result())
-        finally:
-            pool.shutdown(wait=True, cancel_futures=True)
+    try:
+        position = 0
+        while position < len(segments):
+            index, first, stop = segments[position]
+            position += 1
+            read = _scan_segment(paths[index], first, stop, _get_fd(index))
+            finish(index, first, read)
+            if read is not None and read[1] > SLOW_READ_SECONDS * (stop - first):
+                break
+        if position < len(segments):
+            pool = ThreadPoolExecutor(SCAN_THREADS, thread_name_prefix="zircolite-plan")
+            try:
+                tasks = {
+                    pool.submit(_scan_segment, paths[index], first, stop, _get_fd(index)): (index, first)
+                    for index, first, stop in segments[position:]
+                }
+                for task in as_completed(tasks):
+                    finish(*tasks[task], task.result())
+            finally:
+                pool.shutdown(wait=True, cancel_futures=True)
+    finally:
+        for source in open_sources.values():
+            source.close()
+        open_sources.clear()
     return plans
 
 
@@ -329,9 +385,15 @@ class SliceReader(io.RawIOBase):
         except BaseException:
             self._source.close()
             raise
+        try:
+            self._fd: int | None = self._source.fileno()
+        except (AttributeError, io.UnsupportedOperation, OSError):
+            self._fd = None
+        self._source_pos: int | None = HEADER_SIZE
         self._header = slice_header(header, len(evtx_slice.chunks))
         self._chunks = evtx_slice.chunks
-        self._size = HEADER_SIZE + CHUNK_SIZE * len(evtx_slice.chunks)
+        self._num_chunks = len(evtx_slice.chunks)
+        self._size = HEADER_SIZE + CHUNK_SIZE * self._num_chunks
         self._position = 0
 
     def readable(self) -> bool:
@@ -357,7 +419,36 @@ class SliceReader(io.RawIOBase):
         self._position = position
         return position
 
+    def read(self, size: int | None = -1) -> bytes:
+        if self.closed:
+            raise ValueError("I/O operation on closed file")
+        pos = self._position
+        if pos >= self._size:
+            return b""
+        wanted = self._size - pos if size is None or size < 0 else min(size, self._size - pos)
+        if wanted <= 0:
+            return b""
+        if pos >= HEADER_SIZE:
+            chunk_idx, offset = divmod(pos - HEADER_SIZE, CHUNK_SIZE)
+            if offset + wanted <= CHUNK_SIZE and chunk_idx < self._num_chunks:
+                phys = HEADER_SIZE + self._chunks[chunk_idx] * CHUNK_SIZE + offset
+                if _pread is not None and self._fd is not None:
+                    data = _pread(self._fd, wanted, phys)
+                else:
+                    if self._source_pos != phys:
+                        self._source.seek(phys)
+                    self._source_pos = None
+                    data = self._source.read(wanted) or b""
+                    self._source_pos = phys + len(data)
+                self._position = pos + len(data)
+                return data
+        buf = bytearray(wanted)
+        got = self.readinto(buf)
+        return bytes(buf[:got]) if got < wanted else bytes(buf)
+
     def readinto(self, buffer) -> int:  # type: ignore[no-untyped-def]
+        if self.closed:
+            raise ValueError("I/O operation on closed file")
         view = memoryview(buffer).cast("B")
         done = 0
         for piece in self._pieces(len(view)):
@@ -366,8 +457,11 @@ class SliceReader(io.RawIOBase):
                 got = len(piece)
             else:
                 offset, length = piece
-                self._source.seek(offset)
+                if self._source_pos != offset:
+                    self._source.seek(offset)
+                self._source_pos = None
                 got = self._source.readinto(view[done:done + length]) or 0
+                self._source_pos = offset + got
                 if got < length:
                     # The next piece belongs after the bytes not read.
                     done += got
@@ -387,9 +481,19 @@ class SliceReader(io.RawIOBase):
                 position += len(piece)
                 continue
             chunk, offset = divmod(position - HEADER_SIZE, CHUNK_SIZE)
-            length = min(CHUNK_SIZE - offset, end - position)
-            yield HEADER_SIZE + self._chunks[chunk] * CHUNK_SIZE + offset, length
-            position += length
+            run_phys = HEADER_SIZE + self._chunks[chunk] * CHUNK_SIZE + offset
+            run_len = min(CHUNK_SIZE - offset, end - position)
+            position += run_len
+            while (
+                position < end
+                and chunk + 1 < self._num_chunks
+                and self._chunks[chunk + 1] == self._chunks[chunk] + 1
+            ):
+                chunk += 1
+                step = min(CHUNK_SIZE, end - position)
+                run_len += step
+                position += step
+            yield run_phys, run_len
 
     def close(self) -> None:
         if not self.closed:

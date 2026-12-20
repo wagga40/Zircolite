@@ -6,6 +6,9 @@ the rule executor can observe the request at safe checkpoints. A second Ctrl+C
 restores the default handler so Python exits immediately with status 130.
 """
 
+import contextlib
+import io
+import os
 import signal
 import sys
 import threading
@@ -65,11 +68,18 @@ def _sigint_handler(signum, frame):
         raise KeyboardInterrupt
     _force_quit_armed = True
     _shutdown_event.set()
-    sys.stderr.write(
+    message = (
         "\n[!] Interrupt received - finishing current work and shutting down. "
         "Press Ctrl+C again to force quit.\n"
     )
-    sys.stderr.flush()
+    with contextlib.suppress(OSError, ValueError):
+        try:
+            fd = sys.stderr.fileno()
+        except (AttributeError, ValueError, io.UnsupportedOperation, OSError):
+            sys.stderr.write(message)
+            sys.stderr.flush()
+        else:
+            os.write(fd, message.encode())
 
 
 def install_signal_handler() -> None:
