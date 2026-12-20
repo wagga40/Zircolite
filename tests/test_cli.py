@@ -1224,6 +1224,7 @@ class TestTimelineOptions:
 
         assert self._exit_code(argv) == 1
         assert "Invalid Timeline Configuration" in capsys.readouterr().out
+        assert "Invalid timeline configuration" in (tmp_path / "test.log").read_text()
 
     def test_the_timeline_cannot_replace_another_output(self, tmp_path):
         target = tmp_path / "detected.csv"

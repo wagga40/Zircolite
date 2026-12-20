@@ -1004,6 +1004,7 @@ def _check_timeline_options(args: argparse.Namespace, flags_given: list[str],
     try:
         presentation = load_presentation(args.timeline_config)
     except TimelineConfigError as exc:
+        logger.error(f"[red]    [-] Invalid timeline configuration: {literal(exc)}[/]")
         print_error_panel(
             "Invalid Timeline Configuration",
             literal(exc),

@@ -112,15 +112,19 @@ class AllEventsPart:
         self._path = Path(path)
         os.close(fd)
         index = sqlite3.connect(path)
-        # The index is disposable and private to this part's single writer.
-        index.execute("PRAGMA journal_mode=OFF")
-        index.execute("PRAGMA synchronous=OFF")
-        index.execute("PRAGMA locking_mode=EXCLUSIVE")
-        index.execute("PRAGMA temp_store=MEMORY")
-        index.execute("PRAGMA cache_size=-16384")
-        index.execute("CREATE TABLE hits (row_id INTEGER, rule INTEGER, occurrences INTEGER, "
-                      "PRIMARY KEY(row_id, rule)) WITHOUT ROWID")
         self._index = index
+        try:
+            # The index is disposable and private to this part's single writer.
+            index.execute("PRAGMA journal_mode=OFF")
+            index.execute("PRAGMA synchronous=OFF")
+            index.execute("PRAGMA locking_mode=EXCLUSIVE")
+            index.execute("PRAGMA temp_store=MEMORY")
+            index.execute("PRAGMA cache_size=-16384")
+            index.execute("CREATE TABLE hits (row_id INTEGER, rule INTEGER, occurrences INTEGER, "
+                          "PRIMARY KEY(row_id, rule)) WITHOUT ROWID")
+        except BaseException:
+            self._close_index()
+            raise
         return index
 
     def _spill_hits(self) -> sqlite3.Connection:

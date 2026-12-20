@@ -301,12 +301,13 @@ def _timestamp_text(raw: Any, instant: int | None, zone: tzinfo | str | None = N
         return None if raw is None else str(raw)
     if zone is None and raw.__class__ is str:
         length = len(raw)
-        if length in (27, 28) and raw[-1] == "Z" and raw[10] == "T" and raw[19] == ".":
-            return raw[:26] + "+00:00"
-        if length == 20 and raw[-1] == "Z" and raw[10] == "T":
-            return raw[:19] + ".000000+00:00"
-        if length == 32 and raw[10] == "T" and raw[19] == "." and raw[26:] == "+00:00":
-            return raw
+        if length >= 20 and raw[4] == "-" and raw[7] == "-" and "0" <= raw[5] <= "1" and raw[10] == "T":
+            if length in (27, 28) and raw[-1] == "Z" and raw[19] == ".":
+                return raw[:26] + "+00:00"
+            if length == 20 and raw[-1] == "Z":
+                return raw[:19] + ".000000+00:00"
+            if length == 32 and raw[19] == "." and raw[26:] == "+00:00":
+                return raw
     return format_instant(instant, zone)
 
 
@@ -441,6 +442,7 @@ class TimelineSpool:
     timestamp_format: str = "iso"
     rule_keys: RuleIndex = field(default_factory=dict)
     scope: str = "detections"
+    # When non-empty, must cover every source written to this spool (including "").
     source_ranks: dict[str, int] = field(default_factory=dict)
 
     def open_part(self) -> "TimelinePart":
@@ -748,8 +750,11 @@ class Renderer:
         kind = "0" if values["RowType"] == "event" else "1"
         locator = self._locators.get(source)
         if locator is None:
-            if self._use_ranks and source in self._source_ranks:
-                locator = f"{self._source_ranks[source]:08x}"
+            if self._use_ranks:
+                rank = self._source_ranks.get(source)
+                if rank is None:
+                    raise ValueError(f"Unranked timeline source {source!r} in ranked spool")
+                locator = f"{rank:08x}"
             else:
                 locator = source.encode("utf-8", "surrogatepass").hex()
             if len(self._locators) < 4096:

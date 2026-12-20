@@ -234,7 +234,9 @@ class TestRows:
     @pytest.mark.parametrize("raw", ["2017-06-09T19:21:26.968669Z", "2017-06-09T19:21:26.9686691Z",
                                      "1969-12-31T23:59:59.000001Z", "0001-01-01T00:00:00.000000Z",
                                      "2017-06-09 19:21:26.968669Z", "2017-06-09T19:21:26+02:00",
-                                     "2024-01-01T00:00:00Z", "2024-01-01T00:00:00.123456+00:00"])
+                                     "2024-01-01T00:00:00Z", "2024-01-01T00:00:00.123456+00:00",
+                                     "2024-W01-1T00:00:00Z", "2024-W01-1T00:00:00.123456+00:00",
+                                     "2024-W01-1T00:00:00.123456Z"])
     def test_a_windows_time_is_cut_to_the_formatted_instant(self, raw):
         from zircolite.package_spool import time_microseconds
         from zircolite.timeline import _timestamp_text, format_instant
@@ -752,6 +754,13 @@ class TestAllEvents:
             build_timeline(spool, [timeline.TimelinePartRecord(runs.paths, rows=len(sources) * 2)], str(out))
             outputs[mode] = out.read_bytes()
         assert outputs["ranked"] == outputs["hex"]
+
+    def test_ranked_spool_rejects_unranked_source(self, tmp_path):
+        spool = make_spool(tmp_path, "standard", scope="all", fmt="jsonl", source_ranks={"": 0, "a.evtx": 1})
+        spool.columns = timeline.all_scope_columns(spool.columns, "standard", "jsonl")
+        renderer = timeline.Renderer(spool)
+        with pytest.raises(ValueError, match=r"Unranked timeline source '0\.evtx' in ranked spool"):
+            renderer.all_event(event(1), [], "0.evtx", "0.evtx#1", 1)
 
     def test_plans_cache_evicts_oldest_instead_of_freezing(self, tmp_path, monkeypatch):
         spool = make_spool(tmp_path, "minimal")
