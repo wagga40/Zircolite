@@ -72,6 +72,9 @@ The script fails, and writes nothing, when:
 - a required distribution is not installed. The only exception is jq on
   `windows-arm64`; see below;
 - a distribution has no licence text and nothing is vendored for it;
+- `gui/viewer/viewer.json` or `gui/viewer/THIRD_PARTY_NOTICES.txt` is missing, or
+  either `rules/` or `dist/Zircolite/_internal/rules/` contains a file unlisted in
+  `release-manifest.json`;
 - the interpreter's licence, the PyInstaller licence, the rules licence or, for a Linux
   or macOS target, `python-runtime-libraries.txt` cannot be found.
 
@@ -118,8 +121,9 @@ Run it from the Python that should host the environment, with `pdm` and `uv` on 
 It runs, and prints, these steps:
 
 1. `pdm export -G dev -o dist/reqs.txt`, then removes the `evtx` and `jq` requirements
-   and their hash lines. It stops if either is missing from the export, since that
-   means the recipe is out of date.
+   and their hash lines, and checks that `--wheels` holds a single `evtx-*.whl` matching
+   the version pinned in the lock. It stops if either package is missing from the export
+   or if the wheel version disagrees.
 2. `uv venv --clear .venv --python <this interpreter>`. An existing `.venv` is replaced.
 3. `uv pip install --no-config --no-deps --python .venv -r dist/reqs.txt`.
 4. `uv pip install --no-config --no-deps --python .venv <evtx wheel>`.
@@ -157,9 +161,10 @@ pdm run python tools/throughput-benchmark.py --events /path/to/logs --ruleset ru
 ```
 
 - `--variants`: `reference` (Python flattening, literal filter off), `current` (defaults),
-  `disk` (defaults with `--working-db disk`), `baseline` (the `--baseline-root`
-  checkout), and `python-auto`, `python-literal`, `cython-off`, `cython-auto`,
-  `cython-literal` to isolate one accelerator at a time.
+  `disk` (defaults with `--working-db disk`, tuned with `--sqlite-cache-mib`, default `64`),
+  `baseline` (the `--baseline-root` checkout), and `python-auto`, `python-literal`,
+  `cython-off`, `cython-auto`, `cython-literal` to isolate one accelerator at a time
+  (`--config` selects a field-mappings file, default `config/config.yaml`).
 - `--scenario`: `many-small`, `large`, `mixed`, `sparse`, `gzip`, `array`,
   `array-gzip`, `csv`, `noisy`, `transforms`, `evtx-derived`, `linux` (use
   `rules/rules_linux.json` with the last one). Generated inputs reproduce a change;
@@ -173,9 +178,9 @@ pdm run python tools/throughput-benchmark.py --events /path/to/logs --ruleset ru
   template and timeline runs also check their underlying JSON detections. Packages
   verify ZIP and embedded payload checksums, then compare every decoded Parquet schema
   and row, including event IDs, links and full-text values, plus manifest metadata.
-  Tables compare independently of row order. Creation time and physical
-  Parquet encoding are excluded. Validation runs
-  outside the timed region, alongside JSON detection parity.
+  Data tables compare independently of row order; `explore.parquet` also checks row order
+  via `file_row_number`. Creation time and physical Parquet encoding are excluded.
+  Validation runs outside the timed region, alongside JSON detection parity.
 - `--warmup` excludes initial passes from reported measurements (default: `0`).
   Use `--baseline-python /path/to/old-checkout/.venv/bin/python` when the two
   checkouts use different dependencies. Launch the harness with the candidate interpreter.
@@ -438,6 +443,6 @@ mkdir tour && cd tour
 ln -s /path/to/EVTX-ATTACK-SAMPLES EVTX-ATTACK-SAMPLES
 ln -s /path/to/Zircolite/rules rules
 mkdir pkg
-python /path/to/Zircolite/zircolite.py --events EVTX-ATTACK-SAMPLES/ \
+pdm run python /path/to/Zircolite/zircolite.py --events EVTX-ATTACK-SAMPLES/ \
     -r rules/rules_windows_merged.json --package --package-dir pkg -o out.json
 ```

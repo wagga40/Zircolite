@@ -52,10 +52,12 @@ log content cannot overwrite a real field or `row_id`.
 **Typing.** Columns are added as fields appear. In one pass over a batch of 250 events,
 the flattening kernel finds the union of their fields and the consecutive runs of
 events with the same fields. Each run gets one INSERT statement that binds only its
-own fields. Keeping runs in input order preserves row IDs. Events that spell a field differently
-(`ProcessID` and `ProcessId` sit in most batches of a Security log) each name it their own
-way, and SQLite finds the one column. Only a batch holding a stray `rowid`/`oid`/`_rowid_`
-key falls back to one statement over the union.
+own fields. Keeping runs in input order preserves row IDs. When events spell a field
+differently (`ProcessID` and `ProcessId` sit in most batches of a Security log), each run
+reads values by its own key spellings while translating every column name in the `INSERT`
+to the table's canonical column spelling (and events carrying two spellings of the same
+field merge them into one value before binding). Only a batch holding a stray
+`rowid`/`oid`/`_rowid_` key falls back to one statement over the union.
 `row_id` is a plain `INTEGER PRIMARY KEY`. A column takes its type from the first value it
 receives: `INTEGER`, `NUMERIC` for floats (so ranges compare numerically), or `TEXT`.
 Integers beyond SQLite's signed 64-bit range are stored as floats and may be rounded; the
@@ -143,7 +145,10 @@ share one lexing pass. The command line keeps the results in the user's cache di
   (`analysis_cache.seed`). No run selects exactly those, so each one recovers its own
   statements from that file and saves them as its own selection;
 - process workers find the directory through `ZIRCOLITE_ANALYSIS_CACHE`, which the parent
-  sets.
+  sets. When no disk cache file exists for the selection (for example under
+  `ZIRCOLITE_NO_CACHE=1` or from library calls), the parent writes
+  `analysis-snapshot.pickle` into the spool directory so process workers still reuse its
+  normalised SQL, scans and prefilter plans.
 
 [Usage → Performance](Usage.md#performance) lists the variables that move or disable it.
 Library callers never write one.
@@ -185,43 +190,52 @@ detections are identical with the filter on or off.
   BINARY/NOCASE collation, checked per database, so `LIKE … OR field='…'` can be bounded
   whole.
 - Before planning, the fields that census-admitted backend rules declare but the data
-  lacks are added as NULL columns, all at once or not at all, and only past the `auto`
-  thresholds. CSV output, correlations, legacy rules without field metadata, and fields
-  named `_rowid_`, `true` or `false` keep the per-rule [repair](#automatic-sql-repairs)
-  instead.
+  lacks are added as NULL columns, all at once or not at all (under `auto`, only past the
+  `auto` thresholds; always under `literal`). CSV output, correlations, legacy rules without
+  field metadata, and fields named `rowid`, `oid`, `_rowid_`, `true` or `false` keep the
+  per-rule [repair](#automatic-sql-repairs) instead.
 - For a fresh EVTX database, ingestion records which fields occur with each Channel and
   EventID. The prefilter groups rules by their SQL bounds and reads a field only on
   sources where it can occur and some rule needs it. A rule without bounds needs
   its fields on every source. If that would fetch at most half as many values as a
-  full scan, the prefilter reads each group through the Channel/EventID index.
-  A batch that merges case
-  variants of a field (Windows logs carry System `ProcessID` beside EventData `ProcessId`)
-  is recorded under the columns its values went to, and an event without a Channel or
-  EventID counts under NULL, as SQLite stores it. Saved databases, edits since ingestion,
-  ambiguous EventIDs, more than 128 sources per field set and an absent index use the
-  full scan.
-- Each field has one shared Aho–Corasick automaton. In `Hashes`, a unique 16-character
-  ASCII prefix can stand for a long literal. Every prefix hit is checked against the
-  entire literal. Patterns sharing a prefix stay in full.
+  full scan, the prefilter reads each group through the Channel/EventID index (resolving
+  `Channel` once per group). A batch that merges case variants of a field (such as
+  `ProcessID` beside `ProcessId` in EventData) is recorded under the columns its values went
+  to, and an event without a Channel or EventID counts under NULL, as SQLite stores it.
+  Saved databases, edits since ingestion, `--keepflat`, unified all-events timelines,
+  non-ASCII/NUL channels, EventIDs outside `0..65535` or ambiguous EventIDs, more than 128
+  distinct sources overall, more than 128 sources per field set or 256 distinct field sets,
+  and an absent index use the full scan.
+- Each field has one shared Aho–Corasick automaton, with two fast paths: a single ASCII
+  `Channel` across the whole database is tested directly without indexing, and a non-`Hashes`
+  column with at most eight literals runs direct substring checks instead of an automaton. In
+  `Hashes`, a unique 16-character ASCII prefix can stand for a long literal. Every prefix hit
+  is checked against the entire literal. Patterns sharing a prefix stay in full.
 - A literal gets a bitmap on its first hit. A missing bitmap on a fully indexed field
   leaves just the rows whose values could not be checked as text. If indexing that
   field exceeded its budget, all rows remain possible. For an OR of 16 or more
   literals on one field, the filter looks up only alternatives with hits and adds
   the uncertain rows once.
-- Candidates reach SQLite as `logs.row_id IN (SELECT value FROM json_each('[...]'))` ahead
-  of the original predicate. A rule with no candidates is not sent to SQLite at all. A
-  candidate set holding at least half the rows the rule's bounds select is bypassed.
-- For plain per-event queries on a fresh in-memory EVTX table, the same source
-  information can shorten `SELECT *` when at least 32 candidates remain. If it can
-  omit at least half the columns, it selects every potentially populated column in
-  schema order, including fields that the rule never tests. Only columns known to
-  contain NULL for every admitted source are omitted. The result dictionaries
+- Candidates reach SQLite ahead of the original predicate through parameterized
+  `rewrite_bound`: `logs.row_id = ?` for a single candidate, or
+  `logs.row_id IN (SELECT value FROM json_each(?))` with the JSON array bound as a parameter
+  (the non-parameterized `rewrite()` helper embeds `json_each('[...]')`). A rule with no
+  candidates is not sent to SQLite at all. A candidate set holding at least half the rows
+  the rule's bounds select is bypassed.
+- For plain per-event queries on a fresh working EVTX table (in-memory or
+  `--working-db disk`), the same source information can shorten `SELECT *`: for candidate
+  sets of at least 32 rows (including broad bypasses) and for unbounded bypasses under
+  `rewrite_bound`. If it can omit at least half the columns, it selects every potentially
+  populated column in schema order, including fields that the rule never tests. Only columns
+  known to contain NULL for every admitted source are omitted. The result dictionaries
   already discard NULLs. CSV keeps the full projection.
 - Construction is capped (one million pattern characters; sixteen row IDs per event, and
   never fewer than two million); a column over budget becomes unbounded. It needs SQLite's
   JSON1, and stays off without it.
-- Each field automaton caches up to 512 recent values of at most 1,024 characters, within
-  an 8 MiB budget shared by the indexed fields, for one index build only.
+- Each field automaton caches up to 512 recent values of at most 1,024 characters within an
+  8 MiB budget shared by the indexed fields, plus up to 8 longer values (1,025–16,384
+  characters, capped at a quarter of the column's share or 64 KiB) and the immediately
+  preceding value without a lookup, for one index build only.
 - A process keeps what a database taught it about the statements for the next one, since a
   worker meets the same rules on every file or slice:
   - the compile check of a statement, reused wherever the table has every column the
@@ -290,7 +304,7 @@ sampled at phase boundaries, and ten times a second over the whole process tree 
 the system (about 9 ms on macOS), so it happens only with worker processes, and again only
 when the pool changes, a known process is gone, or two seconds have passed.
 `output` covers detection writes, templates, the timeline and the package; `finalization`
-covers cleanup.
+covers saving (`--dbfile`) and closing working databases and spool cleanup.
 
 **Exports.** The shipped NDJSON, Splunk, ELK, Zinc, Timesketch and SARIF templates are
 rendered by `exports.py` without Jinja, recognised by content fingerprint rather than file
@@ -301,9 +315,9 @@ the shipped Summary CSV and ATT&CK Navigator templates need only rule summaries.
   `tmp-zircolite-exports-*` without retaining matches or disabling EVTX slicing. The main
   process copies the parts into each destination in the order the working databases
   completed, each slice of a sliced file on its own; SARIF wraps the streamed `results`
-  entries with rule summaries from the completed run, and a single-consumer non-SARIF export
-  moves the finished spool directly into place. A failed part fails the export (exit `1`)
-  after the detections are written.
+  entries with rule summaries from the completed run, and a single-part, single-consumer
+  non-SARIF export to a new file (not append) moves the finished spool directly into place.
+  A failed part fails the export (exit `1`) after the detections are written.
 - **How.** Rows are serialised once with orjson, keys sorted, with `<`, `>`, `&` and `'`
   escaped as Jinja's `tojson` does. Non-ASCII text stays UTF-8, and key order and
   whitespace may differ from Jinja's output; a JSON reader decodes the same values.
@@ -447,10 +461,12 @@ only the standard library and orjson. Each working database is one **part**.
     records each column's types and non-null count, the columns of each
     `(Channel, EventID)` family and the time range, so stage two never scans for them.
   - **Sparse rows.** A row fills a few dozen of hundreds of columns, and building a fetched
-    row in `sqlite3` is most of the cost. Rows are therefore read 2,000 at a time, and each
-    batch selects only the columns the previous batch filled, plus a flag for rows with
-    values elsewhere, which are read again in full. On 2.06 million events of 261 columns,
-    that halved the pass.
+    row in `sqlite3` is most of the cost. When `row_id` is the rowid, rows are read 2,000 at
+    a time through an adaptive projection: after a full batch it narrows to the columns that
+    batch filled plus a flag for rows with values elsewhere (re-read in full), widens when
+    re-reads occur (reverting to all columns if more than 25% of a batch re-reads), and
+    shrinks again only after two consecutive batches without re-reads and at least 32 unused
+    columns. On 2.06 million events of 261 columns, that halved the pass.
 - **Parallel copy.** In the main process, a part of 200,000 rows or more in a committed
   file (`--working-db disk`) is cut into four `row_id` ranges per process. It uses one
   `spawn` process per usable CPU (a container's cgroup v2 quota counts), at most eight,
@@ -462,8 +478,10 @@ only the standard library and orjson. Each working database is one **part**.
     in-memory database, an open transaction, a `row_id` that is not the rowid, a temporary
     `logs`. It also stays in one pass inside a worker, beside other writers, or when the
     processes cannot start (no `/dev/shm`) or die.
-  - A first Ctrl+C lets the copy finish. A second one cancels the ranges not yet started
-    and waits for the rest, so the discard finds every file.
+  - A first Ctrl+C forwards the stop flag (`SharedFlag`) to the range workers, cancels
+    ranges not yet started, stops running ranges at their next batch (2,000 rows), and waits
+    for workers to exit so `discard()` finds and removes every file before aborting the
+    copy. A second Ctrl+C force-quits with `KeyboardInterrupt`.
 - **Hits.** `PartWriter.sink` is the result sink every rule's result passes through. Matches
   become `rule_idx,part,row_id` lines; alerts become NDJSON, and their evidence events count
   as hits of the correlation. The sink keeps the first `PackageError`, `OSError`,
@@ -491,7 +509,8 @@ DuckDB is sized from the [memory budget](#memory-budget):
 - the fallback is one thread and 2 GB.
 
 The limit bounds DuckDB's buffer manager, not the whole process. Insertion order is
-preserved. Spilling to the package's temporary directory can dominate: a 1.9 million
+preserved by default (temporarily disabled while sorting `hits.parquet` and
+`explore.parquet`). Spilling to the package's temporary directory can dominate: a 1.9 million
 event, 386-column run took 31 s at a 3 GB limit and 13 s at 12 GB. Before ingestion,
 `check_duckdb` requires built-in JSON and Parquet, with extension autoloading disabled.
 
@@ -527,9 +546,11 @@ failed inputs, the warnings, and every file with its size, SHA-256 and chunks.
 
 A page opened from `file://` may run the scripts beside it but not fetch files, so every
 binary becomes scripts: each 3 MiB chunk is `__zircolite.chunk("<name>", <seq>, "<base64>")`,
-streamed into the zip, and the manifest is `__zircolite.manifest({…})`. The data chunks are
-deflated at level 1: Parquet is compressed already, so deflate only wins back base64's
-overhead, and level 1 does that within 3 % of level 6 in three quarters of the time.
+streamed into the zip, and the manifest is `__zircolite.manifest({…})`. Multi-chunk Parquet
+files are base64-wrapped and deflated in parallel across up to four threads at level 1:
+Parquet is compressed already, so deflate only wins back base64's overhead, and level 1 does
+that within 3 % of level 6 in three quarters of the time. Under the CLI (`cleanup_spools=True`),
+each spool and Parquet file is unlinked as soon as the next stage consumes it.
 
 ```
 index.html  app.js  app.css  README.txt  THIRD_PARTY_NOTICES.txt
@@ -545,7 +566,8 @@ is written in a temporary directory inside the destination and moved into place 
 `os.replace`.
 
 The command line caches a ZIP of the static viewer files, the wrapped engine and the README
-in `package-assets/` under the [cache directory](#rule-execution). Its key covers the
+in `package-assets/` under the [cache directory](#rule-execution) (disabled by
+`ZIRCOLITE_NO_CACHE`, retaining at most two cached ZIPs). Its key covers the
 descriptor, the assets, the wrapping format, the chunk size and the ZIP level (6). Before
 reuse, the copy's members, sizes and decoded bytes are checked against the current assets;
 only then are the fresh data and manifest appended. Any cache failure falls back to ordinary
@@ -680,7 +702,7 @@ All the logic lives in the `zircolite/` package. `zircolite.py` is a shim that c
 | `sqlscan.py` | Quote-aware rule-SQL reader, and the OR-chain depth repair |
 | `run_config.py` | `SETTINGS`: one row per option, with YAML key, default and merge rule |
 | `templates.py` | `TemplateEngine` (Jinja2 output) |
-| `exports.py` | Shipped row exports rendered without Jinja: result-sink parts and their final copy |
+| `exports.py` | Shipped row and SARIF exports rendered without Jinja: result-sink parts and their final copy |
 | `progress.py` | Step reporting: the main process's progress line and the parallel workers' board |
 | `package_spool.py` | Stage one of `--package`: spools each working database's events, hits and alerts |
 | `package.py` | Stage two of `--package`: Parquet tables, the manifest and the viewer zip |
@@ -717,7 +739,8 @@ All the logic lives in the `zircolite/` package. `zircolite.py` is a shim that c
 | `duckdb` | Writing `--package` Parquet tables |
 
 Installing also needs setuptools and Cython, to compile the kernel. `evtx` publishes wheels
-for Linux (x86_64, ARM64), macOS and Windows x64, and Zircolite cannot start without it.
+for Linux (x86_64, ARM64), macOS and Windows x64; it is imported lazily when reading EVTX
+files and is only required for EVTX input.
 
 ## Bundled asset resolution
 
@@ -815,6 +838,10 @@ the database lives:
 | `cache_size` | `-128000` (128 MB) | `--sqlite-cache-mib` × `-1024` (default `-65536`) |
 | `locking_mode` | `EXCLUSIVE` | — |
 | `wal_autocheckpoint` | — | `10000` |
+
+In CLI runs "On disk" corresponds to `--working-db disk`. For library callers passing a file
+path in `db_location` with default `working_db="memory"`, `temp_store` and `mmap_size` follow
+`working_db == "disk"`, whereas the remaining pragmas follow `db_location != ":memory:"`.
 
 ### The `regexp` function
 

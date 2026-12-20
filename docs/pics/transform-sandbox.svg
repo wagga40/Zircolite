@@ -190,5 +190,5 @@
   </g>
 
   <text class="ink2" x="480" y="344" text-anchor="middle">The sandbox limits what transform code can do. It is not a hard security boundary: use transforms you trust.</text>
-  <text class="ink2" x="480" y="372" text-anchor="middle">Try one: <tspan class="mono">python config/transform_tester.py &lt;file&gt; "&lt;value&gt;"</tspan></text>
+  <text class="ink2" x="480" y="372" text-anchor="middle">Try one: <tspan class="mono">python3 config/transform_tester.py &lt;file&gt; "&lt;value&gt;"</tspan></text>
 </svg>

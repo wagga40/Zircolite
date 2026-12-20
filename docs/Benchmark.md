@@ -89,7 +89,7 @@ its directory. `--only rsigma` skips the other tools and their version checks.
 ```sh
 (cd /opt/rsigma && cargo build --locked --release -p rsigma --all-features)
 
-python tools/tool-benchmark.py --events /path/to/corpus --only rsigma \
+pdm run python tools/tool-benchmark.py --events /path/to/corpus --only rsigma \
   --rsigma /opt/rsigma/target/release/rsigma --rsigma-sigma /opt/sigma/rules \
   --rsigma-sigma /opt/sigma/rules-emerging-threats \
   --rsigma-sigma /opt/sigma/rules-threat-hunting --runs 3 --warmup 1 --idle-cores 1
@@ -157,10 +157,10 @@ Run each Zircolite command once per input directory.
 
 ```sh
 # Time Zircolite on the same input three times
-python tools/tool-benchmark.py --events /path/to/corpus --runs 3 --warmup 1 --idle-cores 1
+pdm run python tools/tool-benchmark.py --events /path/to/corpus --runs 3 --warmup 1 --idle-cores 1
 
 # Compare the current checkout with a checkout of 003f611
-python tools/throughput-benchmark.py --events /path/to/corpus \
+pdm run python tools/throughput-benchmark.py --events /path/to/corpus \
   --ruleset rules/rules_windows_merged.json --modes auto --variants baseline current \
   --baseline-root /path/to/003f611 --warmup 1 --passes 5 --strict-parity
 ```

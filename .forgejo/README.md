@@ -12,7 +12,7 @@ The mirror runs on one x86_64 Linux runner:
 
 | Workflow | GitHub | Forgejo |
 |---|---|---|
-| `lint_python` | ubuntu-latest | same |
+| `lint_python` | ubuntu-latest | same, in the Ubuntu job container |
 | `tests` | {ubuntu, windows, macos} × {3.12, 3.14} | ubuntu × {3.12, 3.14} — 2 of 6 legs |
 | `external_tests` | ubuntu-latest | same, on the host label; push and manual runs only, no `pull_request` |
 | `tests` (`viewer` job) | ubuntu-latest | same, in the Ubuntu job container |
@@ -31,8 +31,10 @@ job; the binary tests also check that the frozen binary selects it.
 **`pdm-project/setup-pdm` is replaced by `python -m pip install pdm`.** Bare
 `uses:` references resolve through `data.forgejo.org`, which does not mirror
 that action. pip yields the same toolchain without depending on the proxy.
+`external_tests` skips `pdm` altogether and drives `run_external_tests.py`
+from a temporary venv with only `rich` and `pyyaml`.
 
-**`tests` runs in `ghcr.io/catthehacker/ubuntu:act-24.04`.** `actions/setup-python`
+**`lint_python` and `tests` run in `ghcr.io/catthehacker/ubuntu:act-24.04`.** `actions/setup-python`
 publishes Linux builds for Ubuntu only, and the runner's `ubuntu-latest` label
 is a Debian image (`node:22-bookworm`), where the action fails with *"version
 not found for this operating system"*. An Ubuntu job container makes it behave
@@ -46,7 +48,8 @@ that the tags agree.
 `actions/checkout`.** `repository:` resolves against this Forgejo instance, which
 does not hold `sbousseaden/EVTX-ATTACK-SAMPLES`, so the job fetches the same
 pinned commit from github.com by hand. The `viewer` job runs in the Ubuntu job
-container, like `tests`; both viewer jobs install pdm with pip.
+container, like `tests` (it is Node-only and installs neither Python nor `pdm`);
+`viewer-browsers` installs `pdm` with `pip`.
 
 **`viewer-browsers` runs in `mcr.microsoft.com/playwright`, not the Ubuntu
 container, and installs no browser.** The image already holds the browsers and
@@ -109,9 +112,10 @@ and no `dry_run` input.
 API; v4 is incompatible. The upload adds a zip wrapper around the release
 archive, whose entries preserve executable permissions.
 
-Every workflow also adds a `concurrency` group. The runner has capacity 1, so
-without it each superseded push queues behind the last. `build_pyinstaller`'s group
-includes the event name, as on GitHub, so a push does not cancel a manual run.
+Both forges define `concurrency` groups on every workflow. Because this runner has
+capacity 1, Forgejo sets `cancel-in-progress: true` unconditionally (whereas GitHub
+cancels only pull requests and branch pushes) and omits `${{ github.event_name }}` outside
+`build_pyinstaller`, where keeping it prevents a push from cancelling a manual `-U` run.
 
 ## Runner requirements
 
@@ -119,7 +123,7 @@ The `ubuntu-latest` jobs need nothing beyond a working Docker-backed runner
 that can pull from `ghcr.io`, `quay.io` and `mcr.microsoft.com`; `build_pyinstaller` also reaches the
 AlmaLinux mirrors for node.
 The `external_tests` and `docs` jobs run directly on the runner host; `docs` needs
-only `node` and write access to `/srv/docs`. `external_tests` needs:
+`git`, `node` and write access to `/srv/docs`. `external_tests` needs:
 
 - `docker`, with a daemon able to **build** images (see below)
 - `python3` with `venv`

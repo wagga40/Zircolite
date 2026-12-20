@@ -5,7 +5,7 @@
 ## Standalone Sigma-based detection for EVTX, Auditd, Sysmon for Linux, XML, CSV and JSON logs
 
 [![python](https://img.shields.io/badge/python-3.12--3.14-blue)](https://www.python.org/)
-![version](https://img.shields.io/badge/Architecture-64bit-red)
+![Architecture](https://img.shields.io/badge/Architecture-64bit-red)
 
 **Zircolite** runs [Sigma](https://github.com/SigmaHQ/sigma) rules over your logs. It
 flattens events into SQLite, turns each rule into an SQL query and reports what matches,

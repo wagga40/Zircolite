@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 420" width="960" height="420" role="img" aria-labelledby="t d">
   <title id="t">Building the timeline</title>
-  <desc id="d">A live Security.evtx and a shadow copy of it each fill their own database, whose timeline part sorts its detections by time into runs. The main process merges the runs into one stream, drops each row repeating the time, rule, computer, channel and record ID of the row before (--keep-duplicates keeps them) and writes timeline.csv, where --timezone Europe/Paris changes only the timestamp text, never the order.</desc>
+  <desc id="d">In --timeline-scope detections, a live Security.evtx and a shadow copy of it each fill their own database, whose timeline part sorts its detections by time into runs. The main process merges the runs into one stream, drops each row repeating the time, rule, computer, channel and record ID of the row before (--keep-duplicates keeps them) and writes timeline.csv, where --timezone Europe/Paris changes only the timestamp text, never the order.</desc>
   <style>
     :root {
       --paper: #eef1ef;

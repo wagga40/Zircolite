@@ -628,7 +628,7 @@ class ConfigLoader:
 # One line of prose per format for the generated config file. A format with no
 # entry is still listed, so a new one cannot silently go undescribed.
 _FORMAT_NOTES: dict[str, str] = {
-    "evtx": "Windows Event Log files (default)",
+    "evtx": "Windows Event Log files (default; auto-detects other formats)",
     "json": "JSON Lines (JSONL/NDJSON), one event per line",
     "json_array": "a single JSON array of events",
     "xml": "EVTX exported to XML",
@@ -664,9 +664,10 @@ def create_default_config_file(output_path: str = "zircolite_config.yaml") -> No
 #   python3 zircolite.py --yaml-config my_config.yaml --events logs/
 #
 # CLI arguments override this file, with two exceptions. transform_categories,
-# add_index and remove_index are *added* to whatever this file lists. And an
-# on/off setting can only be switched on: no flag undoes `package: true` or
-# `recursive: false` written here.
+# add_index and remove_index are *added* to whatever this file lists (and
+# --timesketch / --navigator-output add to output.templates). And an on/off
+# setting can only be switched on: no flag undoes `package: true`,
+# `recursive: false` or `output.format: csv` written here.
 #
 # This is a *run* configuration: which logs to read, which rules to apply and
 # where to write. It is unrelated to -c/--config, which points at the field
@@ -734,7 +735,8 @@ rules:
   # case: attack.t1059 also selects attack.t1059.001.
   include_tags: null  # Example: [attack.execution, attack.persistence]
 
-  # Leave out the rules carrying one of these tags; wins over include_tags.
+  # Leave out the rules carrying one of these tags or a tag below one, ignoring
+  # case; wins over include_tags.
   exclude_tags: null  # Example: [detection.threat-hunting]
 
   # How the time field is written, for correlation rules converted from native
@@ -750,9 +752,10 @@ output:
   # file: detected_events.json
 
   # Output format: json, csv
-  # CSV takes its header from every column of the events table, so a rule
-  # returning wider rows than the ones before it does not lose fields.
-  # CSV rejects more than one ruleset.
+  # In single-database and unified runs, CSV takes its header from every column
+  # of the events table; across several files it takes the union of columns in
+  # matched events. CSV accepts one ruleset only and cannot be combined with
+  # templates.
   format: json
 
   # Delimiter used when format is csv
@@ -777,7 +780,7 @@ output:
   # Create a package for the offline viewer (every event plus the detections)
   package: false
   package_dir: ""  # Where to write it; empty means the working directory
-  package_explore_index: false  # Build a package with a chronological Explore index
+  package_explore_index: false  # Build a package with a chronological Explore index (implies package: true)
 
   # A chronological .csv, .jsonl or .ndjson
   # file, or "-" for JSONL on stdout. Off when null.
@@ -857,8 +860,9 @@ processing:
   # Enable debug logging
   debug: false
 
-  # Run every transform defined in config/config.yaml, ignoring its
-  # enabled_transforms list
+  # Run every transform defined in config/config.yaml, ignoring both
+  # enabled_transforms and source_condition (cannot be combined with
+  # transform_categories)
   all_transforms: false
 
   # Enable transforms by category. Categories are defined in the
@@ -904,9 +908,10 @@ time_filter:
 parallel:
   # Set false to disable automatic parallel processing entirely
   enabled: true
-  # auto selects processes when the inputs hold 32 MiB or more in total and
-  # CPU/RAM permit at least two workers; otherwise it selects threads.
-  # Explicit thread/process values override selection.
+  # auto selects processes when auto_mode is enabled, the inputs hold 32 MiB or
+  # more in total and CPU/RAM permit at least two workers; otherwise it selects
+  # threads (auto_mode: false always picks threads under auto). Explicit
+  # thread/process values override selection.
   executor: auto
 
   # How much of a large EVTX file one slice spans, in MiB; each slice is a

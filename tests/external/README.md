@@ -67,7 +67,7 @@ pdm run python tests/external/run_external_tests.py \
 | `winlogbeat`        | `--json-input` with Winlogbeat/ECS format (real fixture data) | format |
 | `db_input`          | `-D` (load from pre-built SQLite database) | format |
 | `navigator_output`  | `--navigator-output` (ATT&CK Navigator layer) | json, output |
-| `template_output`   | `-t`, `-T` (Jinja2 template rendering) | output |
+| `template_output`   | `-t`, `-T` (template output, SARIF) | output |
 | `dbfile`            | `-d` (save SQLite database file) | json, output |
 | `time_filter`       | `-A` (after-timestamp filter, expects 0 detections) | json |
 | `before_timestamp`  | `-B` (before-timestamp filter, expects 0 detections) | json |
@@ -80,11 +80,11 @@ pdm run python tests/external/run_external_tests.py \
 | `evtx_no_parallel`  | `--no-parallel` with two EVTX files in a directory | evtx |
 | `evtx_unified_db`   | `--unified-db` with two EVTX files in a directory | evtx |
 | `evtx_perfile`      | `--no-auto-mode` (per-file mode) with two EVTX files | evtx |
-| `timeline_csv`      | `--timeline` CSV, compared byte for byte | json, output |
-| `timeline_jsonl_stdout` | `--timeline -`: only JSON lines on stdout | json, output |
-| `timeline_timezone` | `--timezone Europe/Paris` (the image's zone database) | json, output |
-| `timeline_duplicates` | Two copies of one EVTX give one row per detection | evtx, output |
-| `timeline_keep_duplicates` | `--keep-duplicates` keeps both copies' rows | evtx, output |
+| `timeline_csv`      | `--timeline` CSV with `--timeline-scope detections`, compared byte for byte | json, output |
+| `timeline_jsonl_stdout` | `--timeline -` (default `all` scope, with `-n`): only JSON lines on stdout | json, output |
+| `timeline_timezone` | `--timezone Europe/Paris` with `--timeline-scope detections` (the image's zone database) | json, output |
+| `timeline_duplicates` | Two copies of one EVTX in `--timeline-scope detections` give one row per detection | evtx, output |
+| `timeline_keep_duplicates` | `--keep-duplicates` in `--timeline-scope detections` keeps both copies' rows | evtx, output |
 | `package`           | `--package`: the zip holds the Viewer and the manifest | json, output |
 | `archive_zip`       | ZIP archive input gives the plain file's detections | json, format |
 | `rule_selection`    | `--rule-status` and `--exclude-tag` (prefix match) | json, cli |
@@ -100,10 +100,10 @@ Scenarios are tagged for selective execution via `--tag`:
 | Tag | Description |
 |-----|-------------|
 | `smoke` | Fast sanity checks: version, help, json_basic, error_invalid_flag |
-| `json` | All JSONL input scenarios |
+| `json` | JSON input scenarios (JSONL, JSON array, and ZIP-wrapped JSONL) |
 | `csv` | CSV input/output scenarios |
-| `evtx` | EVTX format scenarios (may require fixtures) |
-| `format` | Non-EVTX format scenarios (XML, Winlogbeat, Sysmon, DB input) |
+| `evtx` | EVTX format scenarios |
+| `format` | Non-EVTX format scenarios (XML, Winlogbeat, Sysmon for Linux, EVTXtract, DB input, ZIP archive) |
 | `output` | Output format and path scenarios |
 | `cli` | CLI flag and mode scenarios |
 | `error` | Negative/failure scenarios |
@@ -241,9 +241,11 @@ Pass `--junit-file PATH` to write a JUnit XML report for CI systems (GitHub Acti
 ## Building the test image
 
 The test image shares the shipping image's native build and runtime dependency
-layout. It keeps the tracked rulesets instead of refreshing them with `-U`, and
-runs as root to write into the harness's host-owned output mounts. Python and
-system dependencies still need network access when their build layers are uncached.
+layout, except it defaults to `python:3.12-slim` (shipping uses `3.14-slim`),
+skips pre-seeding the rule analysis cache, keeps the tracked rulesets instead
+of refreshing them with `-U`, and runs as root to write into the harness's
+host-owned output mounts. Python and system dependencies still need network
+access when their build layers are uncached.
 
 Build from the repo root with:
 

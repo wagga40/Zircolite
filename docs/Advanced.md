@@ -79,7 +79,7 @@ arrive as numbers; use `str(param)` when you expect text.
 
 - **Allowed:** common built-ins (`len`, `int`, `str`, `tuple`, `enumerate`, `min`, `sum`, …),
   the modules `re`, `base64` and `chardet` (a vetted part of each) and all of `math`, writes
-  into a `dict`, `list` or `set`, and augmented assignment (`+=`, …). `--list-builtins`
+  into a `dict`, `list` or `set`, and augmented assignment on variables (`x += 1`, …). `--list-builtins`
   below prints the exact set.
 - **Missing:** `bytes`, `sorted` and `zip` (RestrictedPython 9 removed them). Decode hex
   with `base64.b16decode(value, casefold=True)`.
@@ -93,9 +93,9 @@ only use transforms from sources you trust. Develop against the tester, which us
 sandbox:
 
 ```shell
-python config/transform_tester.py config/transforms/image_exename.py "C:\Windows\cmd.exe"
-python config/transform_tester.py my_transform.py --interactive
-python config/transform_tester.py --list-builtins
+python3 config/transform_tester.py config/transforms/image_exename.py "C:\Windows\cmd.exe"
+python3 config/transform_tester.py my_transform.py --interactive
+python3 config/transform_tester.py --list-builtins
 ```
 
 Return an empty string when nothing matches (so `!= ''` filters), prefer `alias: true`, keep
@@ -289,8 +289,8 @@ span files.
 ![Per-file: each file gets its own database, processed in parallel. Unified: every file goes into one database, where a correlation can link events from different files](pics/db-layouts.svg)
 
 Given several files, auto mode weighs them against free RAM and CPUs, then picks the layout
-and whether to run in parallel. In a container, free RAM is what its cgroup v2 limit leaves
-([memory budget](Internals.md#memory-budget)):
+and whether to run in parallel. In a container, free RAM and usable CPUs follow its cgroup v2
+limits ([memory budget](Internals.md#memory-budget)):
 
 ```
 ╭─────────────────────────── Workload ──────────────────────────╮
@@ -384,8 +384,10 @@ python3 zircolite.py --events logs/ --slice-size 64            # smaller databas
 Where the cut falls can change a row ID, and the type of a column that holds numbers in
 some events and text in others. To repeat a run exactly on another machine, pass the size
 it printed (`cut into 10 slices of up to 16 MiB`) or recorded in `--performance-json`
-(`settings.slice_size_mib`). `--no-auto-mode` and `--executor thread` cut at 128 MiB unless
-`--slice-size` names another size, and `--parallel-workers` never moves the cut.
+(`settings.slice_size_mib`). When slicing applies, `--no-auto-mode` and `--executor thread`
+cut at 128 MiB unless `--slice-size` names another size (a single EVTX file under
+`--executor thread`, or `--no-auto-mode` without `--executor process`, is read whole), and
+`--parallel-workers` never moves the cut.
 
 **Overriding it:**
 
@@ -447,11 +449,12 @@ dropped there. The percentage is the share of events read that passed the event 
 
 The filter is off:
 
-- with `--no-event-filter`, `event_filter.enabled: false`, `--package` or an all-events
+- with `--no-event-filter`, `event_filter.enabled: false` (in `config/config.yaml`),
+  `processing.event_filter_enabled: false` (in `--yaml-config`), `--package` or an all-events
   timeline (the default scope of `--timeline`);
 - for Sysmon for Linux and Auditd input, unless `event_filter.filter_all_sources` is set;
-- while a correlation rule is loaded, since absence conditions and observation windows need
-  every event;
+- while a correlation plan is loaded (or a legacy correlation without a channel bound),
+  since absence conditions and observation windows need every event;
 - when a mapping, alias or active transform can rewrite Channel or EventID (the log says
   which), because the filter reads the raw values before they run;
 - when the ruleset yields no usable Channel or EventID bound.
@@ -548,9 +551,11 @@ python3 zircolite.py --events logs/ --rule-status stable test \
 
 `--limit N` is not selection: every rule runs, and the output of one matching more than N
 events (alerts, for a correlation) is dropped, counted per database: per file in per-file
-runs, corpus-wide in unified ones. A rule over the limit stops at match N + 1; a
-correlation, or a rule of several statements, runs in full. `--limit` also keeps large EVTX
-files [whole](#automatic-processing-optimization).
+runs, corpus-wide in unified ones. A rule over the limit stops at match N + 1 (at unique
+match N + 1 for a rule of several statements, deduplicated by `row_id`); a correlation
+still builds its temporary tables and diagnostics over the full database, then stops
+reading alerts at N + 1. `--limit` also keeps large EVTX files
+[whole](#automatic-processing-optimization).
 [`--profile-rules`](Usage.md#rule-performance-profiling) shows which rules are slow on your
 data.
 
@@ -624,7 +629,7 @@ python3 zircolite.py --events logs/ \
 > [!WARNING]
 > Append only to **line-oriented** output (NDJSON, bulk JSON). `exportForSARIF.tmpl`
 > and `exportForAttackNavigator.tmpl` each write one JSON document, which a second run would
-> make invalid.
+> make invalid; `exportSummaryCSV.tmpl` writes its CSV header line again on each appended run.
 
 ## Timeline Details and value maps
 
@@ -633,7 +638,7 @@ python3 zircolite.py --events logs/ \
 
 ```yaml
 details:
-  skip: [OriginalLogfile, Keywords, Opcode]          # never shown
+  skip: [OriginalLogfile, Keywords, Opcode]          # omitted from ExtraFields and default Details
   layouts:
     - when: {Channel: Security, EventID: [4624, 4625]}
       title: Windows logon
@@ -652,9 +657,11 @@ value_maps:
   detections, BITS jobs, remote desktop sessions, and auditd's SYSCALL, EXECVE and account
   records. Each shipped layout sets a `title`, which supplies `EventTitle` for an
   [all-events timeline](Usage.md#all-events-timeline).
-- **Skip list.** Fields that describe the log rather than the activity, shown in neither
-  column. A field another column of the profile shows is left out too, and so is a field
-  whose value is empty.
+- **Skip list.** Fields that describe the log rather than the activity, omitted from
+  `ExtraFields` and from `Details` when no layout matches (a field explicitly named in a
+  matching layout's `show` list still appears in `Details`). A field another column of the
+  profile shows is left out the same way, and any field whose value is empty is omitted
+  from both columns.
 - **Value maps.** After a mapped value, `Details` and `ExtraFields` add its meaning in
   brackets: `LogonType: 3 (Network)`, `Status: 0xc000006a (wrong password)`. The value itself
   never changes, and rules always see it as logged. Quote a value YAML would read otherwise:

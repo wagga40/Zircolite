@@ -68,7 +68,8 @@ Forgejo ignores `.github/workflows/` entirely whenever `.forgejo/` is present.
 ### Test fixtures are tracked
 
 `tests/fixtures/` contains tracked sample logs (EVTX, auditd, Sysmon for Linux,
-EVTXtract, XML, JSON). Tests must fail if a required fixture is missing.
+EVTXtract, XML, JSON, CSV, SQLite) and Sigma YAML rules. Tests must fail if a required
+fixture is missing.
 The directory is exempt from the `*.evtx` and `*.log` ignore rules for user data.
 
 ## Linting and types
@@ -158,8 +159,10 @@ names what is loaded dynamically. A missing entry fails silently in the binary.
   refuses a missing or stale kernel.
 - **`evtx` and `ijson`**, collected whole, with **`tzdata`** on Windows, which
   has no system time zone database for `--timezone`.
-- **`py7zr`** and **`duckdb`**, named so `.7z` support and `--package` never
-  depend on the scan.
+- **`py7zr`**, **`duckdb`** and lazily imported modules (`chardet`,
+  `RestrictedPython`, `lxml.etree`, `rich.syntax`, `pygments`, `yaml`,
+  `jinja2`), named so `.7z` support, `--package` and optional code paths never
+  depend on the bytecode import scan.
 
 UPX is off. The spec lists what is excluded and why: test and build tools,
 duckdb's optional dataframe integrations, and `setuptools`, which PyInstaller's
@@ -266,7 +269,9 @@ module. Three surfaces have more than one place to touch:
 3. Add the reader to `StreamingEventProcessor` in `zircolite/streaming.py`.
 4. If detection needs an extension fallback, add it to `EXTENSION_FALLBACKS`
    in `formats.py` (and to `ALIAS_EXTENSIONS` if no format claims it).
-5. Add the format to the parity table in `tests/test_formats.py` and reader
+5. Add a description in `_FORMAT_NOTES` in `zircolite/config_loader.py` and
+   regenerate `config/zircolite_example.yaml`.
+6. Add the format to the parity table in `tests/test_formats.py` and reader
    tests in `tests/test_streaming_processor.py`.
 
 **A field mapping** goes in `config/config.yaml`, with tests in
@@ -280,7 +285,8 @@ Also, when changing behaviour:
 2. **Update the docs.** `docs/Usage.md`, `docs/Advanced.md`, `docs/Viewer.md`
    and `docs/Internals.md` are user-facing and are expected to match the code.
    Give each fact one home and link to it from elsewhere;
-   `tests/test_docs_links.py` checks every link and anchor.
+   `tests/test_docs_links.py` checks every link and anchor in `README.md`,
+   `CONTRIBUTING.md` and `docs/*.md`.
 
 ## Releasing
 
@@ -288,10 +294,12 @@ A release is cut by pushing a version tag; the `build_pyinstaller` workflow does
 the rest, up to a draft that is published by hand.
 
 1. Bump the version in **both** `zircolite/__init__.py` (`__version__`) and
-   `pyproject.toml` (`version` under `[project]`). Nothing else may carry the
-   number — `tests/test_docs_sync.py` fails on a copy in the docs. On a minor or
-   major bump, also move the supported line in `SECURITY.md`, which the same
-   tests check. A number that already has a tag cannot be released again.
+   `pyproject.toml` (`version` under `[project]`). Nothing else in the user
+   guides may carry the number — `tests/test_docs_sync.py` fails on a copy in
+   `README.md` or the guide pages (`docs/Benchmark.md` records the tested
+   version). On a minor or major bump, also update the supported versions table
+   in `SECURITY.md`, which the same tests check. A number that already has a
+   tag cannot be released again.
 2. Run the suite, commit, and merge the bump into `master`.
 3. Tag that commit `vX.Y.Z`, with the same number, and push the tag.
 4. The workflow builds, tests and verifies all five targets

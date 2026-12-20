@@ -24,21 +24,24 @@ the keys are `output.package` and `output.package_dir`.
 
 `--package-explore-index` (it implies `--package`; YAML `output.package_explore_index`)
 adds a chronological index of event ids, times, hosts, channels and EventIDs. Explore uses it
-in time order, with no column sort, when every search term is one the index covers: paging
-through all events and pivoting on a host, channel or EventID get faster, for a slightly
-larger zip ([figures](Benchmark.md#packages-and-the-viewer)).
+in time order, with no column sort, when every search term is one the index covers (including
+detection/time shortcuts such as `rule:`, `level:`, `tactic:`, `technique:`, `host:`, and
+bare-word searches when the full-text index is present); the histogram strip, Timeline,
+ATT&CK heatmap and Logons session bounds also read it, for a slightly larger zip
+([figures](Benchmark.md#packages-and-the-viewer)).
 
 - **Every event is kept.** The [event filter](Advanced.md#early-event-filtering) is off for
   the run. The time and file filters still apply: use them to make a smaller package.
 - **It is written even when no rule matched**, beside the usual detections output.
 - **Problems surface before the run.** The destination, the viewer files and duckdb's
-  built-in JSON and Parquet support are checked before any log is read, and a failed check
-  stops the run there. duckdb is never allowed to download anything, and extensions other
-  DuckDB programs installed in `~/.duckdb/extensions` are neither needed nor used.
+  built-in JSON and Parquet support are checked before log ingestion starts, and a failed
+  check stops the run there. duckdb is never allowed to download anything, and extensions
+  other DuckDB programs installed in `~/.duckdb/extensions` are neither needed nor used.
 - **A package is whole or absent.** It is assembled in a `tmp-zircolite-package-*`
   directory inside the destination, which needs room for the event spool, the Parquet files
-  and the zip ([how much](Internals.md#stage-1-the-spool)), and moved into place when
-  complete. If building it fails, Zircolite exits `1` once the detections are written.
+  and the zip ([spool details](Internals.md#stage-1-the-spool); spools and Parquet files are
+  deleted as each stage finishes), and moved into place when complete. If building it fails,
+  Zircolite exits `1` once the detections are written.
 - **The command line is not recorded**, so an archive password cannot leak into it. The
   package keeps the settings that shape what it shows: processing mode, time field, time
   bounds, `--limit`, number of rules.
@@ -54,7 +57,7 @@ The browser holds the data in WebAssembly memory, which stops at 4 GB.
 |-----------------------|--------|
 | The events | The package is refused. Narrow the run with `--after`/`--before` or `-s` |
 | The full-text index | Left out, with a warning: bare-word searches scan every field, more slowly |
-| The Explore index | Left out, with a note |
+| The Explore index | Left out, with a warning |
 
 ### Who should see a package
 
@@ -77,15 +80,18 @@ These checks compare counts and sizes, not checksums.
 All times are UTC; `--timezone` applies to the [`--timeline` file](Usage.md#timeline), not
 to the Viewer.
 
-**Filters.** The search box, the time range and **Detections only** (events at least one
-rule matched) apply to every view, unless a view says otherwise. Each active filter shows as
-a chip with an ×, alongside **Clear all** when any filter is active. **History** recalls
-recent searches. The filters, the view, the table columns and the open event live in the
-page's address, so **Back** steps through an investigation and a bookmark reopens it.
+**Filters.** The search box (with field, shortcut and value autocomplete and an **Apply**
+button while edits are pending), the time range and **Detections only** (events at least one
+rule matched) apply to every view, unless a view says otherwise. Each field filter,
+single-field `OR` group, time range and **Detections only** toggle shows as a chip with an ×,
+alongside **Clear all** when two or more filters are active (bare-word and multi-field `OR`
+terms stay in the search box). **History** recalls up to 10 recent searches. The filters, the
+view, the table columns and the open event live in the page's address, so **Back** steps
+through an investigation and a bookmark reopens it.
 
-**Top bar.** **Syntax** opens the search help, **Run details** the run summary and its
-warnings (a `--limit`, narrowed time bounds, inputs read in part, a missing full-text
-index…), and the theme switch offers Auto, Light and Dark.
+**Top bar.** **Syntax** (and the **`?`** button) opens the search help, **Run details** the
+run summary and its warnings (a `--limit`, narrowed time bounds, inputs read in part, a
+missing full-text index…), and the theme switch offers Auto, Light and Dark.
 
 **While the page works.** A slow query shows a bar under the top bar, and the foot of the view
 says what is running and for how long. The bar fills when progress is known (the full-text
@@ -96,12 +102,14 @@ every query; **Run again** restarts them.
 `k` move through events in Explore, and `Enter` opens one.
 
 **The event drawer.** Clicking an event anywhere opens it in a drawer: the rules that
-matched it (each with **Filter by this rule**), then its fields grouped as System, User,
-Process, Network, File and registry, and Other. Drag the drawer's edge (or use the arrow
-keys on it) to resize it, use **↑ Prev** / **↓ Next** to step through events, and filter
-fields by name or value with **Filter fields…**. Each value has + (filter for it), −
-(filter it out), **Add col** / **Hide col** and **Copy**. **Show JSON** and **Copy JSON**
-give the whole event, and **Events on _host_ within 5 minutes** shows what happened around it.
+matched it (each with **Filter by this rule** and clickable ATT&CK technique pills), then its
+fields grouped as System, User, Process, Network, File and registry, and Other (values over
+12 lines or 1,200 characters start collapsed, with **Show full value**). Drag the drawer's
+edge (or use the arrow keys on it) to resize it, use **↑ Prev** / **↓ Next** (when viewing
+from Explore) to step through events, and filter fields by name or value with **Filter
+fields…**. Each value has + (filter for it), − (filter it out), **Add col** / **Hide col**
+and **Copy**. **Show JSON** and **Copy JSON** give the whole event, and **Events on _host_
+within 5 minutes** shows what happened around it.
 
 A value holding encoded text gets a **Decode** button. It decodes PowerShell encoded commands
 (`-enc` and the other `-EncodedCommand` prefixes, only when they decode to UTF-16 text),
@@ -111,7 +119,8 @@ off shows what it unpacked, marked **cut short**.
 
 > [!NOTE]
 > Logs come from the attacker's host, so decoding is bounded per value: 16 decodings, 4 MiB
-> unpacked, the first 512 KiB searched. A decoding that hits a limit says which.
+> unpacked in total (1 MiB per compressed payload), the first 512 KiB searched. A decoding
+> that hits a limit says which.
 
 **Show in all events** clears the search, the time range and **Detections only**, returns to
 time order, and scrolls the events table to the event, centred. It shows what happened just
@@ -121,11 +130,12 @@ before and after the event, whatever filter found it; Back restores the filters.
 
 ### Overview
 
-Tiles for each severity level (and an **Unknown level** tile when some rules carry no Sigma
-level), a histogram of events and detections over time, the ATT&CK tactics with detections,
-the top rules, hosts and users, and the run's warnings. Every tile, cell and entry opens
-Explore filtered to it. Drag across the histogram, or use the arrow keys with Shift and
-`Enter`, to set the time range; `Esc` clears it.
+Tiles for each severity level (and an **Unknown level** tile when some events were matched
+only by rules with no Sigma level), a histogram of events and detections over time, the
+ATT&CK tactics shaded by detection count, the top rules, hosts and users, and the run's
+warnings. Every non-zero tile, tactic cell and entry opens Explore filtered to it. Drag
+across the histogram, or use the arrow keys with Shift and `Enter`, to set the time range;
+`Esc` clears it.
 
 ### Detections
 
@@ -133,31 +143,39 @@ Explore filtered to it. Drag across the histogram, or use the arrow keys with Sh
 
 The rules that matched, grouped by level from critical down, with the events each matched
 under the current filters. Entries of one rule (one Sigma id, or one title when there is
-none) form one row at their highest level. Filter the list locally by title, ID, tactic or
-technique, by severity pill, or with **Correlations only**, and export the shown rules with
-**Export CSV**. A row opens to show the description, false positives, clickable technique
-pills, tags and ruleset entries; **Show events** opens them in Explore, **Add to search**
-adds the rule, **Exclude rule** adds `-rulekey:…`, **Show in Timeline** jumps to the
-timeline, and **Copy ID** copies the rule ID (or key when there is none).
+none) form one row at their highest level. Sort **By severity**, **By matches** or **By
+title**, expand or collapse every row (**Expand all** / **Collapse all**), filter locally by
+title, ID, tactic or technique, by severity pill, or with **Correlations only** (shown when
+the package has alerts), reveal hidden zero-match rules with **Show _N_ rules without events
+here**, and export the shown rules with **Export CSV**. A row opens to show the description,
+false positives, clickable technique pills, tags and ruleset entries; **Show events** opens
+them in Explore, **Add to search** adds the rule, **Exclude rule** adds `-rulekey:…`,
+**Show in Timeline** jumps to the timeline, and **Copy ID** copies the rule ID (or key when
+there is none).
 
 A correlation rule also lists its alerts for the whole package (the first 200), each with
-its group keys, metric and evidence events.
+its group keys, metric, time window, **Open window in Explore**, **Open evidence in Explore**,
+and up to 500 evidence events.
 
 ### Explore
 
-Every event that matches the filters, in a table sorted by time. The **Fields** panel
+Every event that matches the filters, in a table sorted by time beneath the interactive
+event/detection histogram strip (drag to zoom, **Reset zoom** to clear). The **Fields** panel
 (collapsible on desktop, with **Collapse all** when fields are open) lists every field with
 its coverage; open one for its ten most frequent values, each with + and −, or toggle it as
 a column directly with `+` / `✓`. **UTC range…** in the time header (or the active range)
 accepts a typed UTC range such as `2026-03-14 14:00..2026-03-14 14:30` or
-`>=start <end`. Right-clicking a cell offers **Copy value** and **Hide column**.
-**Export CSV** writes the shown columns, in the order shown, for up to 500,000 events,
-defusing spreadsheet formulas; **Export JSON** writes every field for up to 100,000 events,
-one object per line.
+`>=start <end`. Right-clicking a field cell offers **Copy value**, **Filter for** /
+**Filter out** (or **Filter missing** / **Filter present** on empty cells) and **Hide column**
+(Time and Level cells offer **Copy value**). **Export CSV** writes `Time (UTC)`, `Level` and
+the shown columns, in the order shown, for up to 500,000 events (400 MB), defusing
+spreadsheet formulas; **Export JSON** writes every field for up to 100,000 events (400 MB),
+one object per line. Running exports can be cancelled with **Cancel export**.
 
 ![Explore with a column filter on CommandLine and the Image column's menu open on its rarest values](pics/viewer-explore-filters.webp)
 
-**Column filters.** Under each column name is a filter cell; type, then press `Enter`:
+**Column filters.** Under each column name is a filter cell; type, then press `Enter` (or
+leave the cell):
 
 | In a cell | Keeps events whose value |
 |-----------|--------------------------|
@@ -178,12 +196,16 @@ removes the column's filter.
 The funnel beside a column name opens its menu, which has:
 
 - the sort, both ways;
-- a form with the operators for the column's type: contains, equals, starts with, ends with,
-  matches a pattern, has a value or none for text; =, >, ≥, <, ≤ or between for numbers;
+- a form with the operators for the column's type: `contains`, `equals`, `starts with`,
+  `ends with`, `matches the pattern`, `has a value` or `has no value` for text; `=`, `>`,
+  `≥`, `<`, `≤`, `between`, `has a value` or `has no value` for numbers;
 - **Not**, **Apply** and **Clear**;
-- the column's values. They are counted under every filter except the column's own, so several
-  can be ticked, then kept with **Show only these** or dropped with **Leave these out**. **Rarest
-  first** lists the least frequent values first, where unusual activity tends to be.
+- the column's values (**Find values** filters up to 100 shown values). They are counted
+  under every filter except the column's own, so several can be ticked, then kept with **Show
+  only these** or dropped with **Leave these out**. **Rarest first** lists the least frequent
+  values first, where unusual activity tends to be;
+- column controls: **Move left**, **Move right**, **Hide column**, and **Reset width** when
+  resized.
 
 The Level column's cell picks a level and up.
 
@@ -196,8 +218,8 @@ clear them from the cell.
 **Sorting and columns.** Click a column's name to sort, again to reverse, and **Time (UTC)**
 to return to time order; ties stay in time order, and text sorts by its first 128 characters,
 ignoring case. Drag a name to move the column (or **Move left**/**Move right**), drag a header
-edge to resize it (arrow keys on a focused edge, `Delete` or a double click to reset). The
-order, widths and sort are kept in the link.
+edge to resize it (arrow keys on a focused edge, `Delete`, `Backspace` or a double click to
+reset). The order, widths and sort are kept in the link.
 
 When the results hold one kind of event, such as Security 4624 or Sysmon 1, **Columns for…**
 shows the fields that tell those events apart, the host first. The search's own EventID and
@@ -210,12 +232,15 @@ Channel name the kind; otherwise the viewer looks when the results hold up to 20
 
 Detections over time, one lane per ATT&CK tactic in attack order, plus one for rules
 without a tactic. Each mark is coloured by its highest level. Hovering shows a crosshair and
-tooltip. Use **Pan** or **Zoom** mode (or `Shift`-drag to brush-zoom), `Ctrl`/`⌘` + wheel to
-zoom, and the arrow keys, `+`, `-`, `0` and `[` / `]` to move, zoom and step marks.
-**Hide empty lanes** hides tactics without marks; clicking a tactic lane or legend level
-filters the search. The visible window becomes the page's time range (**Open window in
-Explore** lists its events). Clicking a mark opens its earliest event; **Show these _N_ in
-Explore** lists them all.
+tooltip. Use **Pan** or **Zoom** mode (or `Shift`-drag to brush-zoom), double-click,
+**Zoom in** / **Zoom out** / **Show everything**, `Ctrl`/`⌘` + wheel to zoom, and the arrow
+keys, `+`, `-`, `0`, `[` / `]`, `Enter` and `Esc` to move, zoom, step and open marks. **List
+the marks** shows up to 500 marks as a text list grouped by lane. **Hide empty lanes** hides
+tactics without marks; clicking a named tactic lane or a severity level in the legend
+(`informational`–`critical`) filters the search. The visible window becomes the page's time
+range (**Open window in Explore** lists its events). Clicking a mark opens its earliest
+event; for multi-event marks in a named tactic lane, **Show these _N_ in Explore** lists them
+all.
 
 ### ATT&CK
 
@@ -223,8 +248,8 @@ Explore** lists them all.
 
 The ATT&CK matrix, shaded by events with detections: **Detected techniques** or the **Full
 matrix**. Filter by T-ID or name, toggle sub-techniques beneath their technique (or all at
-once with **Expand all sub-techniques** / **Collapse all**), and export the detected layer
-with **Export Navigator JSON**. Tags the bundled catalogue does not list as active are shown
+once in **Full matrix** mode with **Expand all sub-techniques** / **Collapse all**), and
+export the detected layer with **Export Navigator JSON**. Tags the bundled catalogue does not list as active are shown
 apart, never dropped: **revoked** (with the replacement), **retired**, or **unknown**. A
 weekday-by-hour heatmap shows when detections happen.
 
@@ -259,7 +284,8 @@ events on few hosts carry is where unusual activity tends to be. Presets are off
 package has their fields: `Image`, `CommandLine`, `ParentImage + Image`, `Image + User`,
 `ServiceName + ImagePath`, `TaskName`, `QueryName`, `DestinationIp + DestinationPort` and
 `TargetFilename`, with Security 4688's `NewProcessName`, `ParentProcessName`,
-`TargetUserName` or `SubjectUserName` standing in for Sysmon's names. **Add a field** stacks any other. Values are grouped ignoring case. Events
+`TargetUserName` or `SubjectUserName` standing in for Sysmon's names. **Add a field** stacks any other, and **Rarest first** / **Most common first** flips the
+order. Values are grouped ignoring case. Events
 without a stacked field are left out unless **Include missing values** is on, which lists them
 as `(missing)`. Each column sorts and filters like [Entities](#entities). A row opens exactly its
 events in Explore. Up to 1,000 rows show.
@@ -268,12 +294,16 @@ events in Explore. Up to 1,000 rows show.
 
 ![The Logons view: lateral movement drawn from source addresses to the hosts they reached, above the table of links](pics/viewer-logons.webp)
 
-Windows logons under the current filters, for following an account across hosts. Each table
-sorts and filters like [Entities](#entities), and a row opens exactly its events in Explore.
+Windows logons under the current filters, for following an account across hosts, with a
+sticky jump bar across collapsible sections. Each table shows up to 1,000 rows, supports
+sorting, local column filters, **Clear filters**, **Export CSV**, **Show more** and row
+**Copy** (no row `−` exclude), and a row opens its events in Explore (clicking a **Sessions**
+row replaces the search and time range and clears **Detections only** to show that session's
+activity).
 
 | Table | Built from |
 |-------|-----------|
-| **Lateral movement** | Who reached which host: a source address to the host that recorded a network (3) or Remote Desktop (10) logon (4624), or a host that used explicit credentials (4648) to the target server. Local logons are left out. The graph draws the first 60 links, wider for more events; hovering or focusing a node or link isolates its connections, and the legend toggles each link kind |
+| **Lateral movement** | Who reached which host: a source address to the host that recorded a network (3) or Remote Desktop (10) logon (4624), or a host that used explicit credentials (4648) to the target server. Local logons are left out. The graph draws the first 60 links, wider for more events; hovering or focusing a node or link isolates its connections, clicking a link opens its events in Explore, clicking a host node filters the table to that host, and the legend toggles each link kind |
 | **Logons and failures** | 4624 and 4625 by host, account, logon type and source, failures first, with named logon types and failure reasons (`SubStatus`, or `Status`) |
 | **Explicit credentials** | 4648: a process on one host using another account's credentials, with the target server |
 | **Sessions** | Each logon with its logoff (4634, 4647) on the same host and logon ID, and its length. A session's host opens its activity: the events carrying its logon ID until logoff |
@@ -282,8 +312,9 @@ sorts and filters like [Entities](#entities), and a row opens exactly its events
 - **Special privileges** shows what 4672 granted a session (`SeDebugPrivilege` marks an
   administrator logon). A 4672 counts when it is on the same host and logon ID, at most
   5 s before the logon or 2 s after it. Filter the column with `*` for privileged sessions.
-- **Remote logon types only** keeps types 3 and 10; **Hide computer accounts** drops names
-  ending in `$`. Both are off by default.
+- **Remote logon types only** keeps types 3 and 10 (in **Logons and failures** and
+  **Sessions**); **Hide computer accounts** drops names ending in `$` (in **Lateral
+  movement**, **Logons and failures** and **Sessions**). Both are off by default.
 - Tables and columns whose fields the package lacks say so, or are left out.
 
 ### Processes
@@ -292,11 +323,12 @@ sorts and filters like [Entities](#entities), and a row opens exactly its events
 
 Process starts as a tree — Sysmon event 1 (Windows or Linux) and Security event 4688 —
 with image, command line, PID, user, host, start time and highest detection. The first
-20,000 matching starts show; their ancestors are added in grey for context, so a search for
-`whoami.exe` still shows the shell that started it. Collapsed nodes show a subtree rollup
-(`+N` descendants and a dot coloured by the highest descendant detection). The toolbar
-filters the tree by image, command line, PID, user or host (restoring the previous expansion
-when cleared) and provides **Expand detected branches** and **Next detection**.
+20,000 matching starts show; their ancestors are added as dimmed italic rows for context (up
+to 5,000 ancestors and 64 generations), so a search for `whoami.exe` still shows the shell
+that started it. Collapsed nodes show a subtree rollup (`+N` descendants and a dot coloured
+by the highest descendant detection). The toolbar filters the tree by image, command line,
+PID, user or host (restoring the previous expansion when cleared) and provides **Expand
+all**, **Collapse all**, **Expand detected branches** and **Next detection**.
 
 A start links to its parent by `ParentProcessGuid` when it names one. Otherwise the parent
 is the latest earlier start of the parent PID on the same host (`ParentProcessId` in Sysmon,
@@ -305,8 +337,10 @@ never changes who started what.
 
 The **Activity** column counts what Sysmon recorded under each `ProcessGuid` across the
 package: network connections (3), DNS queries (22), files created (11) and registry changes
-(12–14). A selected process gets one button per kind, opening exactly those events in
-Explore; the event drawer shows the same counts under **Process activity**.
+(12–14). A selected process with a `ProcessGuid` gets **Events of this process** plus a
+button for each non-zero activity kind, replacing the search, time range and **Detections
+only** to open those events in Explore; the event drawer shows the same counts under
+**Process activity**.
 
 ### SQL
 
@@ -391,7 +425,9 @@ ORDER BY e._zl_time
   starts without them.
 - The page's filters do not apply here: write them in SQL. **Snippets…** inserts sample
   queries, **History** recalls earlier ones, `Ctrl`/`⌘` + `Enter` runs the query, and
-  **Tables** lists every column with a search box.
+  **Tables** lists the columns of the five core tables (`events`, `rules`, `hits`, `alerts`,
+  `alert_events`) with a search box (`explore` is queryable when built, though not listed
+  there).
 
 ## For developers
 

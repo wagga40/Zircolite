@@ -417,9 +417,9 @@ column never reaches any output, and `--auto-index` skips it.
 - **Saved databases.** A database saved with `--dbfile` keeps the text and can be reused with
   `--db-input`. One saved without it cannot serve keyword rules: they are reported as rule
   errors while every other rule runs. Re-ingest the events to use them.
-- **Reserved name.** A mapping or alias named `_sigma_fulltext` stops the run while capture
-  is on. A source field of that name does not: its event is kept, and keyword rules still
-  read its value.
+- **Reserved name.** A mapping, alias or transform `alias_name` named `_sigma_fulltext`
+  stops the run while capture is on (even if the transform is disabled). A source field of
+  that name does not: its event is kept, and keyword rules still read its value.
 
 ### Why you should build your own rulesets
 
@@ -622,12 +622,14 @@ logs again. For [keyword rules](#keyword-search), load a keyword rule during the
 scan so the database also contains the original values.
 
 - `--dbfile` works with both in-memory and on-disk working databases (`--working-db disk`).
+  Zircolite refuses to overwrite an existing database.
 - A unified run writes one database at the exact path you give.
 - Per-file mode names each database after its input, even for one file.
   `--dbfile save.db` over `a.json` and `b.json` writes `save_a.json.db` and
   `save_b.json.db`, and inputs sharing a name get numbered. Several files then need
-  `--no-parallel`, since parallel workers cannot share a file. Every name is checked before
-  processing starts. Point `--db-input` at the directory to run the rules over all of them.
+  `--no-parallel`, since parallel workers cannot share a file. Every derived name is checked
+  for existing files before processing starts. Point `--db-input` at the directory to run
+  the rules over all of them.
 - A database that cannot be read, or has no `logs` table, is skipped and the run is marked
   partial. If none can be analysed, the run exits `1`.
 
@@ -659,10 +661,11 @@ stdout carries the JSON lines.
 The detection table orders rules by severity, then by match count. On terminals up to
 80 columns wide, ATT&CK technique IDs sit beneath the rule title.
 
-Before the Summary, a run over several files lists the five files with the most
-detections, with their event and detection counts, and the number of files left out.
-`--full-file-list` (or `output.full_file_list: true`) lists every file, including those
-without detections.
+Before the Summary, a per-file, parallel or multi-database run over several files lists the
+five files with the most detections, with their event and detection counts, and the number
+of files left out. `--full-file-list` (or `output.full_file_list: true`) lists every file,
+including those without detections. (Unified-DB runs combine all inputs into one database and
+do not print a per-file list.)
 
 Check **Status**, **Files** and **Events** in the **Summary** before interpreting the
 detections. For the [sample scan](#basic-usage), expect these lines.
@@ -690,7 +693,8 @@ detections. For the [sample scan](#basic-usage), expect these lines.
 
 `--csv` writes one flat table: the event fields plus `rule_title`, `rule_description`,
 `rule_level` and `rule_count`, without `row_id`. Correlation alerts add their own columns,
-with nested values as JSON text. `--csv` accepts a single ruleset.
+with nested values as JSON text. `--csv` accepts a single ruleset and cannot be combined
+with templates (`--template`, `--timesketch`, `--navigator-output`).
 
 - Fields that differ only by case (Sysmon's `ProcessId`, the Windows Filtering Platform's
   `ProcessID`) get one column each, and each row fills the one its event used.
@@ -793,15 +797,17 @@ Timesketch reads both timelines: see
   only when it comes from a file of another name, since one log can hold identical lines;
   the file holding it most often keeps its rows. The summary counts the rows dropped, and
   `--keep-duplicates` keeps them.
-- **With other options.** `-n` does not stop the timeline. `--limit` drops a rule's results
-  before the timeline sees them, per database as always. After `Ctrl+C` the timeline holds
-  the rows found so far.
+- **With other options (both scopes).** `-n` does not stop the timeline. `--limit` drops a
+  rule's results before the timeline sees them, per database as always (in `all` scope,
+  `event` rows remain without that rule's match annotation). After `Ctrl+C` the timeline holds
+  the rows written so far.
 
 ### Rule performance profiling
 
-`--profile-rules` times every rule and prints the 20 slowest, highlighting those over 100 ms
-and 500 ms. Files are processed one at a time while profiling, so that the timings compare.
-Skip what is too slow with `--rulefilter`.
+`--profile-rules` times every rule and prints the 20 slowest, highlighting those at or above
+100 ms and 500 ms. Parallel processing is disabled while profiling so that the timings
+compare; in unified mode (including when auto mode selects it), timings reflect the
+combined database. Skip what is too slow with `--rulefilter`.
 
 ### Templates, the Viewer and saved data
 
@@ -924,9 +930,10 @@ setting them explicitly changes how Zircolite chooses defaults.
 - Invalid configuration stops the run, listing every problem at once.
 
 Command-line arguments override the file, with two exceptions:
-- `--transform-category`, `--add-index` and `--remove-index` add to what the file lists;
-- on/off settings can only be switched on: a flag cannot undo `package: true` or
-  `recursive: false` from the file.
+- `--transform-category`, `--add-index` and `--remove-index` add to what the file lists
+  (and `--timesketch` / `--navigator-output` append to `output.templates`);
+- on/off settings can only be switched on: a flag cannot undo `package: true`,
+  `recursive: false` or `output.format: csv` from the file.
 
 Some options have no equivalent key and must be passed on the command line: `-c`/`--config`,
 `-q`/`--quiet`, `--profile-rules`, `--archive-password`, `--ask-archive-password`,
@@ -992,8 +999,8 @@ compatibility:
 | `-f`, `--fileext` | File extension to look for (leading dot optional) |
 | `-fp`, `--file-pattern` | Glob pattern, for a directory input |
 | `--no-recursion` | Do not descend into subdirectories |
-| `-A`, `--after` | Drop events dated before this [UTC bound](Advanced.md#time-filters). Ignored with `--db-input` |
-| `-B`, `--before` | Drop events dated after this [UTC bound](Advanced.md#time-filters). Ignored with `--db-input` |
+| `-A`, `--after` | Drop events dated before this [UTC bound](Advanced.md#time-filters) (default `1970-01-01T00:00:00`). Ignored with `--db-input` |
+| `-B`, `--before` | Drop events dated after this [UTC bound](Advanced.md#time-filters) (default `9999-12-12T23:59:59`). Ignored with `--db-input` |
 | `--no-event-filter` | Turn off the [early event filter](Advanced.md#early-event-filtering) |
 | `--ask-archive-password` | Prompt for the password of encrypted ZIP or 7-Zip archives |
 | `--archive-password` | The same password on the command line, visible to other local users |
@@ -1019,16 +1026,16 @@ Directories are searched for these extensions plain and as `.gz`, `.bz2`, `.zip`
 
 | Option | Description |
 |--------|-------------|
-| `-r`, `--ruleset` | Ruleset (JSON) or Sigma rules (YAML file or directory); repeatable |
+| `-r`, `--ruleset` | Ruleset (JSON) or Sigma rules (YAML file or directory); repeatable (default `rules/rules_windows_merged.json`) |
 | `-sr`, `--save-ruleset` | Save the converted ruleset |
 | `-p`, `--pipeline` | pySigma pipeline; repeatable |
 | `-pl`, `--pipeline-list` | List installed pipelines and exit |
 | `--timestamp-format` | Time field format for converted correlation rules: `iso` (default), `unix`, `unix_ms`, `unix_us` |
 | `--min-level` | Load only rules at this level or above: `informational`, `low`, `medium`, `high`, `critical`. A rule without a level counts as `informational` |
 | `-R`, `--rulefilter` | Skip rules whose title contains this text (case-sensitive); repeatable |
-| `--rule-status` | Load only rules with one of these statuses: `stable`, `test`, `experimental`, `deprecated`, `unsupported` ([Rule selection](Advanced.md#rule-selection)) |
-| `--include-tag` | Load only rules carrying one of these tags, or a tag below one |
-| `--exclude-tag` | Leave out rules carrying one of these tags; wins over `--include-tag` |
+| `--rule-status` | Load only rules with one of these statuses: `stable`, `test`, `experimental`, `deprecated`, `unsupported`; repeatable. A rule without a status counts as `experimental` ([Rule selection](Advanced.md#rule-selection)) |
+| `--include-tag` | Load only rules carrying one of these tags, or a tag below one (case-insensitive, repeatable) |
+| `--exclude-tag` | Leave out rules carrying one of these tags, or a tag below one (case-insensitive, repeatable); wins over `--include-tag` |
 | `--test-rules` | Run [rule tests](#rule-testing) from a JSON file and exit |
 
 ### Output
@@ -1036,14 +1043,14 @@ Directories are searched for these extensions plain and as `.gz`, `.bz2`, `.zip`
 | Option | Description |
 |--------|-------------|
 | `-o`, `--outfile` | Detections file (default `detected_events.json`, or `.csv` with `--csv`) |
-| `--csv` | Write detections as CSV; one ruleset only |
+| `--csv` | Write detections as CSV; one ruleset only, cannot be combined with templates |
 | `--csv-delimiter` | CSV delimiter, one character (default `;`) |
 | `-L`, `--limit` | Drop the results of any rule matching more than this many events (alerts, for a correlation), counted per database; `-1` disables it |
 | `--keepflat` | Save the flattened events as JSON lines, to `flattened_events_<RAND>.json` or to the file named after it |
 | `-d`, `--dbfile` | Save ingested events to [SQLite](#sqlite-database-files) |
-| `-l`, `--logfile` | Log file name |
-| `-n`, `--nolog` | Write neither the log file nor the detections file. Outputs asked for by name (`--template`, `--dbfile`, `--keepflat`, `--package`, `--timeline`) are still written |
-| `--profile-rules` | Time each rule and print a report; processes files one at a time |
+| `-l`, `--logfile` | Log file name (default `zircolite.log`) |
+| `-n`, `--nolog` | Write neither the log file nor the detections file. Outputs asked for by name (`--template`, `--dbfile`, `--keepflat`, `--package`, `--timeline`, `--performance-json`) are still written |
+| `--profile-rules` | Time each rule and print a report; disables parallel processing |
 
 ### Timeline options
 
@@ -1070,7 +1077,7 @@ settings for the runs that write one.
 | `--navigator-output` | ATT&CK Navigator layer → `navigator-<RAND>.json`, or a name you give |
 | `-G`, `--package` | Write a [Zircolite Viewer](Viewer.md) package |
 | `--package-dir` | Existing directory for the package (default: the working directory) |
-| `--package-explore-index` | Build a viewer package with an extra chronological index for Explore and host, channel or EventID filters |
+| `--package-explore-index` | Build a viewer package with an extra chronological index for Explore and host, channel or EventID filters (implies `--package`) |
 
 ### Processing
 
@@ -1079,7 +1086,7 @@ settings for the runs that write one.
 | `-c`, `--config` | Field configuration file, YAML or JSON (default `config/config.yaml`) |
 | `-LE`, `--logs-encoding` | Encoding of text-based inputs: Sysmon for Linux, Auditd, EVTXtract, CSV |
 | `--timefield` | Timestamp column. Unset, it is detected, falling back to `SystemTime` |
-| `--strict` | Stop at the first malformed EVTX chunk instead of skipping it |
+| `--strict` | Stop at the first malformed EVTX record or chunk instead of skipping it; disables parallel processing |
 | `--unified-db` | One database for all files, as cross-file correlation needs |
 | `--no-auto-mode` | Disable [automatic mode selection](Advanced.md#automatic-processing-optimization). Use `--unified-db` to correlate across files |
 | `-P`, `--no-parallel` | Process files one at a time, and a large EVTX file whole rather than in [slices](Advanced.md#automatic-processing-optimization); `--package` also copies each database's events in one process |
@@ -1087,10 +1094,10 @@ settings for the runs that write one.
 | `--executor` | Worker type: `auto` (default), `thread` or `process` |
 | `--slice-size` | How much of a large EVTX file one [slice](Advanced.md#automatic-processing-optimization) spans, in MiB: `auto` (default: 128, or less for a small input or little memory per core) or a number |
 | `--parallel-memory-limit` | Memory use, in percent, above which new work waits (default 85) |
-| `--add-index` | Index these columns |
-| `--remove-index` | Drop these indexes by name |
+| `--add-index` | Index these columns; repeatable (accepts multiple values) |
+| `--remove-index` | Drop these indexes by name; repeatable (accepts multiple values) |
 | `--auto-index` | Index the N columns most rules filter on (N = 5 when bare, 0 when omitted) |
-| `--all-transforms` | Enable every [transform](Advanced.md#field-transforms), ignoring `source_condition` |
+| `--all-transforms` | Enable every [transform](Advanced.md#field-transforms), ignoring `enabled_transforms` and `source_condition` (cannot be combined with `--transform-category`) |
 | `--transform-category` | Enable transforms by category; repeatable |
 | `--transform-list` | List transform categories and exit |
 
@@ -1102,7 +1109,7 @@ settings for the runs that write one.
 | `--flatten-backend` | `auto` (default): compiled kernel if current, else Python; `python`; `cython`: stop when the compiled kernel cannot be used |
 | `--rule-prefilter` | [Literal prefilter](Internals.md#rule-execution): `auto` (default), `literal` (always build it) or `off` |
 | `--working-db` | `memory` (default) or `disk`: keep working databases in temporary files. Unrelated to `--dbfile` |
-| `--working-db-dir` | Existing directory for those files (default: the system temporary directory) |
+| `--working-db-dir` | Existing directory for those files, and for `--timeline -` spool files (default: the system temporary directory) |
 | `--sqlite-cache-mib` | Page cache per on-disk working database, in MiB (default 64) |
 
 The performance report's `status` is `complete`, `partial`, `failed` or `interrupted`. In
@@ -1119,7 +1126,7 @@ The same variables govern the [viewer-asset cache](Viewer.md#making-a-package) o
 | `--generate-config` | Write a commented run configuration and exit |
 | `-U`, `--update-rules` | Update the rulesets in `rules/` |
 | `-q`, `--quiet` | Final results, warnings and errors |
-| `--full-file-list` | After a multi-file run, [list every file](#terminal), not only the five with the most detections |
+| `--full-file-list` | After a per-file, parallel or multi-database run, [list every file](#terminal), not only the five with the most detections |
 | `--debug` | Debug detail, written to the log file |
 | `-v`, `--version` | Print the version |
 

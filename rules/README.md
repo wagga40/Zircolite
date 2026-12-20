@@ -17,5 +17,5 @@ its files and revision. The rules repository documents
 and [how each ruleset is built](https://github.com/wagga40/Zircolite-Rules-v2/blob/main/docs/rulesets.md).
 
 Which ruleset to use, how to choose rules and how to build your own:
-[Rulesets and rules](../docs/Usage.md#rulesets--rules) and
+[Rulesets and rules](../docs/Usage.md#rulesets-and-rules) and
 [Rule selection](../docs/Advanced.md#rule-selection).
