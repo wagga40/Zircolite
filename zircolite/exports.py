@@ -1,10 +1,11 @@
-"""Row exports of the shipped templates, rendered without Jinja.
+"""Row and SARIF exports of the shipped templates, rendered without Jinja.
 
-The NDJSON, Splunk, ELK, Zinc and Timesketch templates print one JSON object
-per match. The command line renders them where the matches are, as a result
-sink of every working database, process workers included, so this module needs
-only the standard library and orjson. The main process then copies the parts
-into each destination; library callers render their results in one go.
+The NDJSON, Splunk, ELK, Zinc, Timesketch and SARIF templates are rendered
+where the matches are, as a result sink of every working database, process
+workers included, so this module needs only the standard library and orjson.
+The main process then copies (or moves, for single-part row exports) the parts
+into each destination, wrapping SARIF parts with the run header and rule
+summaries; library callers render their results in one go.
 """
 
 import os
@@ -12,6 +13,7 @@ import secrets
 import shutil
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -241,6 +243,16 @@ def _sarif_spooled_chunks(
     yield _SARIF_FOOTER
 
 
+def _apply_umask_mode(path: str | Path) -> None:
+    if os.name != "posix":
+        return
+    with suppress(OSError):
+        # Briefly narrow rather than widen the process-wide mask while reading it.
+        current = os.umask(0o077)
+        os.umask(current)
+        os.chmod(path, 0o666 & ~current)
+
+
 def write_spooled(
     destination: str,
     files: Iterable[str],
@@ -275,6 +287,7 @@ def write_spooled(
     if move and len(paths) == 1 and not append and not target.exists():
         try:
             os.replace(paths[0], target)
+            _apply_umask_mode(target)
             if progress is not None:
                 progress(total, total)
             return

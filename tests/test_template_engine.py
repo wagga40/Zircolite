@@ -1188,8 +1188,17 @@ class TestBuiltinSarifAndStreaming:
         part_inode = part_path.stat().st_ino
         dest = tmp_path / "moved.jsonl"
         progress = []
-        write_spooled(str(dest), [str(part_path)], False, lambda d, t: progress.append((d, t)),
-                      kind="ndjson", move=True)
+        previous_umask = os.umask(0o027) if os.name == "posix" else None
+        try:
+            write_spooled(str(dest), [str(part_path)], False, lambda d, t: progress.append((d, t)),
+                          kind="ndjson", move=True)
+            if os.name == "posix":
+                reference = tmp_path / "reference.jsonl"
+                reference.write_bytes(b"")
+                assert stat.S_IMODE(dest.stat().st_mode) == stat.S_IMODE(reference.stat().st_mode) == 0o640
+        finally:
+            if previous_umask is not None:
+                os.umask(previous_umask)
         assert not part_path.exists()
         assert dest.stat().st_ino == part_inode
         assert progress == [(dest.stat().st_size, dest.stat().st_size)]

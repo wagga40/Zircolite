@@ -147,9 +147,10 @@ def _sigma_files_in_dir(directory: Path) -> list[Path]:
     for root, _dirs, names in os.walk(directory):
         root_path = Path(root)
         for name in names:
-            if name.endswith(".yml"):
+            norm = os.path.normcase(name)
+            if norm.endswith(".yml"):
                 yml_files.append(root_path / name)
-            elif name.endswith(".yaml"):
+            elif norm.endswith(".yaml"):
                 yaml_files.append(root_path / name)
     yml_files.sort()
     yaml_files.sort()
@@ -249,7 +250,7 @@ class RulesUpdater:
 
         self._ensure_staging()
         with progress:
-            task_id = progress.add_task(f"Downloading {self.tempFile}", total=total)
+            task_id = progress.add_task(f"Downloading {Path(self.tempFile).name}", total=total)
             with open(self.tempFile, 'wb') as file:
                 for data in resp.iter_content(chunk_size=65536):
                     size = file.write(data)
