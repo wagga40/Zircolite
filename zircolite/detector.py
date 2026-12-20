@@ -519,22 +519,25 @@ class LogTypeDetector:
         except Exception:
             return False
 
-    def _sevenzip_sample(self, file_path: Path) -> bytes:
-        """First bytes of the archive's first member, empty when unreadable.
+    def _sevenzip_inspect(self, file_path: Path) -> tuple[str, bytes]:
+        """Resolve the first member's extension and leading bytes in one open.
 
-        The import is guarded separately for the same reason as in
-        :meth:`_sevenzip_inner_extension`.
+        The import is guarded separately from the archive read on purpose:
+        naming ``PasswordRequired`` in an except clause that the import itself
+        can reach makes a missing py7zr raise ``UnboundLocalError`` out of the
+        handler, where no later clause catches it.
 
         Only :attr:`SAMPLE_BYTES` are kept, and decompression is aborted as
         soon as they are in hand. Extracting the whole member first would
         let a small archive of highly compressible data (a few KB that
         expand to many GB) exhaust memory before detection even starts.
         """
+        fallback = Path(file_path.stem).suffix.lower()
         try:
             import py7zr
             from py7zr.exceptions import PasswordRequired
         except ImportError:
-            return b""
+            return fallback, b""
 
         limit = self.SAMPLE_BYTES
 
@@ -577,13 +580,15 @@ class LogTypeDetector:
                 return self.writer
 
         factory = _SampleFactory()
+        base_ext = fallback
         try:
             with py7zr.SevenZipFile(
                 file_path, "r", password=self._archive_password
             ) as szf:
                 names = sevenzip_members(szf)
                 if not names:
-                    return b""
+                    return fallback, b""
+                base_ext = Path(names[0]).suffix.lower()
                 szf.extract(path=None, targets=[names[0]], factory=factory)  # type: ignore[arg-type]
         except _SampleComplete:
             pass
@@ -592,11 +597,15 @@ class LogTypeDetector:
         except Exception:
             if self._sevenzip_password_refused(file_path):
                 raise ValueError(ARCHIVE_PASSWORD_ERROR_MESSAGE) from None
-            # A damaged archive: detection works from the file name.
-            return b""
+            # A damaged archive: detection works from the member or file name.
+            return base_ext, b""
         if factory.writer is None:
-            return b""
-        return bytes(factory.writer.data)
+            return base_ext, b""
+        return base_ext, bytes(factory.writer.data)
+
+    def _sevenzip_sample(self, file_path: Path) -> bytes:
+        """First bytes of the archive's first member, empty when unreadable."""
+        return self._sevenzip_inspect(file_path)[1]
 
     def _resolve_compressed(
         self, file_path: Path
@@ -614,32 +623,10 @@ class LogTypeDetector:
         if suffix not in COMPRESSED_SUFFIXES:
             return None
 
-        # Step 1: Resolve inner extension (from archive when openable, else from filename)
-        if suffix in (".gz", ".bz2"):
-            base_ext = Path(file_path.stem).suffix.lower()
-        elif suffix == ".zip":
-            try:
-                import zipfile
-
-                with zipfile.ZipFile(file_path, "r") as zf:
-                    members = [m for m in zf.namelist() if not m.endswith("/")]
-                    if members:
-                        base_ext = Path(members[0]).suffix.lower()
-                    else:
-                        base_ext = Path(file_path.stem).suffix.lower()
-            except Exception:
-                base_ext = Path(file_path.stem).suffix.lower()
-        elif suffix == ".7z":
-            base_ext = self._sevenzip_inner_extension(file_path)
-        else:
-            # Unreachable while COMPRESSED_SUFFIXES holds only the four handled
-            # above, but a new suffix must degrade to the filename rather than
-            # leave base_ext unbound.
-            base_ext = Path(file_path.stem).suffix.lower()
-
-        # Step 2: Decompress and sample (same password used for ZIP/7z)
+        # Resolve inner extension and sample bytes (opening each archive once)
         sample_bytes = b""
         if suffix == ".gz":
+            base_ext = Path(file_path.stem).suffix.lower()
             import gzip
 
             try:
@@ -648,6 +635,7 @@ class LogTypeDetector:
             except Exception:
                 pass
         elif suffix == ".bz2":
+            base_ext = Path(file_path.stem).suffix.lower()
             import bz2
 
             try:
@@ -656,6 +644,7 @@ class LogTypeDetector:
             except Exception:
                 pass
         elif suffix == ".zip":
+            base_ext = Path(file_path.stem).suffix.lower()
             try:
                 import zipfile
 
@@ -665,6 +654,7 @@ class LogTypeDetector:
                         if not m.endswith("/") and not m.startswith("__MACOSX/")
                     ]
                     if members:
+                        base_ext = Path(members[0]).suffix.lower()
                         # zf.open() streams: only the sample is decompressed
                         with zf.open(
                             members[0], pwd=self._archive_password_bytes()
@@ -681,7 +671,12 @@ class LogTypeDetector:
             except Exception:
                 pass
         elif suffix == ".7z":
-            sample_bytes = self._sevenzip_sample(file_path) or sample_bytes
+            base_ext, sample_bytes = self._sevenzip_inspect(file_path)
+        else:
+            # Unreachable while COMPRESSED_SUFFIXES holds only the four handled
+            # above, but a new suffix must degrade to the filename rather than
+            # leave base_ext unbound.
+            base_ext = Path(file_path.stem).suffix.lower()
 
         text = self._decode_sample(sample_bytes)
         lines = text.splitlines()[: self.SAMPLE_LINES]

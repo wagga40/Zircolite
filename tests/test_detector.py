@@ -2154,3 +2154,60 @@ class TestFindKeyForValueExactMode:
         assert LogTypeDetector._find_key_for_value(
             {"msg": self.EVENT["msg"]}, "2024-06-15T10:30:00Z"
         ) == "msg"
+
+
+class TestResolveCompressedSingleOpen:
+    """Archives open once and ignore macOS metadata when picking base_ext."""
+
+    def test_zip_macosx_entry_before_real_file(self, tmp_path):
+        import zipfile
+
+        archive = tmp_path / "bundle.zip"
+        payload = b'{"EventID": 4688, "CommandLine": "whoami"}\n'
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("__MACOSX/._foo.evtx", b"\x00\x05\x16\x07")
+            zf.writestr("real.json", payload)
+
+        real_zipfile = zipfile.ZipFile
+        opens = 0
+
+        def counting_zipfile(*args, **kwargs):
+            nonlocal opens
+            opens += 1
+            return real_zipfile(*args, **kwargs)
+
+        detector = LogTypeDetector()
+        with patch.object(zipfile, "ZipFile", side_effect=counting_zipfile):
+            resolved = detector._resolve_compressed(archive)
+
+        assert resolved is not None
+        base_ext, sample_bytes, _, _ = resolved
+        assert base_ext == ".json"
+        assert sample_bytes == payload
+        assert opens == 1
+
+    def test_7z_resolve_compressed_opens_once(self, tmp_path):
+        py7zr = pytest.importorskip("py7zr")
+
+        archive = tmp_path / "bundle.7z"
+        payload = b'{"EventID": 4688, "CommandLine": "whoami"}\n'
+        with py7zr.SevenZipFile(archive, "w") as szf:
+            szf.writestr(payload, "real.json")
+
+        real_sevenzip = py7zr.SevenZipFile
+        opens = 0
+
+        def counting_sevenzip(*args, **kwargs):
+            nonlocal opens
+            opens += 1
+            return real_sevenzip(*args, **kwargs)
+
+        detector = LogTypeDetector()
+        with patch.object(py7zr, "SevenZipFile", side_effect=counting_sevenzip):
+            resolved = detector._resolve_compressed(archive)
+
+        assert resolved is not None
+        base_ext, sample_bytes, _, _ = resolved
+        assert base_ext == ".json"
+        assert sample_bytes == payload
+        assert opens == 1

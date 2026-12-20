@@ -292,9 +292,16 @@ def _xml_document_stream(raw: Any) -> _XmlDocumentStream:
 
 
 def _field_path_plan(field_paths: tuple) -> dict:
-    """Group pre-split field paths by top-level key: {key: ((rest, path), ...)}."""
+    """Group pre-split field paths by top-level key: {key: ((rest, path), ...)}.
+
+    Drops ``path + ('#text',)`` only when ``path`` itself is also configured,
+    since ``_filter_value`` unwraps ``#text`` from dict values at ``path``.
+    """
+    path_set = set(field_paths)
     plan: dict[str, list] = {}
     for path in field_paths:
+        if len(path) > 1 and path[-1] == "#text" and path[:-1] in path_set:
+            continue
         plan.setdefault(path[0], []).append((path[1:], path))
     return {key: tuple(entries) for key, entries in plan.items()}
 
@@ -763,6 +770,7 @@ class StreamingEventProcessor:
     """
 
     __slots__ = (
+        "_alt_spelling_cols",
         "_batch_runs",
         # Event filter config (from the field-mappings config)
         "_channel_field_paths",
@@ -780,6 +788,7 @@ class StreamingEventProcessor:
         "_eventid_path_hint",
         "_events_filtered_count",
         "_events_time_filtered_count",
+        "_evtx_progress_path",
         "_failed_splits",
         "_failed_transforms",
         "_filter_all_sources",
@@ -800,17 +809,21 @@ class StreamingEventProcessor:
         "_last_insert_columns",
         "_last_insert_stmt",
         "_last_sorted_columns",
+        "_last_spelled_frozenset",
         "_last_stray",
         # Field path trie of the flattening kernel: key -> [dotted path,
-        # resolved (raw_name, mapped_key) or _EXCLUDED_SENTINEL, nested node]
+        # resolved (raw_name, mapped_key) or _EXCLUDED_SENTINEL, nested node,
+        # plain column, seen]
         "_path_trie",
         "_path_trie_entries",
+        "_real_fields_lower",
         "_records_read",
         "_reserved_field_seen",
         # Exclusion and mapping lookup for one field path
         "_resolve_path",
         # Leaf keys whose schema bookkeeping is already done (skip repeat work)
         "_seen_leaf_keys",
+        "_seen_real_keys",
         # INSERT statement and row getter per event key set (see _insert_shapes)
         "_shape_inserts",
         "_skipped_records",
@@ -819,6 +832,8 @@ class StreamingEventProcessor:
         # mapped or raw name is absent here take the ultra-fast leaf path.
         "_special_fields",
         "_spelled_groups",
+        "_spelling_cache",
+        "_spelling_tables_ready",
         "_time_after",
         "_time_before",
         # One-shot flag: warn once when --timefield value is absent from events
@@ -828,6 +843,7 @@ class StreamingEventProcessor:
         "_timestamp_detection_fields",
         "_transform_func_cache",
         "_transforms_baked",
+        "_verified_columns",
         "aliases",
         # Archive password for encrypted zip/7z files
         "archive_password",
@@ -921,6 +937,7 @@ class StreamingEventProcessor:
         self._had_parse_error = False
         self._input: Any = None
         self._input_total = 0
+        self._evtx_progress_path: str | None = None
         self._records_read = 0
         # Pre-compute filtering enabled flag (avoids repeated checks in hot loop)
         self._filtering_enabled = event_filter is not None and event_filter.is_enabled
@@ -939,6 +956,9 @@ class StreamingEventProcessor:
         # Leaf keys already passed through schema bookkeeping. Shares the
         # lifetime of discovered_fields (never cleared mid-instance).
         self._seen_leaf_keys: set = set()
+        # Non-split (real) fields seen across events; never cleared on trie reset.
+        self._real_fields_lower: set[str] = set()
+        self._seen_real_keys: set[str] = set()
 
         # Event-filter path hints (populated lazily during streaming)
         self._channel_path_hint: tuple | None = None
@@ -956,8 +976,15 @@ class StreamingEventProcessor:
         )
         # Lower-cased column name -> the spelling the column was created with
         self._column_spellings: dict[str, str] = {}
+        # Exact-case keys verified present in _db_columns, and those differing from canonical spelling
+        self._verified_columns: set[str] = set()
+        self._alt_spelling_cols: set[str] = set()
+        # Persistent spelling-ID cache and table-existence flag for record_spellings
+        self._spelling_cache: dict[tuple[str, ...], int] = {}
+        self._spelling_tables_ready = False
         # (column spelling, batch spellings) for each column a batch spells otherwise
         self._spelled_groups: tuple[tuple[str, tuple[str, ...]], ...] = ()
+        self._last_spelled_frozenset: frozenset = frozenset()
         self._last_insert_stmt: str | None = None  # Cached INSERT statement
         self._last_insert_columns: tuple | None = (
             None  # Columns used in cached statement (as tuple for comparison)
@@ -1337,6 +1364,14 @@ class StreamingEventProcessor:
 
         return None
 
+    def _is_filter_active(self) -> bool:
+        """Whether early channel/eventID filtering applies to the current input."""
+        return (
+            self._filtering_enabled
+            and self.event_filter is not None
+            and (self._filter_all_sources or self.chosen_input not in _NON_WINDOWS_INPUTS)
+        )
+
     def _should_process_event(self, event_dict: dict) -> bool:
         """
         Check if an event should be processed based on the event filter.
@@ -1536,7 +1571,15 @@ class StreamingEventProcessor:
         """How far the file being read is, as ``(done, total)``; ``(0, 0)`` when unknown."""
         total = self._input_total
         if not total:
-            return 0, 0
+            path = self._evtx_progress_path
+            if path is None:
+                return 0, 0
+            from .parallel import evtx_record_count
+
+            self._evtx_progress_path = None
+            total = self._input_total = evtx_record_count(path)
+            if not total:
+                return 0, 0
         handle = self._input
         if handle is None:
             return min(self._records_read, total), total
@@ -1596,16 +1639,20 @@ class StreamingEventProcessor:
             source: Any = slice_source if slice_source is not None else path_to_parse
             parser = (parser_cls(source, number_of_threads=self.evtx_threads)
                       if self.evtx_threads is not None else parser_cls(source))
-            flatten = self._flatten_event  # Local reference for speed
+            fulltext = self.fulltext_capture
+            flatten_event = self._flatten_event
+            flatten_impl = self._flatten_impl
             json_loads = json.loads
+            filter_active = self._is_filter_active()
             should_process = self._should_process_event  # Local reference for speed
             # Row IDs past a slice's bound would repeat the next slice's.
             bound = None
             if isinstance(evtx_file, EvtxSlice):
                 self._input_total = bound = evtx_file.records
+                self._evtx_progress_path = None
             else:
-                from .parallel import evtx_record_count
-                self._input_total = evtx_record_count(path_to_parse)
+                self._input_total = 0
+                self._evtx_progress_path = path_to_parse
 
             for record in parser.records_json():
                 self._records_read += 1
@@ -1625,10 +1672,14 @@ class StreamingEventProcessor:
                     event_dict = json_loads(raw_data)
 
                     # Early filter check before expensive flattening
-                    if not should_process(event_dict):
+                    if filter_active and not should_process(event_dict):
                         continue
 
-                    flattened = flatten(event_dict, filename)
+                    flattened = (
+                        flatten_event(event_dict, filename)
+                        if fulltext
+                        else flatten_impl(self, event_dict, filename)
+                    )
                     if flattened:
                         yield flattened
                 except Exception as e:
@@ -1660,6 +1711,7 @@ class StreamingEventProcessor:
                 "recovered events before the error were kept (use [cyan]--strict[/] to abort on parse errors)[/]"
             )
         finally:
+            self._evtx_progress_path = None
             if slice_source is not None:
                 slice_source.close()
             if tmp_path and os.path.exists(tmp_path):
@@ -1674,7 +1726,10 @@ class StreamingEventProcessor:
         per event instead of losing the whole file to one bad element.
         """
         filename = os.path.basename(json_file)
-        flatten = self._flatten_event  # Local reference
+        fulltext = self.fulltext_capture
+        flatten_event = self._flatten_event
+        flatten_impl = self._flatten_impl
+        filter_active = self._is_filter_active()
         should_process = self._should_process_event  # Local reference
 
         with open_maybe_compressed(json_file, password=self.archive_password) as f:
@@ -1688,9 +1743,13 @@ class StreamingEventProcessor:
                 try:
                     event_dict = json.loads(line)
                     # Early filter check before expensive flattening
-                    if not should_process(event_dict):
+                    if filter_active and not should_process(event_dict):
                         continue
-                    flattened = flatten(event_dict, filename)
+                    flattened = (
+                        flatten_event(event_dict, filename)
+                        if fulltext
+                        else flatten_impl(self, event_dict, filename)
+                    )
                     if flattened:
                         yield flattened
                 except Exception as exc:
@@ -1707,7 +1766,10 @@ class StreamingEventProcessor:
         _fh = None
         try:
             filename = Path(xml_file).name
-            flatten = self._flatten_event  # Local reference
+            fulltext = self.fulltext_capture
+            flatten_event = self._flatten_event
+            flatten_impl = self._flatten_impl
+            filter_active = self._is_filter_active()
             should_process = self._should_process_event  # Local reference
             xml_to_dict = extractor.xml_to_dict
 
@@ -1733,13 +1795,17 @@ class StreamingEventProcessor:
                         event_dict = xml_to_dict(elem, ns)
                         if event_dict:
                             # Early filter check before expensive flattening
-                            if not should_process(event_dict):
+                            if filter_active and not should_process(event_dict):
                                 elem.clear()
                                 while elem.getprevious() is not None:
                                     del elem.getparent()[0]
                                 continue
 
-                            flattened = flatten(event_dict, filename)
+                            flattened = (
+                                flatten_event(event_dict, filename)
+                                if fulltext
+                                else flatten_impl(self, event_dict, filename)
+                            )
                             if flattened:
                                 yield flattened
                     except Exception as exc:
@@ -1775,7 +1841,10 @@ class StreamingEventProcessor:
         in the converter and the wording of the error.
         """
         filename = Path(log_file).name
-        flatten = self._flatten_event  # Local reference
+        fulltext = self.fulltext_capture
+        flatten_event = self._flatten_event
+        flatten_impl = self._flatten_impl
+        filter_active = self._is_filter_active()
         should_process = self._should_process_event  # Local reference
 
         with open_maybe_compressed(
@@ -1800,9 +1869,13 @@ class StreamingEventProcessor:
                         )
                         continue
                     # Early filter check before expensive flattening
-                    if not should_process(event_dict):
+                    if filter_active and not should_process(event_dict):
                         continue
-                    flattened = flatten(event_dict, filename)
+                    flattened = (
+                        flatten_event(event_dict, filename)
+                        if fulltext
+                        else flatten_impl(self, event_dict, filename)
+                    )
                     if flattened:
                         yield flattened
                 except Exception as exc:
@@ -1837,7 +1910,10 @@ class StreamingEventProcessor:
         pipe separated exports are not collapsed into a single column.
         """
         filename = os.path.basename(csv_file)
-        flatten = self._flatten_event  # Local reference
+        fulltext = self.fulltext_capture
+        flatten_event = self._flatten_event
+        flatten_impl = self._flatten_impl
+        filter_active = self._is_filter_active()
         should_process = self._should_process_event  # Local reference
         encoding = getattr(
             self.args_config, "logs_encoding", None
@@ -1864,11 +1940,16 @@ class StreamingEventProcessor:
             for row in reader:
                 try:
                     # CSV rows are already flat dicts, check filter on them directly
-                    if not should_process(row):
+                    if filter_active and not should_process(row):
                         continue
                     # CSV has no way to write "present but empty": an empty
                     # cell is a field the row does not carry.
-                    flattened = flatten({k: v for k, v in row.items() if v != ""}, filename)
+                    row_data = {k: v for k, v in row.items() if v != ""}
+                    flattened = (
+                        flatten_event(row_data, filename)
+                        if fulltext
+                        else flatten_impl(self, row_data, filename)
+                    )
                     if flattened:
                         yield flattened
                 except Exception as exc:
@@ -1889,7 +1970,10 @@ class StreamingEventProcessor:
         from lxml import etree  # type: ignore[attr-defined]
 
         filename = Path(log_file).name
-        flatten = self._flatten_event  # Local reference
+        fulltext = self.fulltext_capture
+        flatten_event = self._flatten_event
+        flatten_impl = self._flatten_impl
+        filter_active = self._is_filter_active()
         should_process = self._should_process_event  # Local reference
         xml_to_dict = extractor.xml_to_dict
 
@@ -1921,9 +2005,13 @@ class StreamingEventProcessor:
                     event_dict = xml_to_dict(event, ns)
                     if event_dict:
                         # Early filter check before expensive flattening
-                        if not should_process(event_dict):
+                        if filter_active and not should_process(event_dict):
                             continue
-                        flattened = flatten(event_dict, filename)
+                        flattened = (
+                            flatten_event(event_dict, filename)
+                            if fulltext
+                            else flatten_impl(self, event_dict, filename)
+                        )
                         if flattened:
                             yield flattened
                 except Exception as exc:
@@ -1943,31 +2031,29 @@ class StreamingEventProcessor:
         incomplete arrays even after yielding their valid prefix.
         """
         filename = os.path.basename(json_file)
-        flatten = self._flatten_event  # Local reference
+        fulltext = self.fulltext_capture
+        flatten_event = self._flatten_event
+        flatten_impl = self._flatten_impl
+        filter_active = self._is_filter_active()
         should_process = self._should_process_event  # Local reference
-
-        def process_one(event_dict: dict) -> dict | None:
-            """Filter and flatten one event, isolating per-event failures.
-
-            Without this, a single malformed event aborts the rest of the
-            file instead of being skipped like the other readers do.
-            """
-            try:
-                if not should_process(event_dict):
-                    return None
-                return flatten(event_dict, filename)
-            except Exception as exc:
-                self._note_skipped_record(json_file, exc)
-                return None
 
         with open_maybe_compressed(json_file, password=self.archive_password) as source:
             from .jsonstream import iter_json_array
 
             self._track_input(source)
             for event_dict in iter_json_array(source):
-                flattened = process_one(event_dict)
-                if flattened:
-                    yield flattened
+                try:
+                    if filter_active and not should_process(event_dict):
+                        continue
+                    flattened = (
+                        flatten_event(event_dict, filename)
+                        if fulltext
+                        else flatten_impl(self, event_dict, filename)
+                    )
+                    if flattened:
+                        yield flattened
+                except Exception as exc:
+                    self._note_skipped_record(json_file, exc)
 
     def process_file_streaming(
         self,
@@ -1998,6 +2084,7 @@ class StreamingEventProcessor:
         self._had_parse_error = False
         self._input = None
         self._input_total = self._records_read = 0
+        self._evtx_progress_path = None
 
         # Dispatch to the appropriate stream method
         spec = format_by_name(input_type)
@@ -2102,6 +2189,7 @@ class StreamingEventProcessor:
             cursor.close()
             self._input = None
             self._input_total = 0
+            self._evtx_progress_path = None
 
     def _insert_batch(self, db_connection, cursor, batch: list[dict]):
         """Insert a batch of events into the database with dynamic schema handling.
@@ -2113,6 +2201,17 @@ class StreamingEventProcessor:
             return
 
         all_columns_frozen, runs = self._batch_runs(batch)
+
+        if all_columns_frozen <= self._verified_columns:
+            if all_columns_frozen.isdisjoint(self._alt_spelling_cols):
+                self._insert_shapes(db_connection, cursor, runs, len(batch), [])
+                return
+            if all_columns_frozen != self._last_spelled_frozenset:
+                self._last_spelled_frozenset = all_columns_frozen
+                self._spelled_groups = self._spelling_groups(all_columns_frozen)
+            spelled = self._spelled_rows(batch, runs)
+            self._insert_shapes(db_connection, cursor, runs, len(batch), spelled)
+            return
 
         # Cache sorted columns – only re-sort when the column set changes.
         # Case-variant duplicates (e.g. EventID/eventid) are collapsed here
@@ -2131,8 +2230,17 @@ class StreamingEventProcessor:
         schema_changed = self._ensure_columns_exist_cached(
             db_connection, cursor, all_columns
         )
+        db_columns = self._db_columns or set()
+        spellings = self._column_spellings
+        verified = self._verified_columns
+        alt_cols = self._alt_spelling_cols
+        for col in all_columns_frozen:
+            col_lower = col.lower()
+            if col_lower in db_columns:
+                verified.add(col)
+                if col != spellings[col_lower]:
+                    alt_cols.add(col)
         if columns_changed:
-            db_columns = self._db_columns or set()
             # Without a column of its own, the name would write row_id itself.
             stray = frozenset(col for col in all_columns if col.lower() in _ROWID_ALIASES and col.lower() not in db_columns)
             if stray:
@@ -2140,7 +2248,11 @@ class StreamingEventProcessor:
                 self._last_sorted_columns = all_columns
             self._last_stray = stray
             self._spelled_groups = self._spelling_groups(all_columns_frozen)
-        spelled = self._spelled_rows(batch)
+            self._last_spelled_frozenset = all_columns_frozen
+        elif schema_changed or all_columns_frozen != self._last_spelled_frozenset:
+            self._spelled_groups = self._spelling_groups(all_columns_frozen)
+            self._last_spelled_frozenset = all_columns_frozen
+        spelled = self._spelled_rows(batch, runs)
 
         if not self._last_stray:
             # Insert each run of events that share their keys with only those
@@ -2175,10 +2287,21 @@ class StreamingEventProcessor:
             if spelled:
                 # Appended rows take consecutive IDs, so the batch ends at the largest.
                 last_row_id = cursor.execute("SELECT max(row_id) FROM logs").fetchone()[0]
-                record_spellings(cursor, last_row_id - len(rows) + 1, spelled)
+                record_spellings(
+                    cursor,
+                    last_row_id - len(rows) + 1,
+                    spelled,
+                    spelling_cache=self._spelling_cache,
+                    tables_ready=self._spelling_tables_ready,
+                )
+                self._spelling_tables_ready = True
             db_connection.execute("COMMIT")
         except Exception as e:
             db_connection.execute("ROLLBACK")
+            self._verified_columns.clear()
+            self._alt_spelling_cols.clear()
+            self._spelling_cache.clear()
+            self._spelling_tables_ready = False
             self.logger.debug(f"Batch insert error: {e}")
             raise
 
@@ -2194,6 +2317,7 @@ class StreamingEventProcessor:
         try:
             db_connection.execute("BEGIN TRANSACTION")
             executemany = cursor.executemany
+            execute = cursor.execute
             for key_set, events in runs:
                 shape = shapes.get(key_set)
                 if shape is None:
@@ -2220,15 +2344,42 @@ class StreamingEventProcessor:
                         shapes.clear()
                     shapes[key_set] = shape
                 statement, getter, keys_used, sources = shape
-                executemany(statement, map(getter, events))
-                if self.sources_by_shape is not None:
-                    self._note_sources(keys_used, map(sources, events))
+                if len(events) == 1:
+                    event = events[0]
+                    execute(statement, getter(event))
+                    if self.sources_by_shape is not None:
+                        pair = sources(event)
+                        shapes_map = self.sources_by_shape
+                        pairs = shapes_map.setdefault(keys_used, set())
+                        try:
+                            if pair not in pairs:
+                                pairs.add(pair)
+                        except TypeError:
+                            self.sources_by_shape = None
+                        else:
+                            if len(pairs) > _MAX_SOURCES_PER_SHAPE or len(shapes_map) > _MAX_SOURCE_SHAPES:
+                                self.sources_by_shape = None
+                else:
+                    executemany(statement, map(getter, events))
+                    if self.sources_by_shape is not None:
+                        self._note_sources(keys_used, map(sources, events))
             if spelled:
                 last_row_id = cursor.execute("SELECT max(row_id) FROM logs").fetchone()[0]
-                record_spellings(cursor, last_row_id - size + 1, spelled)
+                record_spellings(
+                    cursor,
+                    last_row_id - size + 1,
+                    spelled,
+                    spelling_cache=self._spelling_cache,
+                    tables_ready=self._spelling_tables_ready,
+                )
+                self._spelling_tables_ready = True
             db_connection.execute("COMMIT")
         except Exception as e:
             db_connection.execute("ROLLBACK")
+            self._verified_columns.clear()
+            self._alt_spelling_cols.clear()
+            self._spelling_cache.clear()
+            self._spelling_tables_ready = False
             self.logger.debug(f"Batch insert error: {e}")
             raise
 
@@ -2277,37 +2428,98 @@ class StreamingEventProcessor:
             if lower in spellings and any(key != spellings[lower] for key in keys)
         )
 
-    def _spelled_rows(self, batch: list[dict]) -> list[tuple[int, tuple[str, ...]]]:
+    def _spelled_rows(
+        self,
+        batch: list[dict],
+        runs: list[tuple[frozenset[str], list[dict]]] | None = None,
+    ) -> list[tuple[int, tuple[str, ...]]]:
         """``(position, spellings)`` for events whose stored fields differ from their columns."""
         groups = self._spelled_groups
         if not groups:
             return []
+        if runs is None:
+            spelled = []
+            for position, event in enumerate(batch):
+                names = []
+                for column, keys in groups:
+                    present = [key for key in keys if event.get(key) is not None]
+                    if not present:
+                        continue
+                    # An event carrying both spellings keeps the value _build_rows
+                    # stores, the first that is not empty, and that key's spelling with it.
+                    if len(present) == 1:
+                        stored = present[0]
+                    else:
+                        ordered = [key for key in event if key in present]
+                        stored = next((key for key in ordered if event[key] != ""), ordered[0])
+                    if stored != column:
+                        names.append(stored)
+                if names:
+                    spelled.append((position, tuple(names)))
+            return spelled
+
+        fast_non_null = (None in self.useless_values) and not self._transforms_baked
         spelled = []
-        for position, event in enumerate(batch):
-            names = []
+        offset = 0
+        for key_set, events in runs:
+            # Preserve groups order so field_spellings tuples stay canonical.
+            active: list[tuple[str | None, str, tuple[str, ...]]] = []
+            fixed_names: list[str] = []
+            needs_scan = False
             for column, keys in groups:
-                present = [key for key in keys if event.get(key) is not None]
-                if not present:
+                in_run = tuple(key for key in keys if key in key_set)
+                if not in_run:
                     continue
-                # An event carrying both spellings keeps the value _build_rows
-                # stores, the first that is not empty, and that key's spelling with it.
-                if len(present) == 1:
-                    stored = present[0]
+                if len(in_run) == 1:
+                    only = in_run[0]
+                    if only == column:
+                        continue
+                    if fast_non_null:
+                        active.append((only, column, in_run))
+                        fixed_names.append(only)
+                        continue
+                    active.append((None, column, in_run))
+                    needs_scan = True
                 else:
-                    ordered = [key for key in event if key in present]
-                    stored = next((key for key in ordered if event[key] != ""), ordered[0])
-                if stored != column:
-                    names.append(stored)
-            if names:
-                spelled.append((position, tuple(names)))
+                    active.append((None, column, in_run))
+                    needs_scan = True
+            if not active:
+                offset += len(events)
+                continue
+            if not needs_scan:
+                names_tuple = tuple(fixed_names)
+                spelled.extend((pos, names_tuple) for pos in range(offset, offset + len(events)))
+                offset += len(events)
+                continue
+            for i, event in enumerate(events):
+                names = []
+                for fixed, column, keys in active:
+                    if fixed is not None:
+                        names.append(fixed)
+                        continue
+                    present = [key for key in keys if event.get(key) is not None]
+                    if not present:
+                        continue
+                    if len(present) == 1:
+                        stored = present[0]
+                    else:
+                        ordered = [key for key in event if key in present]
+                        stored = next((key for key in ordered if event[key] != ""), ordered[0])
+                    if stored != column:
+                        names.append(stored)
+                if names:
+                    spelled.append((offset + i, tuple(names)))
+            offset += len(events)
         return spelled
 
     def _read_columns(self, cursor) -> set:
-        """Refresh both column caches from the table itself."""
+        """Refresh column caches from the table itself."""
         cursor.execute("PRAGMA table_info(logs)")
         names = [row[1] for row in cursor.fetchall()]
         self._column_spellings = {name.lower(): name for name in names}
         self._db_columns = set(self._column_spellings)
+        self._verified_columns.clear()
+        self._alt_spelling_cols.clear()
         return self._db_columns
 
     def _ensure_columns_exist_cached(
@@ -2367,6 +2579,10 @@ class StreamingEventProcessor:
             self._last_insert_columns = None
             self._last_column_frozenset = frozenset()
             self._last_sorted_columns = ()
+            self._last_spelled_frozenset = frozenset()
+            self._spelled_groups = ()
+            self._spelling_cache.clear()
+            self._spelling_tables_ready = False
         except Exception as e:
             self.logger.error(f"[error]    [-] Error creating initial table: {literal(e)}[/]")
             raise

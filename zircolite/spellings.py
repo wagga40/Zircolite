@@ -18,18 +18,24 @@ from pyroaring import BitMap64
 _UNSIGNED = (1 << 64) - 1
 
 
-def record_spellings(cursor: sqlite3.Cursor, first_row_id: int,
-                     spelled: list[tuple[int, tuple[str, ...]]]) -> None:
+def record_spellings(
+    cursor: sqlite3.Cursor,
+    first_row_id: int,
+    spelled: list[tuple[int, tuple[str, ...]]],
+    spelling_cache: dict[tuple[str, ...], int] | None = None,
+    tables_ready: bool = False,
+) -> None:
     """Record the spellings of rows just inserted from ``first_row_id`` onward.
 
     ``spelled`` holds ``(position in the batch, spellings)`` pairs. Run it in
     the batch's transaction: a batch that rolls back must take its record too.
     """
-    cursor.execute("CREATE TABLE IF NOT EXISTS field_spellings "
-                   "(id INTEGER PRIMARY KEY, names TEXT NOT NULL UNIQUE)")
-    cursor.execute("CREATE TABLE IF NOT EXISTS logs_spelling "
-                   "(row_id INTEGER PRIMARY KEY, spelling INTEGER NOT NULL)")
-    ids: dict[tuple[str, ...], int] = {}
+    if not tables_ready:
+        cursor.execute("CREATE TABLE IF NOT EXISTS field_spellings "
+                       "(id INTEGER PRIMARY KEY, names TEXT NOT NULL UNIQUE)")
+        cursor.execute("CREATE TABLE IF NOT EXISTS logs_spelling "
+                       "(row_id INTEGER PRIMARY KEY, spelling INTEGER NOT NULL)")
+    ids: dict[tuple[str, ...], int] = spelling_cache if spelling_cache is not None else {}
     rows = []
     for position, names in spelled:
         spelling = ids.get(names)
@@ -80,11 +86,12 @@ class FieldSpellings:
         if len(tables) == 2:
             names = {spelling: orjson.loads(text)
                      for spelling, text in connection.execute("SELECT id, names FROM field_spellings")}
-            rows: dict[int, list[int]] = {spelling: [] for spelling in names}
+            rows: dict[int, BitMap64] = {spelling: BitMap64() for spelling in names}
             for row_id, spelling in connection.execute("SELECT row_id, spelling FROM logs_spelling"):
-                if spelling in rows:
-                    rows[spelling].append(row_id & _UNSIGNED)
-            recorded = [(BitMap64(rows[spelling]), {name.lower(): name for name in names[spelling]})
+                bitmap = rows.get(spelling)
+                if bitmap is not None:
+                    bitmap.add(row_id & _UNSIGNED)
+            recorded = [(rows[spelling], {name.lower(): name for name in names[spelling]})
                         for spelling in names]
         time_column = None
         if time_field:

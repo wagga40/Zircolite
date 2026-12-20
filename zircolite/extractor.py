@@ -9,7 +9,6 @@ processor for the formats that need conversion before flattening:
 - XML events (EVTX exports, EVTXtract output)
 """
 
-import contextlib
 import logging
 import re
 import time
@@ -57,6 +56,31 @@ def _strip_quotes(value: str) -> str:
     if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
         return value[1:-1]
     return value
+
+
+_INT_START_CHARS = "0123456789+- \t\r\n"
+
+
+def _clean_tag(tag: str) -> str:
+    """Remove any namespace from an XML tag, not only the Event one.
+
+    UserData payloads declare their own, e.g. <LogFileCleared
+    xmlns="http://manifests.microsoft.com/win/2004/08/windows/eventlog">,
+    and the EVTX parser drops it from field names too.
+    """
+    return tag.split("}", 1)[1] if tag.startswith("{") else tag
+
+
+def _element_text(elem: Any) -> str | None:
+    """Include field text following comments and processing instructions."""
+    if not len(elem):
+        return elem.text
+    parts = [elem.text] if elem.text is not None else []
+    parts.extend(
+        sub.tail for sub in elem
+        if not isinstance(sub.tag, str) and sub.tail
+    )
+    return "".join(parts) if parts else None
 
 
 class EvtxExtractor:
@@ -170,25 +194,9 @@ class EvtxExtractor:
         ns: str = "http://schemas.microsoft.com/win/2004/08/events/event",
     ) -> dict[str, Any]:
         """Convert XML event to dictionary structure."""
-        def clean_tag(tag: str) -> str:
-            """Remove any namespace from an XML tag, not only the Event one.
-
-            UserData payloads declare their own, e.g. <LogFileCleared
-            xmlns="http://manifests.microsoft.com/win/2004/08/windows/eventlog">,
-            and the EVTX parser drops it from field names too.
-            """
-            return tag.split("}", 1)[1] if tag.startswith("{") else tag
-
-        def element_text(elem: Any) -> str | None:
-            """Include field text following comments and processing instructions."""
-            if not len(elem):
-                return elem.text
-            parts = [elem.text] if elem.text is not None else []
-            parts.extend(
-                sub.tail for sub in elem
-                if not isinstance(sub.tag, str) and sub.tail
-            )
-            return "".join(parts) if parts else None
+        clean_tag = _clean_tag
+        element_text = _element_text
+        int_start_chars = _INT_START_CHARS
 
         child: dict[str, Any] = {"#attributes": {"xmlns": ns}}
         for appt in event_root:
@@ -204,11 +212,18 @@ class EvtxExtractor:
                 cleaned_tag = clean_tag(elem.tag)
                 raw_text = element_text(elem)
                 text: Any = raw_text or ""
-                if raw_text and node_name == "System":
+                if (
+                    node_name == "System"
+                    and raw_text
+                    and raw_text[0] in int_start_chars
+                    and not raw_text.startswith(("0x", "0X"))
+                ):
                     # Numeric conversion is limited to System fields: EventData
                     # values stay strings, consistent with the EVTX/JSON paths.
-                    with contextlib.suppress(Exception):
+                    try:  # noqa: SIM105 -- avoid per-element context manager overhead
                         text = int(raw_text)
+                    except ValueError:
+                        pass
                 if cleaned_tag == "Data":
                     child_node = elem.get("Name")
                     if child_node is None:
@@ -221,7 +236,7 @@ class EvtxExtractor:
                 elif cleaned_tag == "Qualifiers":
                     child_node = cleaned_tag
                     text = raw_text
-                elif any(isinstance(sub.tag, str) for sub in elem):
+                elif len(elem) and any(isinstance(sub.tag, str) for sub in elem):
                     # Container element (e.g. UserData payloads): flatten one
                     # level of grandchildren. Annotations alone do not make a
                     # value element a container.

@@ -383,6 +383,25 @@ def test_event_filter_values_agree_on_both_backends():
     assert python_kernel.event_filter_values(events[8], plans[0], None, plans[1], None)[::2] == (None, None)
 
 
+def test_split_then_real_field_collision_matches_on_both_backends():
+    """Real fields arriving after a split field of the same name still win on collision."""
+    native("zircolite._flatten_native")
+    events = [
+        {"Event": {"EventData": {"Hashes": "MD5=split1,SHA256=s1"}}},
+        {"Event": {"EventData": {"MD5": "real2", "Hashes": "MD5=split2,SHA256=s2"}}},
+        {"Event": {"EventData": {"Hashes": "MD5=split3"}}},
+        {"Event": {"EventData": {"Hashes": "md5=split4", "MD5": "real4"}}},
+    ]
+    args = argparse.Namespace(all_transforms=False, transform_categories=None)
+    outputs = []
+    for backend in ("python", "cython"):
+        processor = StreamingEventProcessor(CONFIG, args, ProcessingConfig(flatten_backend=backend))
+        outputs.append([processor._flatten_event(deepcopy(event), "f.json") for event in events])
+    assert outputs[0] == outputs[1]
+    assert [row["MD5"] for row in outputs[0]] == ["split1", "real2", "split3", "real4"]
+    assert [row["SHA256"] for row in outputs[0][:2]] == ["s1", "s2"]
+
+
 class ReferenceAutomaton:
     """Independent primitives for testing candidate logic without native wheels."""
     def __init__(self):

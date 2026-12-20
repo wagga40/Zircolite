@@ -40,6 +40,26 @@ class _PrefixedReader:
         return data + self.source.read(size - len(data))
 
 
+def _convert_decimals_inplace(root: dict[Any, Any]) -> dict[Any, Any]:
+    """Convert Decimal values to float in place without copying containers."""
+    stack: list[Any] = [root]
+    while stack:
+        container = stack.pop()
+        if isinstance(container, dict):
+            for key, value in container.items():
+                if isinstance(value, Decimal):
+                    container[key] = float(value)
+                elif isinstance(value, (dict, list)):
+                    stack.append(value)
+        else:
+            for idx, value in enumerate(container):
+                if isinstance(value, Decimal):
+                    container[idx] = float(value)
+                elif isinstance(value, (dict, list)):
+                    stack.append(value)
+    return root
+
+
 def _float_values(value):
     """ijson's Decimal default preserves large ints; SQLite expects floats."""
     if isinstance(value, Decimal):
@@ -73,40 +93,51 @@ def iter_json_array(source):
         # Avoid use_float=True: some C backends then overflow on uint64 values.
         for item in parser.items(reader, "item", use_float=False):
             if isinstance(item, dict):
-                yield _float_values(item)
+                yield _convert_decimals_inplace(item)
         return
     yield from _iter_stdlib(reader)
+
+
+_WS = frozenset(" \t\r\n")
 
 
 def _iter_stdlib(source):
     decoder = json.JSONDecoder(parse_constant=lambda value: _invalid(value))
     utf8 = codecs.getincrementaldecoder("utf-8")()
     buffer = ""
+    pos = 0
     eof = False
     state = "start"
+    ws = _WS
     while True:
-        buffer = buffer.lstrip(" \t\r\n")
+        buf_len = len(buffer)
+        while pos < buf_len and buffer[pos] in ws:
+            pos += 1
         if state == "done":
-            if buffer:
+            if pos < buf_len:
                 raise ValueError("Trailing content after JSON array")
             if eof:
                 return
-        elif buffer:
+        elif pos < buf_len:
+            ch = buffer[pos]
             if state == "start":
-                if buffer[0] != "[":
+                if ch != "[":
                     raise ValueError("Expected a JSON array")
-                buffer, state = buffer[1:], "first"
+                pos += 1
+                state = "first"
                 continue
-            if state in ("first", "comma") and buffer[0] == "]":
-                buffer, state = buffer[1:], "done"
+            if state in ("first", "comma") and ch == "]":
+                pos += 1
+                state = "done"
                 continue
             if state == "comma":
-                if buffer[0] != ",":
+                if ch != ",":
                     raise ValueError("Expected comma between JSON array elements")
-                buffer, state = buffer[1:], "value"
+                pos += 1
+                state = "value"
                 continue
             try:
-                item, end = decoder.raw_decode(buffer)
+                item, end = decoder.raw_decode(buffer, pos)
             except json.JSONDecodeError:
                 if eof:
                     raise
@@ -116,16 +147,20 @@ def _iter_stdlib(source):
                 # Keep that prefix buffered until the number is complete.
                 partial_number = (
                     isinstance(item, (int, float))
-                    and end < len(buffer)
+                    and end < buf_len
                     and buffer[end] in ".eE"
                 )
-                if eof or (end < len(buffer) and not partial_number):
-                    buffer, state = buffer[end:], "comma"
+                if eof or (end < buf_len and not partial_number):
+                    pos = end
+                    state = "comma"
                     if isinstance(item, dict):
                         yield item
                     continue
         if eof:
             raise ValueError("Incomplete JSON array")
+        if pos:
+            buffer = buffer[pos:]
+            pos = 0
         if len(buffer) > _MAX_OBJECT:
             raise ValueError("JSON array element exceeds 64 MiB")
         chunk = source.read(_CHUNK)

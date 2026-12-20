@@ -447,3 +447,38 @@ def test_spool_creates_its_file_only_once_a_row_arrives(field_mappings_file):
     finally:
         core.close()
     assert len(created) == 1
+
+
+def test_jsonstream_inplace_decimal_conversion_preserves_containers():
+    from decimal import Decimal
+
+    from zircolite.jsonstream import _convert_decimals_inplace, _float_values
+
+    nested_dict = {"price": Decimal("1.5"), "label": "ok"}
+    nested_list = [Decimal("2.25"), {"deep": Decimal("3.0")}]
+    root = {"d": nested_dict, "lst": nested_list, "plain": 42}
+
+    converted = _convert_decimals_inplace(root)
+
+    assert converted is root
+    assert converted["d"] is nested_dict
+    assert converted["lst"] is nested_list
+    assert converted == {"d": {"price": 1.5, "label": "ok"}, "lst": [2.25, {"deep": 3.0}], "plain": 42}
+    assert isinstance(converted["d"]["price"], float)
+    assert isinstance(converted["lst"][0], float)
+    assert isinstance(converted["lst"][1]["deep"], float)
+    assert _float_values({"a": Decimal("4.5"), "b": [Decimal("5.5")]}) == {"a": 4.5, "b": [5.5]}
+
+
+def test_stdlib_array_parser_enforces_max_object_with_cursor(monkeypatch):
+    monkeypatch.setattr("zircolite.jsonstream.ijson", None)
+    monkeypatch.setattr("zircolite.jsonstream._CHUNK", 4)
+    monkeypatch.setattr("zircolite.jsonstream._MAX_OBJECT", 16)
+
+    oversized = b'[{"a":"' + b"x" * 32 + b'"}]'
+    with pytest.raises(ValueError, match="exceeds 64 MiB"):
+        list(iter_json_array(io.BytesIO(oversized)))
+
+    # Whitespace spanning more than _MAX_OBJECT compacts cleanly before reading.
+    spaced = b"[   " + b" " * 40 + b'{"a":1}, 1.5, {"b":2}]'
+    assert list(iter_json_array(io.BytesIO(spaced))) == [{"a": 1}, {"b": 2}]

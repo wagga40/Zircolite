@@ -58,22 +58,33 @@ class _Unsupported(Exception):
     """The statement has a shape this module does not model."""
 
 
+def _scan_closer(sql: str, i: int, closer: str) -> int:
+    """Index just past the quoted run opened at ``i`` whose closer is ``closer``."""
+    j = i + 1
+    n = len(sql)
+    if closer == "]":
+        end = sql.find("]", j)
+        if end < 0:
+            raise _Unsupported("unterminated quoted run")
+        return end + 1
+    while j < n:
+        end = sql.find(closer, j)
+        if end < 0:
+            raise _Unsupported("unterminated quoted run")
+        # '' and "" and `` are escaped quotes; [] has no doubling rule
+        if end + 1 < n and sql[end + 1] == closer:
+            j = end + 2
+            continue
+        return end + 1
+    raise _Unsupported("unterminated quoted run")
+
+
 def _closing_quote(sql: str, i: int) -> int | None:
     """Index just past the quoted run starting at ``i``, or None if none starts there."""
-    char = sql[i]
-    if char not in _CLOSERS:
+    closer = _CLOSERS.get(sql[i])
+    if closer is None:
         return None
-    closer = _CLOSERS[char]
-    j = i + 1
-    while j < len(sql):
-        if sql[j] == closer:
-            # '' and "" and `` are escaped quotes; [] has no doubling rule
-            if closer != "]" and sql.startswith(closer * 2, j):
-                j += 2
-                continue
-            return j + 1
-        j += 1
-    raise _Unsupported("unterminated quoted run")
+    return _scan_closer(sql, i, closer)
 
 
 def _quoted_span(sql: str, i: int) -> int | None:
@@ -119,24 +130,30 @@ def iter_tokens(sql: str) -> Iterator[TokenSpan]:
     literal can be mistaken for a name.
     """
     i, n = 0, len(sql)
+    closers = _CLOSERS
     while i < n:
         char = sql[i]
-        if sql.startswith("--", i):
+        if char == " " or char == "\t" or char == "\n" or char == "\r":
+            yield ("punct", i, i + 1)
+            i += 1
+            continue
+        closer = closers.get(char)
+        if closer is not None:
+            quoted_end = _scan_closer(sql, i, closer)
+            yield ("literal" if char == "'" else "identifier", i, quoted_end)
+            i = quoted_end
+            continue
+        if char == "-" and i + 1 < n and sql[i + 1] == "-":
             end = sql.find("\n", i)
             end = n if end < 0 else end
             yield ("comment", i, end)
             i = end
             continue
-        if sql.startswith("/*", i):
+        if char == "/" and i + 1 < n and sql[i + 1] == "*":
             end = sql.find("*/", i + 2)
             end = n if end < 0 else end + 2
             yield ("comment", i, end)
             i = end
-            continue
-        quoted_end = _closing_quote(sql, i)
-        if quoted_end is not None:
-            yield ("literal" if char == "'" else "identifier", i, quoted_end)
-            i = quoted_end
             continue
         if char.isalpha() or char == "_":
             j = i + 1
@@ -541,35 +558,71 @@ def _as_text(kind: str, text: str) -> str | None:
     return text if kind == "number" else None
 
 
+def _paren_matches(tokens: list[tuple[str, str]]) -> list[int]:
+    """For each opening ``(`` token index, the index of its matching ``)``, else -1."""
+    matches = [-1] * len(tokens)
+    stack: list[int] = []
+    for i, token in enumerate(tokens):
+        if token == ("punct", "("):
+            stack.append(i)
+        elif token == ("punct", ")") and stack:
+            matches[stack.pop()] = i
+    return matches
+
+
 class _FieldReader:
     """Reads the values one field is pinned to across a WHERE clause."""
 
     def __init__(self, field: str, coerce):
         self.field = field.lower()
         self.coerce = coerce
+        self._close_pos: list[int] | None = None
+        self._uppers: list[str] | None = None
 
-    def read(self, tokens: list[tuple[str, str]], start: int) -> set | None:
+    def read(
+        self,
+        tokens: list[tuple[str, str]],
+        start: int,
+        close_pos: list[int] | None = None,
+        uppers: list[str] | None = None,
+    ) -> set | None:
+        self._close_pos = _paren_matches(tokens) if close_pos is None else close_pos
+        self._uppers = (
+            [text.upper() if kind == "word" else "" for kind, text in tokens]
+            if uppers is None
+            else uppers
+        )
         value, end = self._or(tokens, start)
         return value if end == len(tokens) else None
 
-    def _atom_values(self, atom: list[tuple[str, str]]) -> set | None:
+    def _word_at(self, pos: int) -> str:
+        uppers = self._uppers
+        return uppers[pos] if uppers is not None and pos < len(uppers) else ""
+
+    def _atom_values(self, tokens: list[tuple[str, str]], start: int, stop: int) -> set | None:
         # Only complete, direct comparisons prove a bound. Searching inside
         # arbitrary expressions mistook EventID=1+1 for EventID=1, for example.
-        kind, name = _peek(atom, 0)
+        length = stop - start
+        if length == 0:
+            return None
+        kind, name = tokens[start]
         if kind not in ("word", "name") or name.lower() != self.field:
             return None
-        if len(atom) == 5 and _peek_word(atom, 3) == "COLLATE" and _peek_word(atom, 4) == "NOCASE":
+        if length == 5 and self._word_at(start + 3) == "COLLATE" and self._word_at(start + 4) == "NOCASE":
             # Every logs column is declared NOCASE, so a ruleset that spells the
             # collation out compares exactly as the bare equality does. Any other
             # collation changes what matches, and stays unread.
-            atom = atom[:3]
-        if len(atom) == 3 and atom[1] == ("punct", "="):
-            value = self.coerce(*atom[2])
+            stop = start + 3
+            length = 3
+        if length == 3 and tokens[start + 1] == ("punct", "="):
+            value = self.coerce(*tokens[start + 2])
             return None if value is None else {value}
-        if (len(atom) >= 5 and _peek_word(atom, 1) == "IN"
-                and atom[2] == ("punct", "(") and atom[-1] == ("punct", ")")):
+        if (length >= 5 and self._word_at(start + 1) == "IN"
+                and tokens[start + 2] == ("punct", "(") and tokens[stop - 1] == ("punct", ")")):
             values = set()
-            for i, token in enumerate(atom[3:-1]):
+            inner_len = length - 4
+            for i in range(inner_len):
+                token = tokens[start + 3 + i]
                 if i % 2:
                     if token != ("punct", ","):
                         return None
@@ -578,7 +631,7 @@ class _FieldReader:
                     if value is None:
                         return None
                     values.add(value)
-            if len(atom[3:-1]) % 2:
+            if inner_len % 2:
                 return values or None
         return None
 
@@ -593,7 +646,9 @@ class _FieldReader:
         and nothing inside it is read as a bound.
         """
         start, depth = pos, 0
-        while pos < len(tokens):
+        n = len(tokens)
+        uppers = self._uppers
+        while pos < n:
             kind, text = tokens[pos]
             if kind == "punct":
                 if text == "(":
@@ -603,24 +658,32 @@ class _FieldReader:
                         break
                     depth -= 1
             elif kind == "word":
-                upper = text.upper()
+                upper = uppers[pos] if uppers is not None else text.upper()
                 if upper == "CASE":
                     depth += 1
                 elif upper == "END" and depth:
                     depth -= 1
-                elif depth == 0 and upper in ("AND", "OR"):
+                elif depth == 0 and (upper == "AND" or upper == "OR"):
                     break
             pos += 1
-        return self._atom_values(tokens[start:pos]), pos
+        return self._atom_values(tokens, start, pos), pos
 
-    @staticmethod
-    def _operand_group(tokens: list[tuple[str, str]], pos: int) -> bool:
+    def _operand_group(self, tokens: list[tuple[str, str]], pos: int) -> bool:
         """Whether the group opening at ``pos`` is an operand rather than a condition.
 
         ``(1 + (CAST(...) - 1) / 7)=5``, the backend's ISO-week test, and
         ``(CASE ... END) >= 3``, its numeric comparison, are compared after
         they close; a condition group is followed by a connective or nothing.
         """
+        close_pos = self._close_pos
+        if close_pos is not None:
+            close_idx = close_pos[pos]
+            if close_idx < 0:
+                return False
+            after_idx = close_idx + 1
+            after = tokens[after_idx] if after_idx < len(tokens) else ("end", "")
+            return not (after in (("end", ""), ("punct", ")"))
+                        or self._word_at(after_idx) in ("AND", "OR"))
         depth = 0
         for i in range(pos, len(tokens)):
             if tokens[i] == ("punct", "("):
@@ -636,17 +699,17 @@ class _FieldReader:
     def _primary(
         self, tokens: list[tuple[str, str]], pos: int
     ) -> tuple[set | None, int]:
-        if _peek(tokens, pos) == ("punct", "("):
+        if pos < len(tokens) and tokens[pos] == ("punct", "("):
             if self._operand_group(tokens, pos):
                 return self._atom(tokens, pos)
             value, pos = self._or(tokens, pos + 1)
-            if _peek(tokens, pos) != ("punct", ")"):
+            if pos >= len(tokens) or tokens[pos] != ("punct", ")"):
                 raise _Unsupported("unbalanced parentheses")
             return value, pos + 1
         return self._atom(tokens, pos)
 
     def _not(self, tokens: list[tuple[str, str]], pos: int) -> tuple[set | None, int]:
-        if _peek_word(tokens, pos) == "NOT":
+        if self._word_at(pos) == "NOT":
             # The values under a NOT are the ones the rule refuses. Reading them
             # as the ones it wants inverts the rule; see EventFilter in rules.py.
             _, pos = self._not(tokens, pos + 1)
@@ -655,7 +718,7 @@ class _FieldReader:
 
     def _and(self, tokens: list[tuple[str, str]], pos: int) -> tuple[set | None, int]:
         value, pos = self._not(tokens, pos)
-        while _peek_word(tokens, pos) == "AND":
+        while self._word_at(pos) == "AND":
             right, pos = self._not(tokens, pos + 1)
             if value is None:
                 value = right
@@ -671,7 +734,7 @@ class _FieldReader:
 
     def _or(self, tokens: list[tuple[str, str]], pos: int) -> tuple[set | None, int]:
         value, pos = self._and(tokens, pos)
-        while _peek_word(tokens, pos) == "OR":
+        while self._word_at(pos) == "OR":
             right, pos = self._and(tokens, pos + 1)
             value = None if value is None or right is None else value | right
         return value, pos
@@ -720,77 +783,91 @@ def scan_query(sql: str, *, tokenize: Tokenizer | None = None) -> QueryScan:
         _SCANS[sql] = _UNSCANNABLE
         return _UNSCANNABLE
 
+    upper_words = [text.upper() if kind == "word" else "" for kind, text in tokens]
+    words = [word for word in upper_words if word]
     where = next(
-        (
-            i + 1
-            for i, (kind, text) in enumerate(tokens)
-            if kind == "word" and text.upper() == "WHERE"
-        ),
+        (i + 1 for i, word in enumerate(upper_words) if word == "WHERE"),
         None,
     )
-    words = [text.upper() for kind, text in tokens if kind == "word"]
 
-    def bounds(reader: _FieldReader) -> frozenset | None:
-        # One try per reader on purpose: they recurse identically, so a shared
-        # one would let the channel reader's blow-up decide the eventID answer.
-        if where is None:
-            return None
-        if any(word in words for word in
-                (*_COMPOUND_KEYWORDS, "WITH", "JOIN", "BETWEEN")):
-            return None
+    predicate: list[tuple[str, str]] | None = None
+    predicate_uppers: list[str] | None = None
+    close_pos: list[int] | None = None
+    if where is not None and not any(
+        word in words for word in (*_COMPOUND_KEYWORDS, "WITH", "JOIN", "BETWEEN")
+    ):
         # GROUP/ORDER/etc. do not constrain the input. Stop at the first tail
         # clause; require the boolean reader to consume the entire predicate.
-        end = next((i for i in range(where, len(tokens))
-                    if tokens[i][0] == "word" and tokens[i][1].upper() in _TAIL_KEYWORDS), len(tokens))
-        if words.count("SELECT") == 2:
+        end = next(
+            (i for i in range(where, len(tokens)) if upper_words[i] in _TAIL_KEYWORDS),
+            len(tokens),
+        )
+        select_count = words.count("SELECT")
+        valid_shape = True
+        if select_count == 2:
             # Recognize only the backend's single-input aggregation wrapper:
             # SELECT ... FROM (SELECT ... FROM logs WHERE ...) AS name GROUP ...
             # Arbitrary subqueries can negate or otherwise change the meaning
             # of their inner predicate and must remain unbounded.
-            froms = [i for i in range(len(tokens)) if _peek_word(tokens, i) == "FROM"]
+            froms = [i for i, word in enumerate(upper_words) if word == "FROM"]
             if (len(froms) != 2 or words.count("WHERE") != 1
                     or _peek(tokens, froms[0] + 1) != ("punct", "(")
-                    or _peek_word(tokens, froms[0] + 2) != "SELECT"
+                    or (froms[0] + 2 >= len(upper_words) or upper_words[froms[0] + 2] != "SELECT")
                     or _peek(tokens, froms[1] + 1)[1].lower() != "logs"
                     or froms[1] + 3 != where):
-                return None
-            depth = 0
-            closing = None
-            for i in range(where, end):
-                if tokens[i] == ("punct", "("):
-                    depth += 1
-                elif tokens[i] == ("punct", ")"):
-                    if depth == 0:
-                        closing = i
-                        break
-                    depth -= 1
-            if closing is None:
-                return None
-            alias = tokens[closing + 1:end]
-            if alias and alias[-1] == ("punct", ";"):
-                alias = alias[:-1]
-            if alias and _peek_word(alias, 0) == "AS":
-                alias = alias[1:]
-            if len(alias) > 1 or (alias and alias[0][0] not in ("word", "name")):
-                return None
-            end = closing
-        elif words.count("SELECT") != 1:
+                valid_shape = False
+            else:
+                depth = 0
+                closing = None
+                for i in range(where, end):
+                    if tokens[i] == ("punct", "("):
+                        depth += 1
+                    elif tokens[i] == ("punct", ")"):
+                        if depth == 0:
+                            closing = i
+                            break
+                        depth -= 1
+                if closing is None:
+                    valid_shape = False
+                else:
+                    alias = tokens[closing + 1:end]
+                    alias_offset = closing + 1
+                    if alias and alias[-1] == ("punct", ";"):
+                        alias = alias[:-1]
+                    if alias and alias_offset < len(upper_words) and upper_words[alias_offset] == "AS":
+                        alias = alias[1:]
+                    if len(alias) > 1 or (alias and alias[0][0] not in ("word", "name")):
+                        valid_shape = False
+                    else:
+                        end = closing
+        elif select_count != 1:
+            valid_shape = False
+        if valid_shape:
+            predicate = tokens[where:end]
+            predicate_uppers = upper_words[where:end]
+            if predicate and predicate[-1] == ("punct", ";"):
+                predicate = predicate[:-1]
+                predicate_uppers = predicate_uppers[:-1]
+            close_pos = _paren_matches(predicate)
+
+    def bounds(reader: _FieldReader) -> frozenset | None:
+        # One try per reader on purpose: they recurse identically, so a shared
+        # one would let the channel reader's blow-up decide the eventID answer.
+        if predicate is None:
             return None
-        predicate = tokens[where:end]
-        if predicate and predicate[-1] == ("punct", ";"):
-            predicate = predicate[:-1]
         try:
-            value = reader.read(predicate, 0)
+            value = reader.read(predicate, 0, close_pos, predicate_uppers)
         except (_Unsupported, RecursionError):
             return None
         return None if value is None else frozenset(value)
 
     row_preserving = (
-        _peek_word(tokens, 0) == "SELECT"
-        and _peek(tokens, 1) == ("punct", "*")
-        and _peek_word(tokens, 2) == "FROM"
-        and _peek(tokens, 3)[1].lower() == "logs"
-        and _peek_word(tokens, 4) == "WHERE"
+        len(upper_words) > 4
+        and upper_words[0] == "SELECT"
+        and tokens[1] == ("punct", "*")
+        and upper_words[2] == "FROM"
+        and tokens[3][1].lower() == "logs"
+        and upper_words[4] == "WHERE"
     )
     scan = QueryScan(
         channels=bounds(_FieldReader("channel", _as_text)),

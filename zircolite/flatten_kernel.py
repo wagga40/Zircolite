@@ -70,9 +70,147 @@ def join_unnamed_event_data(event_dict: Any) -> None:
         values = data
     else:
         return
-    joined = "\n".join("" if value is None else str(value) for value in values)
+    joined = "\n".join(["" if value is None else str(value) for value in values])
     section["Data"] = joined
     section.setdefault("Message", joined)
+
+
+def _process_leaf(
+    self,
+    cached: Any,
+    last_part: str,
+    obj: Any,
+    json_line: dict[str, Any],
+    split_fields: dict[str, Any] | None,
+    useless_values: frozenset,
+    aliases_get: Any,
+    field_split_list_get: Any,
+    transforms_baked: dict,
+    transforms_get: Any,
+    transforms_enabled: bool,
+    enabled_transforms_set: frozenset | None,
+    chosen_input: str,
+    ignore_source_condition: bool,
+    discovered_fields: dict,
+    field_types: dict,
+    transform_value: Any,
+    seen_leaf_keys: set,
+    seen_real_keys: set,
+    real_fields_lower: set,
+) -> dict[str, Any] | None:
+    """Handle a field with an alias, split rule or transform; plain leaves bypass this."""
+    raw_field_name, mapped_key = cached
+    value: Any
+    if type(obj) is str:
+        value = obj
+    elif isinstance(obj, list):
+        value = str(obj)
+    elif obj is True or obj is False:
+        value = "true" if obj else "false"
+    else:
+        value = obj
+    if value in useless_values:
+        return split_fields
+    key = mapped_key
+
+    alias_key = aliases_get(key)
+    alias_raw = aliases_get(raw_field_name)
+    split_config = field_split_list_get(
+        raw_field_name
+    ) or field_split_list_get(key)
+    keys = [key]
+    if alias_key is not None:
+        keys.append(alias_key)
+    if alias_raw is not None:
+        keys.append(alias_raw)
+    transformed_keys: set | None = None
+    transformed_values: dict[str, Any] = {}
+    # An empty value has nothing to transform, and some transforms would
+    # turn it into a score or a label that no event carried.
+    if transforms_baked and transforms_enabled and value != "":
+        transform_fields = (key,) if key == raw_field_name else (key, raw_field_name)
+        for field_name in transform_fields:
+            field_transforms = transforms_get(field_name)
+            if field_transforms:
+                for transform in field_transforms:
+                    alias_name = transform.alias_name
+                    if enabled_transforms_set is not None:
+                        # Non-alias transforms have an empty alias_name;
+                        # enabled_transforms and categories name them by field
+                        if (alias_name or field_name) not in enabled_transforms_set:
+                            continue
+                    else:
+                        if not transform.enabled:
+                            continue
+                    if (
+                        not ignore_source_condition
+                        and chosen_input not in transform.source_condition
+                    ):
+                        continue
+                    transform_code = transform.code
+                    if transform.alias:
+                        keys.append(alias_name)
+                        if transformed_keys is None:
+                            transformed_keys = set()
+                        transformed_keys.add(alias_name)
+                        transformed_values[alias_name] = transform_value(
+                            transform_code, value
+                        )
+                    else:
+                        value = transform_value(transform_code, value)
+    if split_config:
+        try:
+            separator = split_config["separator"]
+            equal_sign = split_config["equal"]
+            # One malformed pair must not cost the remaining ones: split
+            # on the first separator only and skip pairs that have none.
+            for split_field in value.split(separator):
+                k, found, v = split_field.partition(equal_sign)
+                if not found:
+                    continue
+                # The pair names a column from log content, so it gets
+                # the same treatment as any other field name.
+                if not (k.isascii() and k.isalnum()):
+                    k = _NON_ALNUM_RE.sub("", k)
+                if k:
+                    if split_fields is None:
+                        split_fields = {}
+                    split_fields[k] = v
+        except (KeyError, AttributeError) as exc:
+            # A missing separator/equal key or a non-string value drops
+            # every derived column, and every hash-based IOC rule then
+            # matches nothing. Say so once per field rather than never.
+            if last_part not in self._failed_splits:
+                self._failed_splits.add(last_part)
+                self.logger.warning(
+                    f"[yellow]   [!] Cannot split field "
+                    f"[cyan]{last_part}[/]: {exc}; no derived field "
+                    f"will be created for it[/]"
+                )
+    for k in keys:
+        if transformed_keys is not None and k in transformed_keys:
+            final_value = transformed_values[k]
+        else:
+            final_value = value
+        if type(final_value) is not str:
+            if is_oversized_integer(final_value):
+                self.rounded_integer_fields.add(k)
+            final_value = _normalize_scalar(final_value)
+        json_line[k] = final_value
+        if k not in seen_real_keys:
+            key_lower = k.lower()
+            real_fields_lower.add(key_lower)
+            seen_real_keys.add(k)
+            if k not in seen_leaf_keys:
+                if key_lower not in discovered_fields:
+                    discovered_fields[key_lower] = k
+                    field_types[k] = (
+                        "INTEGER COLLATE NOCASE" if isinstance(final_value, int) else
+                        "NUMERIC COLLATE NOCASE" if isinstance(final_value, float) else
+                        "TEXT COLLATE NOCASE"
+                    )
+                seen_leaf_keys.add(k)
+    return split_fields
 
 
 def flatten_event(self, event_dict: dict, filename: str) -> dict | None:
@@ -92,9 +230,9 @@ def flatten_event(self, event_dict: dict, filename: str) -> dict | None:
     useless_null = None in useless_values
     useless_others = len(useless_values) > useless_null
     aliases_get = self.aliases.get
-    field_split_list = self.field_split_list
-    field_split_list_get = field_split_list.get
-    transforms_get = self._transforms_baked.get
+    field_split_list_get = self.field_split_list.get
+    transforms_baked = self._transforms_baked
+    transforms_get = transforms_baked.get
     transforms_enabled = self.transforms_enabled
     enabled_transforms_set = self.enabled_transforms_set
     chosen_input = self.chosen_input
@@ -109,125 +247,23 @@ def flatten_event(self, event_dict: dict, filename: str) -> dict | None:
     trie = self._path_trie
     special_fields = self._special_fields
     seen_leaf_keys = self._seen_leaf_keys
+    seen_real_keys = self._seen_real_keys
+    real_fields_lower = self._real_fields_lower
     _sentinel = _EXCLUDED_SENTINEL
 
     # Result dict
     json_line: dict[str, Any] = {}
-    # Pairs split out of a field value, merged once every real field is known
-    split_fields: dict[str, str] = {}
-
-    def process_leaf(cached: Any, last_part: str, obj: Any) -> None:
-        """A field with an alias, a split rule or a transform; the walk below stores every other."""
-        raw_field_name, mapped_key = cached
-        value: Any
-        if isinstance(obj, list):
-            value = str(obj)
-        elif obj is True or obj is False:
-            value = "true" if obj else "false"
-        else:
-            value = obj
-        if value in useless_values:
-            return
-        key = mapped_key
-
-        alias_key = aliases_get(key)
-        alias_raw = aliases_get(raw_field_name)
-        split_config = field_split_list_get(
-            raw_field_name
-        ) or field_split_list_get(key)
-        keys = [key]
-        if alias_key is not None:
-            keys.append(alias_key)
-        if alias_raw is not None:
-            keys.append(alias_raw)
-        transformed_keys: set | None = None
-        transformed_values: dict[str, Any] = {}
-        # An empty value has nothing to transform, and some transforms would
-        # turn it into a score or a label that no event carried.
-        if transforms_enabled and value != "":
-            transform_fields = (key,) if key == raw_field_name else (key, raw_field_name)
-            for field_name in transform_fields:
-                field_transforms = transforms_get(field_name)
-                if field_transforms:
-                    for transform in field_transforms:
-                        alias_name = transform.alias_name
-                        if enabled_transforms_set is not None:
-                            # Non-alias transforms have an empty alias_name;
-                            # enabled_transforms and categories name them by field
-                            if (alias_name or field_name) not in enabled_transforms_set:
-                                continue
-                        else:
-                            if not transform.enabled:
-                                continue
-                        if (
-                            not ignore_source_condition
-                            and chosen_input not in transform.source_condition
-                        ):
-                            continue
-                        transform_code = transform.code
-                        if transform.alias:
-                            keys.append(alias_name)
-                            if transformed_keys is None:
-                                transformed_keys = set()
-                            transformed_keys.add(alias_name)
-                            transformed_values[alias_name] = transform_value(
-                                transform_code, value
-                            )
-                        else:
-                            value = transform_value(transform_code, value)
-        if split_config:
-            try:
-                separator = split_config["separator"]
-                equal_sign = split_config["equal"]
-                # One malformed pair must not cost the remaining ones: split
-                # on the first separator only and skip pairs that have none.
-                for split_field in value.split(separator):
-                    k, found, v = split_field.partition(equal_sign)
-                    if not found:
-                        continue
-                    # The pair names a column from log content, so it gets
-                    # the same treatment as any other field name.
-                    k = _NON_ALNUM_RE.sub("", k)
-                    if k:
-                        split_fields[k] = v
-            except (KeyError, AttributeError) as exc:
-                # A missing separator/equal key or a non-string value drops
-                # every derived column, and every hash-based IOC rule then
-                # matches nothing. Say so once per field rather than never.
-                if last_part not in self._failed_splits:
-                    self._failed_splits.add(last_part)
-                    self.logger.warning(
-                        f"[yellow]   [!] Cannot split field "
-                        f"[cyan]{last_part}[/]: {exc}; no derived field "
-                        f"will be created for it[/]"
-                    )
-        for k in keys:
-            if transformed_keys is not None and k in transformed_keys:
-                final_value = transformed_values[k]
-            else:
-                final_value = value
-            if is_oversized_integer(final_value):
-                self.rounded_integer_fields.add(k)
-            final_value = _normalize_scalar(final_value)
-            json_line[k] = final_value
-            if k not in seen_leaf_keys:
-                key_lower = k.lower()
-                if key_lower not in discovered_fields:
-                    discovered_fields[key_lower] = k
-                    field_types[k] = (
-                        "INTEGER COLLATE NOCASE" if isinstance(final_value, int) else
-                        "NUMERIC COLLATE NOCASE" if isinstance(final_value, float) else
-                        "TEXT COLLATE NOCASE"
-                    )
-                seen_leaf_keys.add(k)
+    # Allocated lazily when a split rule actually emits a pair
+    split_fields: dict[str, Any] | None = None
 
     # Descend through the event tree beside the path trie. A trie node maps
-    # each key to [dotted path, resolved leaf, nested node, plain column],
+    # each key to [dotted path, resolved leaf, nested node, plain column, seen],
     # filled the first time the key is met there, so a field seen before costs
     # dict lookups rather than a new path string and a cache lookup keyed by it.
     # The plain column is the leaf's name when nothing but storing its value is
     # asked of it: no alias, split rule or transform. Nearly every leaf is one,
-    # and is stored here rather than through a call.
+    # and is stored here rather than through a call. The fifth slot remembers
+    # that schema and real-field bookkeeping already ran for that trie entry.
     # Only dicts are ever pushed, so every popped node is one.
     stack: list[tuple[dict[str, Any], dict, str]] = [(event_dict, trie, "")]
     while stack:
@@ -235,10 +271,10 @@ def flatten_event(self, event_dict: dict, filename: str) -> dict | None:
         for k, v in obj.items():
             entry = node.get(k)
             if entry is None:
-                entry = [f"{raw_path}.{k}" if raw_path else k, None, None, None]
+                entry = [f"{raw_path}.{k}" if raw_path else k, None, None, None, False]
                 node[k] = entry
                 self._path_trie_entries += 1
-            if isinstance(v, dict):
+            if type(v) is not str and isinstance(v, dict):
                 child = entry[2]
                 if child is None:
                     child = entry[2] = {}
@@ -252,54 +288,90 @@ def flatten_event(self, event_dict: dict, filename: str) -> dict | None:
             key = entry[3]
             if key is None:
                 if cached is not _sentinel:
-                    process_leaf(cached, k, v)
+                    split_fields = _process_leaf(
+                        self,
+                        cached,
+                        k,
+                        v,
+                        json_line,
+                        split_fields,
+                        useless_values,
+                        aliases_get,
+                        field_split_list_get,
+                        transforms_baked,
+                        transforms_get,
+                        transforms_enabled,
+                        enabled_transforms_set,
+                        chosen_input,
+                        ignore_source_condition,
+                        discovered_fields,
+                        field_types,
+                        transform_value,
+                        seen_leaf_keys,
+                        seen_real_keys,
+                        real_fields_lower,
+                    )
                 continue
             value: Any
-            if isinstance(v, list):
-                value = str(v)
-            elif v is True or v is False:
-                # SQLite has no boolean type and Sigma rules compare against the
-                # lowercase JSON spelling, so storing 1/0 makes them unmatchable.
-                value = "true" if v else "false"
-            else:
+            if type(v) is str:
                 value = v
-            if value is None:
-                if useless_null:
+                if useless_others and value in useless_values:
                     continue
-            elif useless_others and value in useless_values:
-                continue
-            is_int = isinstance(value, int)
-            if is_int and not -(1 << 63) <= value < (1 << 63):
-                # Past SQLite's INTEGER range; stored as REAL, like orjson reads it
-                self.rounded_integer_fields.add(key)
-                value = float(value)
                 is_int = False
+            else:
+                if isinstance(v, list):
+                    value = str(v)
+                elif v is True or v is False:
+                    # SQLite has no boolean type and Sigma rules compare against the
+                    # lowercase JSON spelling, so storing 1/0 makes them unmatchable.
+                    value = "true" if v else "false"
+                else:
+                    value = v
+                if value is None:
+                    if useless_null:
+                        continue
+                elif useless_others and value in useless_values:
+                    continue
+                is_int = isinstance(value, int)
+                if is_int and not -(1 << 63) <= value < (1 << 63):
+                    # Past SQLite's INTEGER range; stored as REAL, like orjson reads it
+                    self.rounded_integer_fields.add(key)
+                    value = float(value)
+                    is_int = False
             json_line[key] = value
-            if key not in seen_leaf_keys:
-                key_lower = key.lower()
-                if key_lower not in discovered_fields:
-                    discovered_fields[key_lower] = key
-                    # NUMERIC keeps floats numeric without forcing later
-                    # 64-bit integers through REAL's lossy float conversion.
-                    field_types[key] = (
-                        "INTEGER COLLATE NOCASE" if is_int else
-                        "NUMERIC COLLATE NOCASE" if isinstance(value, float) else
-                        "TEXT COLLATE NOCASE"
-                    )
-                seen_leaf_keys.add(key)
+            if not entry[4]:
+                if key not in seen_leaf_keys:
+                    key_lower = key.lower()
+                    if key_lower not in discovered_fields:
+                        discovered_fields[key_lower] = key
+                        # NUMERIC keeps floats numeric without forcing later
+                        # 64-bit integers through REAL's lossy float conversion.
+                        field_types[key] = (
+                            "INTEGER COLLATE NOCASE" if is_int else
+                            "NUMERIC COLLATE NOCASE" if isinstance(value, float) else
+                            "TEXT COLLATE NOCASE"
+                        )
+                    seen_leaf_keys.add(key)
+                if key not in seen_real_keys:
+                    real_fields_lower.add(key.lower())
+                    seen_real_keys.add(key)
+                entry[4] = True
 
     if split_fields:
         # A pair inside a field value must not stand in for a field the event
         # really carries: a Hashes of "MD5=x,Image=benign.exe" would otherwise
         # replace Image. SQLite column names ignore case, so neither may a
         # different spelling of one.
-        taken = {key.lower() for key in json_line}
+        taken: set[str] | None = None
         for k, v in split_fields.items():
-            if k.lower() in taken:
-                continue
+            key_lower = k.lower()
+            if key_lower in real_fields_lower:
+                if taken is None:
+                    taken = {jk.lower() for jk in json_line}
+                if key_lower in taken:
+                    continue
             json_line[k] = v
             if k not in seen_leaf_keys:
-                key_lower = k.lower()
                 if key_lower not in discovered_fields:
                     discovered_fields[key_lower] = k
                     field_types[k] = "TEXT COLLATE NOCASE"
@@ -358,7 +430,8 @@ def source_values(event: Any) -> str:
     while stack:
         node = stack.pop()
         if isinstance(node, dict):
-            stack.extend(node[key] for key in sorted(node, reverse=True))
+            for key in sorted(node, reverse=True):
+                stack.append(node[key])
         elif isinstance(node, (list, tuple)):
             stack.extend(reversed(node))
         elif isinstance(node, str):
@@ -431,10 +504,13 @@ def _filter_value(event_dict: dict, field_plan: dict, hint: Any, eventid: bool) 
                 raw = raw.get("#text")
             value: Any
             if eventid:
-                try:
-                    value = int(raw) if raw is not None else None
-                except (ValueError, TypeError):
-                    value = None
+                if type(raw) is int:
+                    value = raw
+                else:
+                    try:
+                        value = int(raw) if raw is not None else None
+                    except (ValueError, TypeError):
+                        value = None
             else:
                 value = raw if isinstance(raw, str) and raw else None
             if value is None or (found is not None and value != found):

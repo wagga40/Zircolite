@@ -763,3 +763,18 @@ class TestEmptyValueColumns:
     ])
     def test_other_tests_are_not_empty_value_tests(self, sql):
         assert empty_value_columns(sql) == frozenset()
+
+
+def test_deeply_nested_parenthesized_predicates():
+    clear_scan_cache()
+    depth = 200
+    inner = "Channel='Security' AND EventID=4688 AND (1 + (2)) = 3"
+    query = "SELECT * FROM logs WHERE " + ("(" * depth) + inner + (")" * depth)
+
+    scan = scan_query(query)
+
+    assert scan.channels == frozenset({"Security"})
+    assert scan.eventids == frozenset({4688})
+    assert scan.columns == frozenset({"Channel", "EventID"})
+    assert scan.row_preserving is True
+    assert scan.per_row is True
