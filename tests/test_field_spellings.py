@@ -280,3 +280,40 @@ def test_a_failed_reset_keeps_rows_and_record_together(tmp_path, field_mappings_
         core.close()
     # A record that outlived its rows would rename the next file's.
     assert ("logs" in tables) == ("logs_spelling" in tables)
+
+
+def test_read_columns_invalidates_cached_spelled_groups(field_mappings_file, test_logger):
+    import sqlite3
+    from argparse import Namespace
+
+    from zircolite.streaming import StreamingEventProcessor
+
+    processor = StreamingEventProcessor(field_mappings_file, Namespace(json_input=True), logger=test_logger)
+    conn = sqlite3.connect(":memory:")
+    try:
+        cur = conn.cursor()
+        cur.execute('CREATE TABLE logs (row_id INTEGER PRIMARY KEY, "ProcessID" TEXT)')
+        conn.commit()
+        processor._read_columns(cur)
+
+        # First batch populates _last_column_frozenset and _last_spelled_frozenset with {"ProcessID"}.
+        processor._insert_batch(conn, cur, [{"ProcessID": "0x1"}])
+        assert processor._last_spelled_frozenset == frozenset({"ProcessID"})
+        assert processor._spelled_groups == ()
+
+        # Simulate an external schema refresh changing only column casing.
+        cur.execute("DROP TABLE logs")
+        cur.execute('CREATE TABLE logs (row_id INTEGER PRIMARY KEY, "ProcessId" TEXT)')
+        conn.commit()
+        processor._read_columns(cur)
+        assert processor._last_spelled_frozenset == frozenset()
+        assert processor._spelled_groups == ()
+
+        # Same batch key set must recompute _spelled_groups against the new column spelling.
+        processor._insert_batch(conn, cur, [{"ProcessID": "0x2"}])
+        assert processor._spelled_groups == (("ProcessId", ("ProcessID",)),)
+        assert cur.execute(
+            "SELECT row_id, names FROM logs_spelling JOIN field_spellings ON id = spelling"
+        ).fetchall() == [(1, '["ProcessID"]')]
+    finally:
+        conn.close()

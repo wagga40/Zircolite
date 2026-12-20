@@ -2520,6 +2520,8 @@ class StreamingEventProcessor:
         self._db_columns = set(self._column_spellings)
         self._verified_columns.clear()
         self._alt_spelling_cols.clear()
+        self._last_spelled_frozenset = frozenset()
+        self._spelled_groups = ()
         return self._db_columns
 
     def _ensure_columns_exist_cached(
