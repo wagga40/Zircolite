@@ -270,8 +270,12 @@ so thread workers queue behind each other: on 450 EVTX files of 16 MiB, twenty t
   once, with the number of databases that raised it, and draws up the run's totals itself.
 
 **Working storage.** With `--working-db disk`, each core owns a temporary directory and an
-SQLite file, removed with its WAL sidecars on close. `--dbfile` exports through SQLite's
-backup API either way.
+SQLite file, removed with its WAL sidecars on close. Between files, `reset_logs_table()`
+recreates an empty in-memory or on-disk working database (when no other tables exist) to
+reclaim freelist pages and statement caches, falling back to `PRAGMA shrink_memory`.
+`RowSpool` (`results.py`) keeps up to 512 hits (~1 MiB) in memory per rule before spilling
+to a temporary file, avoiding temp-file overhead for rules with few matches. `--dbfile`
+exports through SQLite's backup API either way.
 
 **Kernel.** Flattening, the event filter's reading of Channel and EventID
 (`event_filter_values`) and the keyword-search text (`source_values`) use the compiled
@@ -288,16 +292,18 @@ when the pool changes, a known process is gone, or two seconds have passed.
 `output` covers detection writes, templates, the timeline and the package; `finalization`
 covers cleanup.
 
-**Exports.** The shipped NDJSON, Splunk, ELK, Zinc and Timesketch templates print one JSON
-object per match, so `exports.py` renders them without Jinja, recognising them by content
-fingerprint rather than file name. A modified or custom template keeps Jinja and the full
-match list; the shipped Summary CSV and ATT&CK Navigator templates need only rule
-summaries.
+**Exports.** The shipped NDJSON, Splunk, ELK, Zinc, Timesketch and SARIF templates are
+rendered by `exports.py` without Jinja, recognised by content fingerprint rather than file
+name. A modified or custom template keeps Jinja (streamed to disk) and the full match list;
+the shipped Summary CSV and ATT&CK Navigator templates need only rule summaries.
 - **Where.** An `ExportPart` joins each working database's result sinks, beside the
   timeline's (`_execute_with_parts`, or the worker in parallel runs), and writes its rows to
-  `tmp-zircolite-exports-*`. The main process copies the parts into each destination in the
-  order the working databases completed, each slice of a sliced file on its own. A failed
-  part fails the export (exit `1`) after the detections are written.
+  `tmp-zircolite-exports-*` without retaining matches or disabling EVTX slicing. The main
+  process copies the parts into each destination in the order the working databases
+  completed, each slice of a sliced file on its own; SARIF wraps the streamed `results`
+  entries with rule summaries from the completed run, and a single-consumer non-SARIF export
+  moves the finished spool directly into place. A failed part fails the export (exit `1`)
+  after the detections are written.
 - **How.** Rows are serialised once with orjson, keys sorted, with `<`, `>`, `&` and `'`
   escaped as Jinja's `tojson` does. Non-ASCII text stays UTF-8, and key order and
   whitespace may differ from Jinja's output; a JSON reader decodes the same values.
@@ -334,7 +340,8 @@ database of its own. A file holding less than two slices' worth of both is read 
 ![Without slices, one 1.3-million-record file keeps one worker busy long after the others finish. With slices, its chunks spread over every worker, and each rule's matches merge back into one entry for the file](pics/evtx-slices.svg)
 
 - **A slice** is the file header, rewritten to count the slice's chunks, followed by those
-  chunks, read in place. Slices follow the parser's order: from the chunk with the lowest
+  chunks, read in place by `SliceReader` (coalescing contiguous chunk runs and using
+  `os.pread` when available). Slices follow the parser's order: from the chunk with the lowest
   record number, wrapping around the end of the file where a circular log keeps its oldest
   events. The bounds are a record count and a chunk count, both read from the chunk
   headers, so the same bounds cut a file the same way on every machine.
@@ -371,7 +378,8 @@ database of its own. A file holding less than two slices' worth of both is read 
   EVTX file, one small read per chunk: about 1 µs from the page cache, about 60 µs from an
   SSD.
   A file with too few chunks to hold two slices, even at 2,730 records per chunk, is never
-  read. `evtx_slices.plan_files` reads on the calling thread while reads are fast, since
+  read. `evtx_slices.plan_files` keeps up to 64 file descriptors open on `os.pread`
+  platforms and reads on the calling thread while reads are fast, since
   threads would only add GIL handoffs, and moves the rest to 16 threads (8 without
   `os.pread`) at the first segment whose reads take longer than 10 µs per chunk. Opening
   the file is not counted, or a short segment would always look slow. A 15 GB corpus of 108
@@ -525,8 +533,8 @@ overhead, and level 1 does that within 3 % of level 6 in three quarters of the t
 
 ```
 index.html  app.js  app.css  README.txt  THIRD_PARTY_NOTICES.txt
-assets/duckdb-eh.wasm.gz.NNNN.js  assets/duckdb-browser-eh.worker.js.NNNN.js
-assets/parquet.duckdb_extension.wasm.NNNN.js
+assets/duckdb-eh.wasm.gz.NNNN.js  assets/duckdb-browser-eh.worker.js.gz.NNNN.js
+assets/parquet.duckdb_extension.wasm.gz.NNNN.js
 data/manifest.js  data/{events,rules,hits,alerts,alert_events,text}.parquet.NNNN.js
 data/explore.parquet.NNNN.js          only with --package-explore-index
 ```
@@ -550,24 +558,31 @@ assembly. No event data or manifest enters the cache. Library callers opt in wit
 build, and the only part of `gui/` that ships.
 
 - **Boot.** `manifest.js` loads first, so the summary shows before the data. Chunks follow,
-  six at a time, each file checked against the manifest's chunk count and size. The engine
-  is gunzipped and handed to DuckDB-WASM as a `data:` URL, because a worker started from
-  `file://` cannot fetch a `blob:` URL in Chromium or WebKit. Parquet support loads from the
-  package through a `data:` extension repository, then autoloading is switched off. The
-  engine's event and hit counts must equal the manifest's. Boot registers each data
-  table before reading the next. The first bare-word query loads the full-text index.
+  six at a time, each file checked against the manifest's chunk count and size.
+  `duckdb-eh.wasm.gz`, `duckdb-browser-eh.worker.js.gz` and
+  `parquet.duckdb_extension.wasm.gz` are gunzipped in parallel. A small worker shim
+  intercepts a synthetic WASM URL and serves the transferred buffer, so DuckDB-WASM takes
+  its `instantiateStreaming()` path with no base64 `data:` round-trip and no network
+  access. Parquet support loads from the package through a `data:` extension repository,
+  then autoloading is switched off. `events.parquet` starts loading alongside WASM
+  instantiation, and boot registers each data table before reading the next; the engine's
+  event and hit counts must equal the manifest's. The first bare-word query loads the
+  full-text index via `BROWSER_FILEREADER` (`registerFileHandle`), avoiding a copy into the
+  WASM heap (falling back to `registerFileBuffer` when unavailable).
   When a package includes the Explore index, the viewer uses its physical row numbers
   to locate chronological pages and checks its row count against the event total.
 - **Queries.** One connection; `QueryScheduler` runs one query at a time and can cancel it.
   Each request names a **lane**, and a newer request supersedes the older one in its lane;
   **Stop** cancels every lane. SQL is built only from checked identifiers and escaped
   literals. Full-text matches are computed once per pattern into a temporary table, in
-  slices a Stop can interrupt. A field match that starts with a wildcard
-  (`CommandLine:*powershell*`) gets the same treatment when its column holds at least 64 MiB
-  in `events.parquet`, as `parquet_metadata` reports it: the list, the strip and the counts
-  then read one table instead of each scanning the column. Its scan reads a plain contains
-  through `lower() LIKE`, which DuckDB answers with `contains()`. A smaller column is matched
-  in place with `ILIKE`, because building and joining a table costs more than the scans it saves.
+  slices a Stop can interrupt; literal bare-word queries use `contains()`. A field match that
+  starts with a wildcard (`CommandLine:*powershell*`) gets the same treatment when its column
+  holds at least 64 MiB in `events.parquet`, as `parquet_metadata` reports it: the list, the
+  strip and the counts then read one table instead of each scanning the column. Its scan
+  reads a plain contains through `lower() LIKE`, which DuckDB answers with `contains()`,
+  and single-segment escaped patterns directly through `contains()` or `suffix()`. A smaller
+  column is matched in place with `ILIKE`, because building and joining a table costs more
+  than the scans it saves.
   On 1.87M events, `Message:*error*` went from 45 s to 12 s and `CommandLine:*powershell*` from
   1.6 s to 0.8 s.
 - **Progress.** The scheduler reports how many queries are queued or running, the slice a
@@ -590,12 +605,14 @@ build, and the only part of `gui/` that ships.
 merges the sorted runs into the final CSV or JSONL file. [Output formats and examples](Usage.md#timeline).
 
 With the default scope, `all`, `AllEventsPart` in `timeline_events.py` captures the original
-event columns, then indexes reported hits by row ID and rule position in a per-part SQLite
-file. It walks the source records and the ordered hit index together to render one row per
-record. Unified ingestion records the last row ID of each file so equal filenames from
-different directories keep distinct source references. Correlations resolve evidence within
-their working database. The merge orders equal timestamps by row type, source and ordinal
-and emits every collected occurrence.
+event columns and buffers up to 50,000 hits in memory before lazily opening a per-part
+SQLite scratch database (`timeline-hits-*.sqlite`) indexed by row ID and rule position. It
+walks the source records and the ordered hit index together to render one row per record.
+Unified ingestion records the last row ID of each file so equal filenames from different
+directories keep distinct source references. Correlations resolve evidence within their
+working database. The merge orders equal timestamps by row type, source and ordinal, using
+compact 8-hex-digit `source_ranks` assigned in exact UTF-8 byte order (rejecting unranked
+sources on a ranked spool), and emits every collected occurrence.
 
 `--timeline-scope detections` uses the following pipeline.
 

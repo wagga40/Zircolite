@@ -210,7 +210,9 @@ python3 zircolite.py --events tests/fixtures/sample_bitsadmin.evtx
   (`-r`) to combine [compiled JSON and native Sigma YAML](#rulesets-and-rules),
   for example `-r rules/rules_windows_merged.json -r schtasks.yml`.
 - **Find results.** The working directory holds `zircolite.log` and `detected_events.json`
-  (`detected_events.csv` with `--csv`). `--nolog` suppresses both files.
+  (`detected_events.csv` with `--csv`). `--nolog` suppresses both files. Read-only commands
+  (`--version`, `--transform-list`, `--pipeline-list`) skip creating `zircolite.log` unless
+  `-l` is passed for the listing flags.
 
 The sample produces one detection. This excerpt shows the rule, its SQL and the matching event.
 
@@ -740,6 +742,7 @@ file.
 To change them, add a profile, or show an event field as a column of its own (`%Field%`),
 point `--timeline-config` at a copy:
 [Advanced → Timeline Details and value maps](Advanced.md#timeline-details-and-value-maps).
+The Summary reports **Timeline span** for either scope when timestamps parse.
 
 #### All-events timeline
 
@@ -986,7 +989,7 @@ compatibility:
 | `-e`, `--events` | Log file or directory |
 | `-s`, `--select` | Keep only files whose *name* contains one of these strings (case-insensitive) |
 | `-a`, `--avoid` | Skip files whose *name* contains one of these strings; applied after `--select` |
-| `-f`, `--fileext` | File extension to look for |
+| `-f`, `--fileext` | File extension to look for (leading dot optional) |
 | `-fp`, `--file-pattern` | Glob pattern, for a directory input |
 | `--no-recursion` | Do not descend into subdirectories |
 | `-A`, `--after` | Drop events dated before this [UTC bound](Advanced.md#time-filters). Ignored with `--db-input` |

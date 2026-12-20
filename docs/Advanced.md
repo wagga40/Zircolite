@@ -607,7 +607,7 @@ python3 zircolite.py -e logs/ --timeline case.csv \
 | `exportForTimesketch.tmpl` | NDJSON | Timesketch; shortcut `--timesketch` |
 | `exportNDJSON.tmpl` | NDJSON | Generic: rule metadata plus event fields |
 | `exportSummaryCSV.tmpl` | CSV | One row per rule, for triage |
-| `exportForSARIF.tmpl` | JSON | [SARIF](https://sarifweb.azurewebsites.net/), for CI pipelines |
+| `exportForSARIF.tmpl` | JSON | [SARIF](https://sarifweb.azurewebsites.net/), for CI pipelines; built-in and streamed without retaining matches |
 | `exportForAttackNavigator.tmpl` | JSON | [ATT&CK Navigator](https://mitre-attack.github.io/attack-navigator/) layer; shortcut `--navigator-output` |
 
 ### Append mode
@@ -650,7 +650,8 @@ value_maps:
   event no layout matches lists all its fields in `Details`. The shipped layouts cover Sysmon
   on Windows and Linux, the common Security, System and PowerShell events, Defender
   detections, BITS jobs, remote desktop sessions, and auditd's SYSCALL, EXECVE and account
-  records. The optional `title` supplies `EventTitle` for an [all-events timeline](Usage.md#all-events-timeline).
+  records. Each shipped layout sets a `title`, which supplies `EventTitle` for an
+  [all-events timeline](Usage.md#all-events-timeline).
 - **Skip list.** Fields that describe the log rather than the activity, shown in neither
   column. A field another column of the profile shows is left out too, and so is a field
   whose value is empty.
