@@ -3,7 +3,7 @@ import { type Field, Schema } from '../src/engine/schema';
 import { compile } from '../src/search/compile';
 import { parse } from '../src/search/parse';
 import { decode, encode, EMPTY } from '../src/state/hash';
-import { STACK_COLUMNS, STACK_ORDER, stackPresets, type StackRow, stackSql, stackTerms } from '../src/stacking/stack';
+import { excludeStackTerms, STACK_COLUMNS, STACK_ORDER, stackPresets, type StackRow, stackSql, stackTerms } from '../src/stacking/stack';
 import { applyLocalCell, localSchema, localWhere, sortClause } from '../src/ui/localFilters';
 import { type Fixture, openFixture, schema } from './fixture';
 
@@ -61,6 +61,19 @@ describe('stacking', () => {
         expect(listed.length, `${fields.map((f) => f.name)} ${JSON.stringify(row)}`).toBe(row.events);
       }
     }
+  });
+
+  it('excludes single-field missing, single-field value and multi-field rows without SearchError', async () => {
+    const allUids = await db.uids('TRUE');
+    for (const fields of [[field('Image')], [field('TargetUserName'), field('EventID')]]) {
+      for (const row of await stack(fields, { missing: true })) {
+        const excludedTerm = excludeStackTerms(fields, row);
+        const included = await db.uids(compile(parse(stackTerms(fields, row)), schema));
+        const excluded = await db.uids(compile(parse(excludedTerm), schema));
+        expect(excluded.length, `${excludedTerm} ${JSON.stringify(row)}`).toBe(allUids.length - included.length);
+      }
+    }
+    expect(excludeStackTerms([field('Image')], { v0: null, events: 3, hosts: 1, detections: 0, first: null, last: null, total: 1 })).toBe('Image:*');
   });
 
   it('filters and sorts by its own columns', async () => {

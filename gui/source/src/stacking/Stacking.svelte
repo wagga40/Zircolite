@@ -14,7 +14,7 @@
   import { Panel } from '../ui/panel.svelte';
   import { ownScope } from '../ui/scope';
   import { stackChoice } from './choice.svelte';
-  import { STACK_COLUMNS, STACK_FIELDS, STACK_LIMIT, STACK_ORDER, stackPresets, type StackRow, stackSql, stackTerms } from './stack';
+  import { excludeStackTerms, STACK_COLUMNS, STACK_FIELDS, STACK_LIMIT, STACK_ORDER, stackPresets, type StackRow, stackSql, stackTerms } from './stack';
 
   let { db: page, schema, manifest, query }: { db: Db; schema: Schema; manifest: Manifest; query: QueryState } = $props();
   // svelte-ignore state_referenced_locally
@@ -133,8 +133,7 @@
   }
 
   function excludeRow(row: StackRow): void {
-    const terms = stackTerms(fields, row);
-    view.q = appendRaw(view.q, fields.length === 1 ? `-${terms}` : `-(${terms})`);
+    view.q = appendRaw(view.q, excludeStackTerms(fields, row));
     view.route = 'explore';
   }
 

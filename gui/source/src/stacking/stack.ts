@@ -100,3 +100,10 @@ export function stackTerms(fields: Field[], row: StackRow): string {
     return value === null ? `-${fieldToken(field.name)}:*` : fieldTerm(field.name, value);
   }).join(' ');
 }
+
+/** The search that excludes a row's events; unwraps a single missing-value negation (-Field:* -> Field:*). */
+export function excludeStackTerms(fields: Field[], row: StackRow): string {
+  const terms = stackTerms(fields, row);
+  if (fields.length === 1) return terms.startsWith('-') ? terms.slice(1) : `-${terms}`;
+  return `-(${terms})`;
+}

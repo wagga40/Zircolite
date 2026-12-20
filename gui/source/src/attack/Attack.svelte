@@ -25,6 +25,7 @@
   const db = ownScope(page, 'attack');
 
   let hoveredHeat = $state<{ day: number; hour: number; events: number } | null>(null);
+  let collapsedDuringSearch = $state.raw<Set<string>>(new Set());
 
   const techniques = new Panel<{ counts: Map<string, number>; stored: string[] }>();
   const tactics = new Panel<Map<string, number>>();
@@ -63,10 +64,20 @@
     }));
   });
   const expandableIds = $derived([...new Set(columns.flatMap((c) => c.cells.filter((cell) => cell.subs.length > 0).map((cell) => cell.id)))]);
-  const allSubsOpen = $derived(expandableIds.length > 0 && expandableIds.every((id) => attackState.open.includes(id)));
+  const allSubsOpen = $derived(
+    expandableIds.length > 0 && expandableIds.every((id) => (searchNeedle !== '' ? !collapsedDuringSearch.has(id) : attackState.open.includes(id))),
+  );
   const others = $derived(techniques.slot.data ? unlisted(techniques.slot.data.stored, techniques.slot.data.counts) : []);
   const detected = $derived(counts ? detectedTechniques(counts) : null);
   const grid = $derived(heat.slot.data ? heatmap(heat.slot.data) : null);
+  $effect(() => {
+    void searchNeedle;
+    collapsedDuringSearch = new Set();
+  });
+  $effect(() => {
+    void grid;
+    hoveredHeat = null;
+  });
   const filtered = $derived(query.where !== 'TRUE');
   const nothing = $derived(counts !== null && attackState.mode === 'detected' && !searchNeedle && rawColumns.every((c) => c.cells.length === 0));
   const searchEmpty = $derived(counts !== null && searchNeedle !== '' && columns.every((c) => c.cells.length === 0));
@@ -85,12 +96,23 @@
   }
 
   function toggle(id: string): void {
+    if (searchNeedle !== '') {
+      const next = new Set(collapsedDuringSearch);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      collapsedDuringSearch = next;
+      return;
+    }
     attackState.open = attackState.open.includes(id)
       ? attackState.open.filter((x) => x !== id)
       : [...attackState.open, id];
   }
 
   function toggleAllSubs(): void {
+    if (searchNeedle !== '') {
+      collapsedDuringSearch = allSubsOpen ? new Set(expandableIds) : new Set();
+      return;
+    }
     if (allSubsOpen) {
       const drop = new Set(expandableIds);
       attackState.open = attackState.open.filter((id) => !drop.has(id));
@@ -167,7 +189,7 @@
             <span class="n">{tactics.slot.data ? formatCount(tactics.slot.data.get(column.tactic) ?? 0) : ''}</span>
           </button>
           {#each column.cells as cell (cell.id)}
-            {@const showSubs = searchNeedle !== '' || attackState.open.includes(cell.id)}
+            {@const showSubs = searchNeedle !== '' ? !collapsedDuringSearch.has(cell.id) : attackState.open.includes(cell.id)}
             <div class="cell" class:none={cell.events === 0} style:background={heatInk(cell.share)}>
               <button type="button" class="technique" data-technique={cell.id} data-events={techniques.slot.pending ? '' : cell.events}
                 disabled={techniques.slot.pending || cell.events === 0}

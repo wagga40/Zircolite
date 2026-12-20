@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick, untrack } from 'svelte';
   import type { Db } from '../engine/db';
   import { levelInk } from '../engine/levels';
   import type { Manifest } from '../engine/manifest';
@@ -36,6 +37,7 @@
   let savedExpanded: Set<number> | null = null;
   let treeFilter = $state('');
   let wasFiltered = false;
+  let lastFilter = '';
   let active = $state<number | null>(null);
   let scrollTop = $state(0);
   let height = $state(0);
@@ -64,6 +66,7 @@
     seen = data;
     savedExpanded = null;
     wasFiltered = false;
+    lastFilter = '';
     expanded = new Set(data.nodes <= 300 ? withChildren(data.roots) : data.roots.filter((r) => r.children.length).map((r) => r.uid));
     active = null;
   });
@@ -74,23 +77,36 @@
     return filterForest(tree.slot.data.roots, needle);
   });
 
-  // Save prior collapse state when entering a filter, and restore it when cleared.
+  // Save prior collapse state when entering a filter, expand matches on filter change, and restore when cleared.
   $effect(() => {
-    const isFiltering = filterInfo !== null;
-    if (isFiltering && !wasFiltered) {
-      savedExpanded = new Set(expanded);
-      wasFiltered = true;
-    } else if (!isFiltering && wasFiltered) {
-      wasFiltered = false;
-      if (savedExpanded) {
-        expanded = savedExpanded;
-        savedExpanded = null;
+    const data = tree.slot.data;
+    const needle = treeFilter.trim();
+    if (!data) return;
+    if (!needle) {
+      lastFilter = '';
+      if (wasFiltered) {
+        wasFiltered = false;
+        if (savedExpanded) {
+          expanded = savedExpanded;
+          savedExpanded = null;
+        }
       }
+      return;
     }
+    if (needle === lastFilter) return;
+    lastFilter = needle;
+    const info = filterInfo;
+    if (!info) return;
+    untrack(() => {
+      if (!wasFiltered) {
+        savedExpanded = new Set(expanded);
+        wasFiltered = true;
+      }
+      expanded = new Set([...(savedExpanded ?? expanded), ...info.expand]);
+    });
   });
 
-  const effectiveExpanded = $derived(filterInfo ? new Set([...expanded, ...filterInfo.expand]) : expanded);
-  const rows = $derived(tree.slot.data ? visibleRows(tree.slot.data.roots, effectiveExpanded, filterInfo?.keep ?? null) : []);
+  const rows = $derived(tree.slot.data ? visibleRows(tree.slot.data.roots, expanded, filterInfo?.keep ?? null) : []);
   const win = $derived(windowOf(scrollTop, height - HEAD, rows.length, ROW));
   const index = $derived(active === null ? -1 : rows.findIndex((r) => r.process.uid === active));
   const current = $derived(index >= 0 ? rows[index].process : null);
@@ -136,7 +152,7 @@
     else if (top + ROW > list.scrollTop + room) list.scrollTop = top + ROW - room;
   }
 
-  function jumpNextDetection(): void {
+  async function jumpNextDetection(): Promise<void> {
     if (!detectedNodes.length) return;
     const currentPos = active === null ? -1 : detectedNodes.findIndex((p) => p.uid === active);
     const next = detectedNodes[(currentPos + 1) % detectedNodes.length];
@@ -144,11 +160,10 @@
     for (let anc = next.parent; anc; anc = anc.parent) nextExpanded.add(anc.uid);
     expanded = nextExpanded;
     active = next.uid;
-    queueMicrotask(() => {
-      const targetIndex = rows.findIndex((r) => r.process.uid === next.uid);
-      if (targetIndex >= 0) focusRow(targetIndex);
-      list?.focus();
-    });
+    await tick();
+    const targetIndex = rows.findIndex((r) => r.process.uid === next.uid);
+    if (targetIndex >= 0) focusRow(targetIndex);
+    list?.focus();
   }
 
   function expandDetected(): void {
@@ -164,6 +179,7 @@
   }
 
   function onkeydown(event: KeyboardEvent): void {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (!rows.length || (event.target as Element) !== list) return;
     // Nothing active yet: the first key lands on the first row instead of acting from an unseen one.
     if (index < 0 && ['ArrowDown', 'ArrowUp', 'j', 'k', 'Home', 'End', 'ArrowRight', 'ArrowLeft', 'Enter', ' '].includes(event.key)) {

@@ -92,6 +92,10 @@
   const severityCounts = $derived.by(() => {
     const counts = new Map<number, number>();
     for (const g of baseGroups) counts.set(g.rank, (counts.get(g.rank) ?? 0) + 1);
+    if (detectionsState.levelFilter) {
+      const target = Number(detectionsState.levelFilter);
+      if (!Number.isNaN(target) && !counts.has(target)) counts.set(target, 0);
+    }
     return [...counts.entries()].sort((a, b) => b[0] - a[0]).map(([rank, rules]) => ({ rank, rules }));
   });
 
@@ -235,7 +239,7 @@
     {#if detectionsState.sortBy === 'level'}
       {#each shown as section (section.rank)}
         <section aria-label={levelLabel(section.rank)}>
-          <h2><i style:background={levelInk(section.rank)}></i>{levelLabel(section.rank)}: {formatCount(section.rules.length)} {section.rules.length === 1 ? 'rule' : 'rules'}, {formatCount(section.events)} {section.events === 1 ? 'event' : 'events'}</h2>
+          <h2><i style:background={levelInk(section.rank)}></i>{levelLabel(section.rank)}: {formatCount(section.rules.length)} {section.rules.length === 1 ? 'rule' : 'rules'}{#if !localFiltered}, {formatCount(section.events)} {section.events === 1 ? 'event' : 'events'}{/if}</h2>
           <ul>
             {#each section.rules as group (group.key)}
               <RuleItem {db} {schema} {group} expanded={detectionsState.expanded.includes(group.key)} ontoggle={() => toggle(group.key)} />
