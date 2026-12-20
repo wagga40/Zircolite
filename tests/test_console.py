@@ -803,3 +803,68 @@ class TestAttackTacticExtraction:
                         unresolved.add(tag)
 
         assert not unresolved, f"tactic tags no alias covers: {sorted(unresolved)}"
+
+
+class TestConsoleMarkupSafetyAndNarrowWidth:
+    """Markup escaping for untrusted strings, ATT&CK v19 labels, and narrow layouts."""
+
+    @pytest.mark.parametrize("bad", ["[/bad]", "[link=https://x]y[/link]"])
+    def test_file_tree_escapes_directory_names(self, bad):
+        tree = build_file_tree("Processed 2 files", [
+            {"name": f"{bad}/a.evtx", "events": 1, "detections": 1},
+            {"name": "other/b.evtx", "events": 1, "detections": 1},
+        ])
+        out = Console(width=120, color_system=None)
+        with out.capture() as capture:
+            out.print(tree)
+        # Path.parent normalizes repeated slashes ("//" -> "/").
+        assert str(Path(f"{bad}/a.evtx").parent) in capture.get()
+
+    @pytest.mark.parametrize("bad", ["[/bad]", "[link=https://x]y[/link]"])
+    def test_rule_test_and_profiling_tables_escape_markup(self, bad):
+        with console.capture() as capture:
+            print_rule_test_results([
+                {"title": bad, "id": "r1", "tp_pass": False, "tn_pass": True, "error": bad},
+            ])
+        out = capture.get()
+        assert bad in out
+
+        with console.capture() as capture:
+            print_profiling_report([{"title": bad, "elapsed_ms": 12.3}])
+        assert bad in capture.get()
+
+    def test_attack_summary_v19_labels_and_narrow_bar(self, monkeypatch):
+        import importlib
+
+        from zircolite.attack import TACTIC_LABELS, TACTIC_ORDER
+
+        console_mod = importlib.import_module("zircolite.console")
+        assert set(TACTIC_LABELS) == set(TACTIC_ORDER)
+        assert TACTIC_LABELS["stealth"] == "Stealth"
+        assert TACTIC_LABELS["defense-impairment"] == "Defense Impairment"
+        assert "defense-evasion" not in TACTIC_LABELS
+
+        narrow = Console(width=68, color_system=None)
+        monkeypatch.setattr(console_mod, "console", narrow)
+        panel = build_attack_summary([
+            {"tags": ["attack.stealth", "attack.t1055"], "count": 4},
+            {"tags": ["attack.defense-impairment", "attack.t1562"], "count": 2},
+        ])
+        assert panel is not None
+        assert panel.renderable.columns[1].width == 10
+        assert panel.renderable.columns[0].no_wrap is False
+        with narrow.capture() as capture:
+            narrow.print(panel)
+        text = capture.get()
+        assert "Stealth" in text and "Defense Impairment" in text
+
+    def test_print_banner_compact_on_narrow_terminal(self, monkeypatch):
+        import importlib
+
+        console_mod = importlib.import_module("zircolite.console")
+        narrow = Console(width=60, color_system=None)
+        monkeypatch.setattr(console_mod, "console", narrow)
+        with narrow.capture() as capture:
+            print_banner("9.9.9")
+        lines = [line for line in capture.get().splitlines() if line.strip()]
+        assert lines == ["Zircolite v9.9.9"]

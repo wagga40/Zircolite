@@ -158,3 +158,79 @@ def test_timeline_phase_labels_and_row_counts():
         with display.capture() as output:
             display.print(steps._progress.get_renderable())
         assert "Merging timeline runs" in output.get() and "1/2 batches" in output.get()
+
+
+def test_step_and_worker_bars_stay_visible_on_standard_widths(monkeypatch):
+    import zircolite.progress as progress
+
+    long_name = "Microsoft-Windows-TerminalServices-RemoteConnectionManager%4Operational.evtx"
+    for width in (80, 100, 120):
+        display = Console(width=width, height=24, color_system=None, legacy_windows=False)
+        monkeypatch.setattr(progress, "console", display)
+        for phase, done, total, detail in (
+            ("rules", 1000, 2000, "1,000/2,000 rules"),
+            ("reading", 50, 100, "125,000 events"),
+        ):
+            with Steps(disable=False) as steps:
+                steps(phase, done, total, events=125_000, item=long_name)
+                with display.capture() as output:
+                    display.print(steps._progress.get_renderable())
+            line = output.get().strip()
+            assert len(line.splitlines()) == 1
+            assert ("━" in line or "╸" in line) and "50%" in line and detail in line
+
+        nw = min(36, max(12, width - 56))
+        prog = worker_progress(name_width=nw, disable=False)
+        prog.add_task(long_name[:nw], total=2000, completed=1000, phase="rules", detail="1,000/2,000 rules")
+        with display.capture() as output:
+            display.print(prog.get_renderable())
+        wline = output.get().strip()
+        assert len(wline.splitlines()) == 1
+        assert ("━" in wline or "╸" in wline) and "50%" in wline and "1,000/2,000 rules" in wline
+
+
+def test_show_board_reuses_slot_task_in_place_for_next_file():
+    board = WorkerBoard(2)
+    progress = worker_progress(name_width=12, disable=True)
+    tasks: dict = {}
+    names = ["first.evtx", "second.evtx", "third.evtx"]
+
+    board.slot(0, 0)("rules", 1, 4, events=10)
+    board.slot(1, 1)("reading", 2, 4, events=20)
+    show_board(progress, tasks, board, names, set())
+    original_ids = [task.id for task in progress.tasks]
+    assert len(progress.tasks) == 2
+
+    board.slot(0, 2)("reading", 3, 6, events=30)
+    show_board(progress, tasks, board, names, {0})
+    assert len(progress.tasks) == 2
+    assert [task.id for task in progress.tasks] == original_ids
+    assert progress.tasks[0].description == "third.evtx"
+    assert progress.tasks[0].fields["phase"] == "reading"
+    assert progress.tasks[1].description == "second.evtx"
+
+
+def test_board_slot_phase_switch_never_exposes_torn_counts():
+    from zircolite.progress import _FIELDS, PHASES
+
+    snapshots: list[tuple[int, int, int]] = []
+
+    class RecordingValues(list):
+        def __setitem__(self, index, value):
+            super().__setitem__(index, value)
+            snapshots.append((self[1], self[2], self[3]))
+
+    backing = RecordingValues([0] * _FIELDS)
+    board = WorkerBoard(1, backing)
+    slot = board.slot(0, 0)
+    slot("reading", 52_428_800, 67_108_864, events=100)
+    snapshots.clear()
+
+    slot("rules", 1, 500)
+
+    rules_code = PHASES.index("rules")
+    for code, done, total in snapshots:
+        assert done <= total, f"torn write exposed {done}/{total} for phase {PHASES[code]}"
+        if code == rules_code:
+            assert done <= 500 and total <= 500
+    assert board.rows() == [(0, "rules", 1, 500, 100)]

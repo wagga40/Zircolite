@@ -30,7 +30,7 @@ from rich.text import Text
 from rich.theme import Theme
 from rich.tree import Tree
 
-from .attack import extract_attack_tactics, extract_attack_techniques
+from .attack import TACTIC_LABELS, extract_attack_tactics, extract_attack_techniques
 
 # Custom Zircolite theme
 ZIRCOLITE_THEME = Theme({
@@ -122,6 +122,9 @@ _BANNER = """\
 def print_banner(version: str):
     """Print the Zircolite ASCII banner with version number."""
     if _quiet_mode:
+        return
+    if console.width < 68:
+        console.print(f"\n[bold cyan]Zircolite[/] [dim]v{version}[/]\n")
         return
     console.print()
     console.print(_BANNER)
@@ -351,7 +354,7 @@ def build_file_tree(label: str, file_stats: list[dict[str, Any]], full: bool = F
             for fs in files:
                 tree.add(_format_file_node(fs))
         else:
-            branch = tree.add(f"[dim]{dir_path}/[/]")
+            branch = tree.add(f"[dim]{literal(dir_path)}/[/]")
             for fs in files:
                 branch.add(_format_file_node(fs))
 
@@ -420,25 +423,6 @@ def make_detection_counter(counts: dict[str, int]) -> Text:
 # MITRE ATT&CK TACTICS SUMMARY
 # ============================================================================
 
-# ATT&CK tactic tag suffix -> display name
-_ATTACK_TACTICS = {
-    "reconnaissance": "Reconnaissance",
-    "resource-development": "Resource Development",
-    "initial-access": "Initial Access",
-    "execution": "Execution",
-    "persistence": "Persistence",
-    "privilege-escalation": "Privilege Escalation",
-    "defense-evasion": "Defense Evasion",
-    "credential-access": "Credential Access",
-    "discovery": "Discovery",
-    "lateral-movement": "Lateral Movement",
-    "collection": "Collection",
-    "command-and-control": "Command and Control",
-    "exfiltration": "Exfiltration",
-    "impact": "Impact",
-}
-
-
 def build_attack_summary(results: list[dict[str, Any]]) -> Panel | None:
     """
     Build a MITRE ATT&CK tactics summary panel from detection results.
@@ -467,7 +451,7 @@ def build_attack_summary(results: list[dict[str, Any]]) -> Panel | None:
         for tactic in tactics:
             # attack.py owns the alias list; an entry added there and not here
             # must not take down the summary panel of an otherwise good run
-            display_name = _ATTACK_TACTICS.get(tactic) or tactic.replace(
+            display_name = TACTIC_LABELS.get(tactic) or tactic.replace(
                 "-", " "
             ).title()
             if display_name not in tactic_techniques:
@@ -482,14 +466,16 @@ def build_attack_summary(results: list[dict[str, Any]]) -> Panel | None:
     sorted_tactics = sorted(tactic_hits.items(), key=lambda x: -x[1])
     max_hits = max(tactic_hits.values()) if tactic_hits else 1
 
+    narrow = console.width < 70
+    bar_w = 10 if console.width < 75 else 16
     table = Table(show_header=False, box=None, padding=(0, 1), expand=True)
-    table.add_column("Tactic", style="cyan", width=22, no_wrap=True)
-    table.add_column("Bar", width=20)
+    table.add_column("Tactic", style="cyan", width=None if narrow else 22, no_wrap=not narrow)
+    table.add_column("Bar", width=bar_w)
     table.add_column("Details", style="dim", ratio=1)
 
     for tactic, hits in sorted_tactics:
         techs = tactic_techniques.get(tactic, set())
-        bar = Bar(size=max_hits, begin=0, end=hits, width=16, color="cyan", bgcolor="bright_black")
+        bar = Bar(size=max_hits, begin=0, end=hits, width=bar_w, color="cyan", bgcolor="bright_black")
 
         tech_count = len(techs)
         tech_label = "technique" if tech_count == 1 else "techniques"
@@ -591,8 +577,8 @@ def print_rule_test_results(results: list[dict[str, Any]]) -> None:
     for r in results:
         tp = r.get('tp_pass')
         tn = r.get('tn_pass')
-        title = r.get('title', r.get('id', '?'))
-        error = r.get('error', '')
+        title = literal(r.get('title', r.get('id', '?')))
+        error = literal(r.get('error', ''))
 
         if tp is None and tn is None:
             # No test case
@@ -647,7 +633,7 @@ def print_profiling_report(report: list[dict[str, Any]], top_n: int = 20) -> Non
 
     for rank, entry in enumerate(report[:top_n], start=1):
         elapsed = entry["elapsed_ms"]
-        title = entry["title"]
+        title = literal(entry["title"])
         if elapsed >= 500:
             time_str = f"[bold red]{elapsed:.1f}[/]"
         elif elapsed >= 100:

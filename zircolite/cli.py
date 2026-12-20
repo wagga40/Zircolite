@@ -27,13 +27,19 @@ from typing import Any, NoReturn
 
 # External libs - Rich for styled terminal output
 from rich.logging import RichHandler
-from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
 # Rich argparse for colored --help output
 try:
-    from rich_argparse import RawDescriptionRichHelpFormatter
+    from rich_argparse import RawDescriptionRichHelpFormatter as _RichHelpFormatter
+
+    class _ZircoliteHelpFormatter(_RichHelpFormatter):
+        @staticmethod
+        def group_name_formatter(name: str) -> str:  # type: ignore[override]
+            return name.title().replace("Yaml", "YAML")
+
+    RawDescriptionRichHelpFormatter: Any = _ZircoliteHelpFormatter
     _HAS_RICH_ARGPARSE = True
 except ImportError:
     RawDescriptionRichHelpFormatter = None  # type: ignore[assignment,misc]
@@ -212,11 +218,11 @@ def parse_arguments() -> argparse.Namespace:
 
     # Input files and filtering/selection options
     logs_input_args = parser.add_argument_group('INPUT FILES AND FILTERING')
-    logs_input_args.add_argument("-e", "--evtx", "--events", help="Log file or directory. Scan each input format separately", type=str)
-    logs_input_args.add_argument("-s", "--select", help="Process only files with filenames containing the specified string (applied before exclusions)", action='append', nargs='+')
-    logs_input_args.add_argument("-a", "--avoid", help="Skip files with filenames containing the specified string", action='append', nargs='+')
-    logs_input_args.add_argument("-f", "--fileext", help="File extension of the log files to process", type=str)
-    logs_input_args.add_argument("-fp", "--file-pattern", help="Python Glob pattern to select files (only works with directories)", type=str)
+    logs_input_args.add_argument("-e", "--evtx", "--events", help="Log file or directory. Scan each input format separately", type=str, metavar="PATH")
+    logs_input_args.add_argument("-s", "--select", help="Process only files with filenames containing the specified string (applied before exclusions)", action='append', nargs='+', metavar="STR")
+    logs_input_args.add_argument("-a", "--avoid", help="Skip files with filenames containing the specified string", action='append', nargs='+', metavar="STR")
+    logs_input_args.add_argument("-f", "--fileext", help="File extension of the log files to process", type=str, metavar="EXT")
+    logs_input_args.add_argument("-fp", "--file-pattern", help="Python Glob pattern to select files (only works with directories)", type=str, metavar="GLOB")
     logs_input_args.add_argument("--no-recursion", help="Search for log files only in the specified directory (disable recursive search)", action="store_true")
     archive_password_args = logs_input_args.add_mutually_exclusive_group()
     archive_password_args.add_argument("--archive-password", help=f"Password for encrypted ZIP or 7-Zip archives. Visible to other local users in the process list: prefer --ask-archive-password or the {ARCHIVE_PASSWORD_ENV} environment variable", type=str, metavar="PASSWORD")
@@ -228,8 +234,8 @@ def parse_arguments() -> argparse.Namespace:
         description="Time bounds are inclusive and use UTC (YYYY-MM-DDTHH:MM:SS). "
                     "The time filter keeps events without a readable timestamp.",
     )
-    event_args.add_argument("-A", "--after", help=f"Drop events dated before this time (default {DEFAULTS['after']})", type=str, default=None)
-    event_args.add_argument("-B", "--before", help=f"Drop events dated after this time (default {DEFAULTS['before']})", type=str, default=None)
+    event_args.add_argument("-A", "--after", help=f"Drop events dated before this time (default {DEFAULTS['after']})", type=str, default=None, metavar="TIME")
+    event_args.add_argument("-B", "--before", help=f"Drop events dated after this time (default {DEFAULTS['before']})", type=str, default=None, metavar="TIME")
     event_args.add_argument("--no-event-filter", help="Disable early filtering by Channel and EventID. File and time filters still apply", action='store_true')
 
     # Attached to a titled group rather than the parser root, so the format
@@ -249,13 +255,13 @@ def parse_arguments() -> argparse.Namespace:
 
     # Ruleset options
     rulesets_formats_args = parser.add_argument_group('RULES AND RULESETS')
-    rulesets_formats_args.add_argument("-r", "--ruleset", help="Sigma ruleset in JSON (Zircolite format) or YAML/directory of YAML files (Native Sigma format)", action='append', nargs='+')
+    rulesets_formats_args.add_argument("-r", "--ruleset", help="Sigma ruleset in JSON (Zircolite format) or YAML/directory of YAML files (Native Sigma format)", action='append', nargs='+', metavar="PATH")
     rulesets_formats_args.add_argument("-sr", "--save-ruleset", help="Save converted ruleset (from Sigma to Zircolite format) to disk", action='store_true')
-    rulesets_formats_args.add_argument("-p", "--pipeline", help="Use specified pipeline for native Sigma rulesets (YAML). Examples: 'sysmon', 'windows-logsources', 'windows-audit'. Use '--pipeline-list' to see available pipelines.", action='append', nargs='+')
+    rulesets_formats_args.add_argument("-p", "--pipeline", help="Use specified pipeline for native Sigma rulesets (YAML). Examples: 'sysmon', 'windows-logsources', 'windows-audit'. Use '--pipeline-list' to see available pipelines.", action='append', nargs='+', metavar="NAME")
     rulesets_formats_args.add_argument("--timestamp-format", choices=TIMESTAMP_FORMATS, default=None, help=f"How the time field is written, for correlation rules converted from native Sigma rulesets (YAML): ISO 8601 (iso) or Unix seconds, milliseconds or microseconds (default: {DEFAULTS['timestamp_format']}). Compiled JSON rulesets keep the format they were converted with")
     rulesets_formats_args.add_argument("-pl", "--pipeline-list", help="List all installed pysigma pipelines", action='store_true')
     rulesets_formats_args.add_argument("--min-level", choices=RULE_LEVELS, default=None, help="Load only the rules at this level or above; a rule without a level counts as informational")
-    rulesets_formats_args.add_argument("-R", "--rulefilter", help="Remove rules from ruleset by matching rule title (case sensitive)", action='append', nargs='*')
+    rulesets_formats_args.add_argument("-R", "--rulefilter", help="Remove rules from ruleset by matching rule title (case sensitive)", action='append', nargs='*', metavar="TITLE")
     rulesets_formats_args.add_argument("--rule-status", type=str.lower, choices=STATUSES, action='append', nargs='+', metavar="STATUS", help=f"Load only the rules with one of these statuses: {', '.join(STATUSES)}; a rule without a status counts as experimental")
     rulesets_formats_args.add_argument("--include-tag", action='append', nargs='+', metavar="TAG", help="Load only the rules carrying one of these tags or a tag below one, ignoring case: attack.t1059 selects attack.t1059.001")
     rulesets_formats_args.add_argument("--exclude-tag", action='append', nargs='+', metavar="TAG", help="Leave out the rules carrying one of these tags or a tag below one; wins over --include-tag")
@@ -263,7 +269,7 @@ def parse_arguments() -> argparse.Namespace:
 
     # Output formats and output files options
     output_formats_args = parser.add_argument_group('OUTPUT FORMATS AND FILES')
-    output_formats_args.add_argument("-o", "--outfile", help="Output file for detected events (default: detected_events.json, or detected_events.csv with --csv)", type=str, default=None)
+    output_formats_args.add_argument("-o", "--outfile", help="Output file for detected events (default: detected_events.json, or detected_events.csv with --csv)", type=str, default=None, metavar="FILE")
     output_formats_args.add_argument(
         "--csv",
         "--csv-output",
@@ -273,13 +279,13 @@ def parse_arguments() -> argparse.Namespace:
         ),
         action="store_true",
     )
-    output_formats_args.add_argument("--csv-delimiter", help=f"Delimiter for CSV output (default: '{DEFAULTS['csv_delimiter']}')", type=str, default=None)
+    output_formats_args.add_argument("--csv-delimiter", help=f"Delimiter for CSV output (default: '{DEFAULTS['csv_delimiter']}')", type=str, default=None, metavar="CHAR")
     output_formats_args.add_argument("--keepflat", "--keep-flat", nargs="?", const=True, default=None, metavar="FILE",
                                      help="Save the flattened events as JSONL, to FILE or to flattened_events_<RAND>.json")
     output_formats_args.add_argument("--profile-rules", help="Time each rule execution and print a performance report at the end", action='store_true')
-    output_formats_args.add_argument("-d", "--dbfile", "--db-file", help="Save ingested events to SQLite. Add --no-event-filter to retain events for other rules", type=str)
-    output_formats_args.add_argument("-l", "--logfile", "--log-file", help=f"Log file name (default: {DEFAULTS['logfile']})", default=None, type=str)
-    output_formats_args.add_argument("-L", "--limit", "--limit-results", help=f"Discard rules matching more events than this (alerts, for a correlation rule), per input database: per file in per-file mode, across the whole corpus when the run uses one database (--unified-db, or auto mode choosing it) (default: {DEFAULTS['limit']}, i.e. no limit)", type=int, default=None)
+    output_formats_args.add_argument("-d", "--dbfile", "--db-file", help="Save ingested events to SQLite. Add --no-event-filter to retain events for other rules", type=str, metavar="FILE")
+    output_formats_args.add_argument("-l", "--logfile", "--log-file", help=f"Log file name (default: {DEFAULTS['logfile']})", default=None, type=str, metavar="FILE")
+    output_formats_args.add_argument("-L", "--limit", "--limit-results", help=f"Discard rules matching more events than this (alerts, for a correlation rule), per input database: per file in per-file mode, across the whole corpus when the run uses one database (--unified-db, or auto mode choosing it) (default: {DEFAULTS['limit']}, i.e. no limit)", type=int, default=None, metavar="N")
 
     timeline_args = parser.add_argument_group('TIMELINE')
     timeline_args.add_argument("--timeline", nargs="?", const=DEFAULT_TIMELINE, default=None, metavar="FILE", help=f"Write every ingested event and correlation alert in time order by default: CSV, JSONL for a .jsonl or .ndjson name, or JSONL on stdout for '-' (default name: {DEFAULT_TIMELINE})")
@@ -292,15 +298,15 @@ def parse_arguments() -> argparse.Namespace:
 
     # Advanced configuration options
     config_formats_args = parser.add_argument_group('ADVANCED CONFIGURATION')
-    config_formats_args.add_argument("-c", "--config", help="JSON or YAML file containing field mappings and exclusions", type=str, default="config/config.yaml", action=_StoreGiven)
-    config_formats_args.add_argument("-LE", "--logs-encoding", help="Encoding of the source files, for the formats read as text: Sysmon for Linux, Auditd, EVTXtract and CSV (XML uses the encoding declared in the document, JSON is read as UTF-8)", type=str)
+    config_formats_args.add_argument("-c", "--config", help="JSON or YAML file containing field mappings and exclusions", type=str, default="config/config.yaml", action=_StoreGiven, metavar="FILE")
+    config_formats_args.add_argument("-LE", "--logs-encoding", help="Encoding of the source files, for the formats read as text: Sysmon for Linux, Auditd, EVTXtract and CSV (XML uses the encoding declared in the document, JSON is read as UTF-8)", type=str, metavar="ENC")
     config_formats_args.add_argument("-q", "--quiet", help="Show the final results, warnings and errors. Suppress the banner and progress.", action='store_true')
     config_formats_args.add_argument("--full-file-list", help="After a multi-file run, list every file instead of the 5 with the most detections", action='store_true')
     config_formats_args.add_argument("--debug", help="Enable debug logging", action='store_true')
     config_formats_args.add_argument("-n", "--nolog", "--no-log", help="Don't create the log file or the detections output file (files requested explicitly with --template, --dbfile, --keepflat, --package or --timeline are still written)", action='store_true')
     config_formats_args.add_argument("-U", "--update-rules", help="Update rulesets in the 'rules' directory", action='store_true')
     config_formats_args.add_argument("-v", "--version", help="Display Zircolite version", action='store_true')
-    config_formats_args.add_argument("--timefield", "--time-field", help="Timestamp column after field mappings (default auto-detected, falling back to SystemTime). Time filters can try another column if this one is absent", type=str, default=None)
+    config_formats_args.add_argument("--timefield", "--time-field", help="Timestamp column after field mappings (default auto-detected, falling back to SystemTime). Time filters can try another column if this one is absent", type=str, default=None, metavar="FIELD")
     config_formats_args.add_argument("--unified-db", "--all-in-one", help="Force unified database mode (all files in one DB, enables cross-file correlation)", action='store_true')
     config_formats_args.add_argument("--no-auto-mode", help="Disable automatic mode selection. Add --unified-db to correlate across files", action='store_true')
     config_formats_args.add_argument("--strict", help="Strict EVTX parsing: stop on corrupted or malformed chunks instead of skipping them. Forces sequential processing (default: lenient, recovers as many events as possible)", action='store_true')
@@ -319,31 +325,31 @@ def parse_arguments() -> argparse.Namespace:
     # Transform options
     transform_args = parser.add_argument_group('TRANSFORMS')
     transform_args.add_argument("--all-transforms", help="Enable all defined transforms (overrides enabled_transforms list)", action='store_true')
-    transform_args.add_argument("--transform-category", help="Enable transforms by category name (can be repeated). Use '--transform-list' to see available categories.", action='append', dest='transform_categories')
+    transform_args.add_argument("--transform-category", help="Enable transforms by category name (can be repeated). Use '--transform-list' to see available categories.", action='append', dest='transform_categories', metavar="CATEGORY")
     transform_args.add_argument("--transform-list", help="List available transform categories and their transforms, then exit", action='store_true')
 
     # YAML configuration file options
     yaml_config_args = parser.add_argument_group('YAML CONFIGURATION FILE')
-    yaml_config_args.add_argument("--yaml-config", "-Y", help="YAML configuration file (CLI arguments override file settings)", type=str)
+    yaml_config_args.add_argument("--yaml-config", "-Y", help="YAML configuration file (CLI arguments override file settings)", type=str, metavar="FILE")
     yaml_config_args.add_argument("--generate-config", help="Generate a default YAML configuration file and exit", type=str, metavar="OUTPUT_FILE")
 
     # Parallel processing options
     parallel_args = parser.add_argument_group('PARALLEL PROCESSING')
     parallel_args.add_argument("-P", "--no-parallel", help="Disable automatic parallel processing (parallel is enabled by default when beneficial)", action='store_true')
-    parallel_args.add_argument("-w", "--parallel-workers", help="Maximum number of parallel workers (default: auto-detect based on CPU/memory)", type=int)
+    parallel_args.add_argument("-w", "--parallel-workers", help="Maximum number of parallel workers (default: auto-detect based on CPU/memory)", type=int, metavar="N")
     parallel_args.add_argument("--executor", choices=("auto", "thread", "process"), default=None, help="File worker executor (default: auto selects processes for 32 MiB or more of input when CPU and memory allow two workers)")
     parallel_args.add_argument("--slice-size", metavar="MIB", type=_slice_size, default=None, help="How much of a large EVTX file one slice spans, in MiB (default: auto, which takes 128, or less for a small input or little memory per CPU core)")
-    parallel_args.add_argument("--parallel-memory-limit", help=f"Memory usage threshold percentage before throttling (default: {DEFAULTS['parallel_memory_limit']:g})", type=float, default=None)
+    parallel_args.add_argument("--parallel-memory-limit", help=f"Memory usage threshold percentage before throttling (default: {DEFAULTS['parallel_memory_limit']:g})", type=float, default=None, metavar="PERCENT")
 
     # Templating and package options
     templating_formats_args = parser.add_argument_group('TEMPLATING AND PACKAGE')
-    templating_formats_args.add_argument("-t", "--template", help="Jinja2 template to use for output generation", type=str, action='append', nargs='+')
-    templating_formats_args.add_argument("-T", "--templateOutput", "--template-output", help="Output file for Jinja2 template results", type=str, action='append', nargs='+')
+    templating_formats_args.add_argument("-t", "--template", help="Jinja2 template to use for output generation", type=str, action='append', nargs='+', metavar="FILE")
+    templating_formats_args.add_argument("-T", "--templateOutput", "--template-output", help="Output file for Jinja2 template results", type=str, action='append', nargs='+', metavar="FILE")
     templating_formats_args.add_argument("--template-append", help="Append to template output files instead of overwriting them. Useful for accumulating results across multiple runs (e.g. cumulative NDJSON exports). Note: not all templates produce append-safe output (single-document JSON layers will become invalid).", action='store_true', dest='template_append')
     templating_formats_args.add_argument("--timesketch", help="Write detections using the Timesketch template to timesketch-<RAND>.jsonl", action='store_true')
     templating_formats_args.add_argument("--navigator-output", help="Shortcut: generate ATT&CK Navigator layer JSON and write to navigator-<RAND>.json (or specify a custom filename)", type=str, metavar="OUTPUT_FILE", nargs='?', const="")
     templating_formats_args.add_argument("-G", "--package", help="Create a package for the Zircolite Viewer: every event of the run plus the detections, in one zip opened offline with a web browser", action='store_true')
-    templating_formats_args.add_argument("--package-dir", help="Existing directory to write the package to (default: the working directory)", type=str, default=None)
+    templating_formats_args.add_argument("--package-dir", help="Existing directory to write the package to (default: the working directory)", type=str, default=None, metavar="DIR")
     templating_formats_args.add_argument("--package-explore-index", action="store_true",
                                          help="Build a viewer package with a chronological index for Explore")
 
@@ -394,8 +400,8 @@ def _format_flag_extension(args: argparse.Namespace) -> str:
 
 def get_file_extension(args: argparse.Namespace) -> str:
     """Determine file extension based on input type."""
-    if args.fileext:
-        return args.fileext
+    if args.fileext and (stripped := args.fileext.lstrip(".")):
+        return stripped
     return _format_flag_extension(args)
 
 
@@ -622,7 +628,7 @@ def auto_detect_log_type(
             detection = detector.detect_batch(file_list)
         except ValueError as e:
             # e.g. password-protected archive without --archive-password
-            quit_on_error(f"[red]    [-] {e}[/]", logger)
+            quit_on_error(f"[red]    [-] {literal(e)}[/]", logger)
 
     logger.info(
         f"[+] Auto-detected log type: "
@@ -688,22 +694,23 @@ def _print_transform_categories(config_path: str, logger) -> bool:
     return True
 
 
-def _read_yaml_quietly(path: str | None) -> dict:
+def _read_yaml_quietly(path: str | None) -> tuple[bool, Any]:
     """Best-effort YAML read for the pre-logger phase.
 
-    Any problem here is left for :func:`resolve_run_config`, which has a logger
-    and reports it properly.
+    Returns ``(loaded, raw)`` so :func:`resolve_run_config` can reuse a
+    successful parse instead of reading the file twice. Any error is left for
+    :func:`resolve_run_config`, which has a logger and reports it properly.
     """
     if not path:
-        return {}
+        return False, {}
     try:
         from zircolite.utils import safe_load
 
         with open(path, encoding='utf-8') as f:
-            raw = safe_load(f) or {}
+            raw = safe_load(f)
     except Exception:
-        return {}
-    return raw if isinstance(raw, dict) else {}
+        return False, {}
+    return True, {} if raw is None else raw
 
 
 def resolve_logging_args(args: argparse.Namespace) -> None:
@@ -714,7 +721,34 @@ def resolve_logging_args(args: argparse.Namespace) -> None:
     the banner, so they cannot wait for the validated merge. Everything else
     is resolved by :func:`resolve_run_config`.
     """
-    run_config.resolve(args, _read_yaml_quietly(args.yaml_config), only=EARLY_DESTS)
+    loaded, raw = _read_yaml_quietly(args.yaml_config)
+    if loaded:
+        args._early_yaml_raw = raw
+    run_config.resolve(args, raw if isinstance(raw, dict) else {}, only=EARLY_DESTS)
+
+
+def _cli_yaml_overrides(args: argparse.Namespace) -> frozenset[str]:
+    """YAML keys supplied on the CLI so stale file values do not block overrides."""
+    overrides: set[str] = set()
+    if args.evtx:
+        overrides.add("input.path")
+    if args.ruleset:
+        overrides.add("rules.rulesets")
+    if getattr(args, "after", None) is not None:
+        overrides.add("time_filter.after")
+    if getattr(args, "before", None) is not None:
+        overrides.add("time_filter.before")
+    if getattr(args, "limit", None) is not None:
+        overrides.add("processing.limit")
+    if getattr(args, "csv_delimiter", None) is not None:
+        overrides.add("output.csv_delimiter")
+    if getattr(args, "auto_index", None) is not None:
+        overrides.add("processing.auto_index")
+    if getattr(args, "parallel_workers", None) is not None:
+        overrides.add("parallel.max_workers")
+    if getattr(args, "csv", False):
+        overrides.add("output.format")
+    return frozenset(overrides)
 
 
 def resolve_run_config(args, logger) -> argparse.Namespace:
@@ -724,7 +758,11 @@ def resolve_run_config(args, logger) -> argparse.Namespace:
 
     try:
         config_loader = ConfigLoader(logger=logger)
-        raw = config_loader.load_yaml(args.yaml_config)
+        if hasattr(args, "_early_yaml_raw"):
+            raw = args._early_yaml_raw
+            delattr(args, "_early_yaml_raw")
+        else:
+            raw = config_loader.load_yaml(args.yaml_config)
         yaml_config = config_loader.parse_config(raw)
 
         # Every issue here names something the run cannot honour: a key that
@@ -733,10 +771,10 @@ def resolve_run_config(args, logger) -> argparse.Namespace:
         # other than what the file asked for and still exited 0 -- a typo'd
         # `input.format` fell back to EVTX and reported zero detections. All of
         # them are reported together so one run names every problem.
-        issues = config_loader.validate_config(yaml_config)
+        issues = config_loader.validate_config(yaml_config, cli_overrides=_cli_yaml_overrides(args))
         if issues:
             for issue in issues:
-                logger.error(f"[red]    [-] Config error: {issue}[/]")
+                logger.error(f"[red]    [-] Config error: {literal(issue)}[/]")
             sys.exit(1)
 
         run_config.resolve(args, raw, skip=EARLY_DESTS)
@@ -1574,12 +1612,14 @@ def _run_processing(
     log_list = None
     all_results = []
 
-    # Load field mappings config early (needed for auto-detection)
-    field_mappings_config = None
-    if not args.db_input:
+    # Load field mappings config early (needed for auto-detection), reusing any
+    # copy already read during early timestamp detection in _main().
+    field_mappings_config = ctx.raw_config
+    if not args.db_input and field_mappings_config is None:
         from zircolite.utils import load_field_mappings
         try:
             field_mappings_config = load_field_mappings(args.config, logger=logger)
+            ctx.raw_config = field_mappings_config
         except Exception:
             field_mappings_config = None
 
@@ -1864,7 +1904,7 @@ def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
         except (FileExistsError, OSError) as e:
             print_error_panel(
                 "Cannot Write Configuration",
-                str(e),
+                literal(e),
                 "Choose a different path or remove the existing file.",
             )
             sys.exit(2)
@@ -1874,14 +1914,31 @@ def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
     if args.quiet:
         set_quiet_mode(True)
 
+    # Handle --version before touching any log file so read-only CWDs never
+    # fail and -q still prints the requested version line to stdout.
+    if args.version:
+        print_banner(version)
+        print(f"Zircolite - v{version}")
+        sys.exit(0)
+
     # Init logging. A YAML config can set debug/log_file/no_output, and those
     # have to be known before the logger exists
+    logfile_from_cli = args.logfile is not None
+    read_only_info = bool(args.transform_list or args.pipeline_list)
     resolve_logging_args(args)
     if args.timeline == "-":
         send_console_to_stderr()
-    if args.nolog:
+    if args.nolog or (read_only_info and not logfile_from_cli):
         args.logfile = None
-    logger = init_logger(args.debug, args.logfile)
+    try:
+        logger = init_logger(args.debug, args.logfile)
+    except OSError as exc:
+        print_error_panel(
+            "Cannot Open Log File",
+            f"Cannot open log file {literal(args.logfile)}: {literal(exc)}",
+            "Choose a writable path with -l <path>, or disable the log file with -n / --no-log.",
+        )
+        sys.exit(2)
 
     # In quiet mode, suppress INFO-level console output (file handler keeps everything)
     if args.quiet:
@@ -1891,11 +1948,6 @@ def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
 
     # Print Rich banner (single source of truth from console module)
     print_banner(version)
-
-    # Handle special commands
-    if args.version:
-        logger.info(f"Zircolite - v{version}")
-        sys.exit(0)
 
     memory_tracker = MemoryTracker(logger=logger)
     tracker_holder.append(memory_tracker)
@@ -1970,24 +2022,201 @@ def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
             )
         ]
 
+    # Fail-fast validations run before LogTypeDetector and RulesetHandler so
+    # trivial flag errors do not pay for log probing or Sigma conversion.
+    is_test_rules = bool(getattr(args, "test_rules", None))
+    events_after: time.struct_time | None = None
+    events_before: time.struct_time | None = None
+    ready_for_templating = False
+    if not args.pipeline_list:
+        if not is_test_rules and not args.evtx:
+            print_error_panel(
+                "Missing Input",
+                "No events source path provided.",
+                "Use '-e <PATH TO LOGS>' or '--events <PATH TO LOGS>'"
+            )
+            sys.exit(2)
+        if args.csv and len(args.ruleset) > 1:
+            csv_source = (
+                "the configuration file (output.format: csv)"
+                if getattr(args, '_csv_from_yaml', False)
+                else "--csv"
+            )
+            print_error_panel(
+                "Invalid Configuration",
+                "CSV output is not supported with multiple rulesets.",
+                f"CSV output was enabled via {literal(csv_source)}. Use a single ruleset for CSV output."
+            )
+            sys.exit(2)
+
+        # Only when CSV is actually being written: a delimiter set in a config file
+        # otherwise aborted an unrelated JSON run over a value nothing would read.
+        if args.csv and len(args.csv_delimiter) != 1:
+            # csv.DictWriter would raise mid-run, after the output file was opened
+            # and truncated, leaving a zero-byte CSV and a bare traceback
+            print_error_panel(
+                "Invalid Configuration",
+                f"The CSV delimiter must be exactly one character (got {literal(repr(args.csv_delimiter))}).",
+                "Use a single character, e.g. --csv-delimiter ';'"
+            )
+            sys.exit(2)
+
+        # "All" already includes every category, so passing both means one of them
+        # was going to be ignored. Silently is the wrong way to do that.
+        if args.all_transforms and args.transform_categories:
+            print_error_panel(
+                "Invalid Configuration",
+                "--all-transforms and --transform-category cannot be combined: "
+                "--all-transforms already enables every category.",
+                "Drop one of the two."
+            )
+            sys.exit(2)
+
+        if args.rulefilter:
+            args.rulefilter = [item for sublist in args.rulefilter for item in sublist]
+        if args.rulefilter and "" in args.rulefilter:
+            print_error_panel(
+                "Invalid Rule Filter",
+                "An empty --rulefilter (or rules.filters entry) is part of every title, "
+                "so it would remove every rule.",
+                "Give the text of the titles to skip, e.g. -R 'Noisy Rule'"
+            )
+            sys.exit(2)
+        for dest in ("rule_status", "include_tag", "exclude_tag"):
+            setattr(args, dest, flatten_groups(getattr(args, dest)) or None)
+        tag_problems = [problem for tag in (args.include_tag or []) + (args.exclude_tag or [])
+                        if (problem := tag_problem(tag))]
+        if tag_problems:
+            print_error_panel("Invalid Rule Selection", literal("; ".join(tag_problems)),
+                              "Give whole tags, each as its own value, e.g. --include-tag attack.execution attack.t1059")
+            sys.exit(2)
+
+        logger.info("[+] Checking prerequisites")
+
+        from zircolite.config import ProcessingConfig
+
+        try:
+            processing_options = ProcessingConfig(**{
+                name: getattr(args, name) for name in (
+                    "working_db", "working_db_dir", "sqlite_cache_mib",
+                    "flatten_backend", "rule_prefilter",
+                )
+            })
+            if processing_options.flatten_backend == "cython":
+                from zircolite.streaming import select_flatten_kernel
+
+                select_flatten_kernel("cython")
+        except (ValueError, RuntimeError, OSError) as exc:
+            quit_on_error(f"[red]    [-] {literal(exc)}[/]", logger)
+
+        if not is_test_rules:
+            # Parse timestamps
+            for flag, value in (('--after', args.after), ('--before', args.before)):
+                try:
+                    time.strptime(value, '%Y-%m-%dT%H:%M:%S')
+                except Exception:
+                    quit_on_error(
+                        f"[red]    [-] Wrong timestamp format for {flag}: '{literal(value)}'. Expected 'YYYY-MM-DDTHH:MM:SS'[/]",
+                        logger,
+                    )
+            events_after = time.strptime(args.after, '%Y-%m-%dT%H:%M:%S')
+            events_before = time.strptime(args.before, '%Y-%m-%dT%H:%M:%S')
+            if events_after >= events_before:
+                quit_on_error(
+                    f"[red]    [-] --after '{literal(args.after)}' must be earlier than --before '{literal(args.before)}'[/]",
+                    logger,
+                )
+
+            # Check templates
+            if args.template is None and args.templateOutput is not None:
+                quit_on_error(
+                    "[red]    [-] --templateOutput requires --template (-t) to be set[/]",
+                    logger,
+                )
+            if args.template is not None:
+                # A relative templates/... path has to resolve from the install as well,
+                # so a -t or a YAML config written once works from any directory.
+                args.template = [
+                    [resolve_shipped_template(entry) for entry in template]
+                    for template in args.template
+                ]
+                if args.csv:
+                    quit_on_error("[red]    [-] You cannot use templates in CSV mode[/]", logger)
+                if args.templateOutput is None or len(args.template) != len(args.templateOutput):
+                    n_tmpl = len(args.template)
+                    n_out = len(args.templateOutput) if args.templateOutput else 0
+                    quit_on_error(f"[red]    [-] Number of --templateOutput values ({n_out}) must match --template count ({n_tmpl})[/]", logger)
+                for template in args.template:
+                    if len(template) > 1:
+                        quit_on_error(
+                            f"[red]    [-] Only one template per -t/--template flag is supported (got: {literal(' '.join(template))})[/]",
+                            logger,
+                        )
+                    check_if_exists(
+                        template[0],
+                        f"[red]    [-] Cannot find template: {literal(template[0])}. Default templates are available here: https://github.com/wagga40/Zircolite/tree/master/templates[/]",
+                        logger,
+                    )
+                for output_spec in args.templateOutput:
+                    if len(output_spec) > 1:
+                        quit_on_error(
+                            f"[red]    [-] Only one output file per -T/--templateOutput flag is supported (got: {literal(' '.join(output_spec))})[/]",
+                            logger,
+                        )
+                ready_for_templating = True
+
+            # --limit -1 disables the limit; any other non-positive value would silently
+            # discard every detection (execute_ruleset drops results with count > limit)
+            if args.limit == 0 or args.limit < -1:
+                quit_on_error(
+                    "[red]    [-] --limit must be a positive integer (or -1 to disable)[/]",
+                    logger,
+                )
+
+            # CSV mode adjustments (the .csv output name is applied while resolving)
+            if args.csv:
+                ready_for_templating = False
+
+            if args.dbfile and Path(args.dbfile).exists():
+                print_error_panel(
+                    "Database File Exists",
+                    f"The database file '{literal(args.dbfile)}' already exists.",
+                    "Remove the existing file or choose a different path with --dbfile."
+                )
+                sys.exit(2)
+
+            _check_outputs_replace_nothing(args)
+            if args.performance_json is not None:
+                _check_named_output("performance report", "performance_json", args)
+            # Database input never flattens, so it has no such file to place.
+            if isinstance(args.keepflat, str) and not args.db_input:
+                if args.keepflat == "-":
+                    print_error_panel("Invalid Output Path", "The flattened events cannot go to standard output.",
+                                      "Name a file, or use --keepflat alone for a generated name.")
+                    sys.exit(2)
+                _check_named_output("flattened events file", "keepflat", args)
+
     # Early timestamp detection: resolve the effective time field *before* ruleset
     # conversion so that correlation rule SQL references the correct column name.
     # The full auto_detect_log_type still runs later inside _run_processing for
     # format flags, file re-discovery, etc.; this only updates args.timefield.
+    cached_field_mappings = None
     if (
         args.evtx
+        and not args.pipeline_list
+        and not is_test_rules
         and not _is_explicit(args, "timefield", "SystemTime")
         and not _has_explicit_format_flag(args)
         and Path(args.evtx).exists()
     ):
         try:
             from zircolite.utils import load_field_mappings
-            _fm = load_field_mappings(args.config, logger=logger)
+            cached_field_mappings = load_field_mappings(args.config, logger=logger)
         except Exception:
-            _fm = None
+            cached_field_mappings = None
         _ts_fields = None
-        if _fm:
-            _ts_cfg = _fm.get("timestamp_detection", {})
+        if cached_field_mappings:
+            _ts_cfg = cached_field_mappings.get("timestamp_detection", {})
             _ts_fields = _ts_cfg.get("detection_fields")
         _early_files = list(discover_files(args, logger))
         if _early_files:
@@ -2000,34 +2229,15 @@ def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
                 _detection = _detector.detect_batch(_early_files)
             except ValueError as e:
                 # e.g. password-protected archive without --archive-password
-                quit_on_error(f"[red]    [-] {e}[/]", logger)
+                quit_on_error(f"[red]    [-] {literal(e)}[/]", logger)
             # Cache for auto_detect_log_type so detection does not run twice
             args._early_detection = _detection
             args._early_detection_files = _early_files
             if _detection.timestamp_field:
                 args.timefield = _mapped_timestamp_field(
-                    _detection.timestamp_field, _fm,
+                    _detection.timestamp_field, cached_field_mappings,
                     raw=_detection.timestamp_field_is_raw, path=_detection.timestamp_field_path,
                 )
-
-    if args.rulefilter:
-        args.rulefilter = [item for sublist in args.rulefilter for item in sublist]
-    if args.rulefilter and "" in args.rulefilter:
-        print_error_panel(
-            "Invalid Rule Filter",
-            "An empty --rulefilter (or rules.filters entry) is part of every title, "
-            "so it would remove every rule.",
-            "Give the text of the titles to skip, e.g. -R 'Noisy Rule'"
-        )
-        sys.exit(2)
-    for dest in ("rule_status", "include_tag", "exclude_tag"):
-        setattr(args, dest, flatten_groups(getattr(args, dest)) or None)
-    tag_problems = [problem for tag in (args.include_tag or []) + (args.exclude_tag or [])
-                    if (problem := tag_problem(tag))]
-    if tag_problems:
-        print_error_panel("Invalid Rule Selection", escape("; ".join(tag_problems)),
-                          "Give whole tags, each as its own value, e.g. --include-tag attack.execution attack.t1059")
-        sys.exit(2)
 
     # Load rulesets (with spinner for visual feedback during pySigma conversion)
     logger.info("[+] Loading rulesets")
@@ -2046,7 +2256,8 @@ def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
     from zircolite import analysis_cache
     from zircolite.rules import RulesetHandler, UnknownPipelineError
 
-    analysis_cache.enable()
+    if not args.pipeline_list:
+        analysis_cache.enable()
     try:
         with console.status("[bold cyan]Loading and converting rulesets...", spinner="dots") if not is_quiet() else nullcontext():
             rulesets_manager = RulesetHandler(ruleset_config, logger=logger, list_pipelines_only=args.pipeline_list,
@@ -2054,8 +2265,8 @@ def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
     except UnknownPipelineError as e:
         print_error_panel(
             "Unknown Pipeline",
-            escape(str(e)),
-            f"List installed pipelines with '--pipeline-list'. {e.hint}.",
+            literal(e),
+            f"List installed pipelines with '--pipeline-list'. {literal(e.hint)}.",
         )
         sys.exit(2)
     if args.pipeline_list:
@@ -2084,10 +2295,10 @@ def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
         )
 
     # Handle --test-rules: validate rules against test cases and exit
-    if getattr(args, 'test_rules', None):
+    if is_test_rules:
         from zircolite.console import print_rule_test_results
         from zircolite.core import ZircoliteCore
-        check_if_exists(args.test_rules, f"[red]    [-] Cannot find test file: {args.test_rules}[/]", logger)
+        check_if_exists(args.test_rules, f"[red]    [-] Cannot find test file: {literal(args.test_rules)}[/]", logger)
         logger.info(f"[+] Running rule tests from: {make_file_link(args.test_rules)}")
         _test_core = ZircoliteCore(args.config, logger=logger)
         _test_core.load_ruleset_from_var(rulesets_manager.rulesets)
@@ -2095,7 +2306,7 @@ def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
             test_results = _test_core.run_rule_tests(args.test_rules)
         except ValueError as e:
             _test_core.close()
-            quit_on_error(f"[red]    [-] {e}[/]", logger)
+            quit_on_error(f"[red]    [-] {literal(e)}[/]", logger)
         _test_core.close()
         print_section("Rule Testing")
         print_rule_test_results(test_results)
@@ -2109,7 +2320,7 @@ def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
             left_out = f" ({', '.join(selection_flags)} may have left them out)" if selection_flags else ""
             logger.error(
                 f"[red]    [-] {len(orphan_cases)} test case(s) match no rule in "
-                f"the ruleset: {', '.join(r.get('title') or r.get('id') or '?' for r in orphan_cases[:5])}"
+                f"the ruleset: {', '.join(literal(r.get('title') or r.get('id') or '?') for r in orphan_cases[:5])}"
                 f"{' ...' if len(orphan_cases) > 5 else ''}{left_out}[/]"
             )
         tests_failed = bool(orphan_cases) or any(
@@ -2117,126 +2328,6 @@ def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
             for r in test_results
         )
         sys.exit(1 if tests_failed else 0)
-
-    # Validate required arguments
-    if not args.evtx:
-        print_error_panel(
-            "Missing Input",
-            "No events source path provided.",
-            "Use '-e <PATH TO LOGS>' or '--events <PATH TO LOGS>'"
-        )
-        sys.exit(2)
-    if args.csv and len(args.ruleset) > 1:
-        csv_source = (
-            "the configuration file (output.format: csv)"
-            if getattr(args, '_csv_from_yaml', False)
-            else "--csv"
-        )
-        print_error_panel(
-            "Invalid Configuration",
-            "CSV output is not supported with multiple rulesets.",
-            f"CSV output was enabled via {literal(csv_source)}. Use a single ruleset for CSV output."
-        )
-        sys.exit(2)
-
-    # Only when CSV is actually being written: a delimiter set in a config file
-    # otherwise aborted an unrelated JSON run over a value nothing would read.
-    if args.csv and len(args.csv_delimiter) != 1:
-        # csv.DictWriter would raise mid-run, after the output file was opened
-        # and truncated, leaving a zero-byte CSV and a bare traceback
-        print_error_panel(
-            "Invalid Configuration",
-            f"The CSV delimiter must be exactly one character (got {args.csv_delimiter!r}).",
-            "Use a single character, e.g. --csv-delimiter ';'"
-        )
-        sys.exit(2)
-
-    # "All" already includes every category, so passing both means one of them
-    # was going to be ignored. Silently is the wrong way to do that.
-    if args.all_transforms and args.transform_categories:
-        print_error_panel(
-            "Invalid Configuration",
-            "--all-transforms and --transform-category cannot be combined: "
-            "--all-transforms already enables every category.",
-            "Drop one of the two."
-        )
-        sys.exit(2)
-
-    logger.info("[+] Checking prerequisites")
-
-    from zircolite.config import ProcessingConfig
-
-    try:
-        processing_options = ProcessingConfig(**{
-            name: getattr(args, name) for name in (
-                "working_db", "working_db_dir", "sqlite_cache_mib",
-                "flatten_backend", "rule_prefilter",
-            )
-        })
-        if processing_options.flatten_backend == "cython":
-            from zircolite.streaming import select_flatten_kernel
-
-            select_flatten_kernel("cython")
-    except (ValueError, RuntimeError, OSError) as exc:
-        quit_on_error(f"[red]    [-] {exc}[/]", logger)
-
-    # Parse timestamps
-    for flag, value in (('--after', args.after), ('--before', args.before)):
-        try:
-            time.strptime(value, '%Y-%m-%dT%H:%M:%S')
-        except Exception:
-            quit_on_error(f"[red]    [-] Wrong timestamp format for {flag}: '{value}'. Expected 'YYYY-MM-DDTHH:MM:SS'[/]", logger)
-    events_after = time.strptime(args.after, '%Y-%m-%dT%H:%M:%S')
-    events_before = time.strptime(args.before, '%Y-%m-%dT%H:%M:%S')
-    if events_after >= events_before:
-        quit_on_error(f"[red]    [-] --after '{args.after}' must be earlier than --before '{args.before}'[/]", logger)
-
-    # Check templates
-    ready_for_templating = False
-    if args.template is None and args.templateOutput is not None:
-        quit_on_error(
-            "[red]    [-] --templateOutput requires --template (-t) to be set[/]",
-            logger,
-        )
-    if args.template is not None:
-        # A relative templates/... path has to resolve from the install as well,
-        # so a -t or a YAML config written once works from any directory.
-        args.template = [
-            [resolve_shipped_template(entry) for entry in template]
-            for template in args.template
-        ]
-        if args.csv:
-            quit_on_error("[red]    [-] You cannot use templates in CSV mode[/]", logger)
-        if args.templateOutput is None or len(args.template) != len(args.templateOutput):
-            n_tmpl = len(args.template)
-            n_out = len(args.templateOutput) if args.templateOutput else 0
-            quit_on_error(f"[red]    [-] Number of --templateOutput values ({n_out}) must match --template count ({n_tmpl})[/]", logger)
-        for template in args.template:
-            if len(template) > 1:
-                quit_on_error(
-                    f"[red]    [-] Only one template per -t/--template flag is supported (got: {' '.join(template)})[/]",
-                    logger,
-                )
-            check_if_exists(template[0], f"[red]    [-] Cannot find template: {template[0]}. Default templates are available here: https://github.com/wagga40/Zircolite/tree/master/templates[/]", logger)
-        for output_spec in args.templateOutput:
-            if len(output_spec) > 1:
-                quit_on_error(
-                    f"[red]    [-] Only one output file per -T/--templateOutput flag is supported (got: {' '.join(output_spec)})[/]",
-                    logger,
-                )
-        ready_for_templating = True
-
-    # --limit -1 disables the limit; any other non-positive value would silently
-    # discard every detection (execute_ruleset drops results with count > limit)
-    if args.limit == 0 or args.limit < -1:
-        quit_on_error(
-            "[red]    [-] --limit must be a positive integer (or -1 to disable)[/]",
-            logger,
-        )
-
-    # CSV mode adjustments (the .csv output name is applied while resolving)
-    if args.csv:
-        ready_for_templating = False
 
     template_sources = {}
     retain_results = False
@@ -2249,14 +2340,6 @@ def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
         template_sources = templates.sources
         row_exports = templates.row_exports()
 
-    if args.dbfile and Path(args.dbfile).exists():
-        print_error_panel(
-            "Database File Exists",
-            f"The database file '{literal(args.dbfile)}' already exists.",
-            "Remove the existing file or choose a different path with --dbfile."
-        )
-        sys.exit(2)
-
     # Section separator before processing
     print_section("Processing")
 
@@ -2266,16 +2349,6 @@ def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
         memory_tracker.start()
     else:
         memory_tracker.sample()
-    _check_outputs_replace_nothing(args)
-    if args.performance_json is not None:
-        _check_named_output("performance report", "performance_json", args)
-    # Database input never flattens, so it has no such file to place.
-    if isinstance(args.keepflat, str) and not args.db_input:
-        if args.keepflat == "-":
-            print_error_panel("Invalid Output Path", "The flattened events cannot go to standard output.",
-                              "Name a file, or use --keepflat alone for a generated name.")
-            sys.exit(2)
-        _check_named_output("flattened events file", "keepflat", args)
 
     shared_rule_keys = rule_index(rulesets_manager.rulesets) if (args.package or timeline_choice) else None
     package_spool = (
@@ -2308,6 +2381,8 @@ def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
         logger.info("[+] Event filtering disabled (--no-event-filter)")
 
     # Create processing context
+    if events_after is None or events_before is None:
+        quit_on_error("[red]    [-] Invalid time range configuration[/]", logger)
     ctx = ProcessingContext(
         config=args.config,
         logger=logger,
@@ -2345,6 +2420,7 @@ def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
         package_spool=package_spool,
         timeline_spool=timeline_spool,
         export_spool=export_spool,
+        raw_config=cached_field_mappings,
     )
 
     log_list: list[Path] | None = None
@@ -2450,7 +2526,7 @@ def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
 
     if strict_error is not None:
         quit_on_error(
-            f"[red]    [-] {strict_error}[/]\n"
+            f"[red]    [-] {literal(strict_error)}[/]\n"
             "[yellow]   [!] Aborted because [cyan]--strict[/] is set; "
             "omit it to skip malformed chunks and keep the events read so far.[/]",
             logger,

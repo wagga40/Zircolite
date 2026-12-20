@@ -874,3 +874,73 @@ class TestExampleConfigStaysComplete:
         issues = loader.validate_config(config)
 
         assert not any("Unknown configuration key" in i for i in issues)
+
+
+class TestConfigValidationHardening:
+    """Non-mapping sections, CLI overrides, fuzzy hints, and cross-field checks."""
+
+    def test_non_mapping_root_and_sections_report_clean_errors(self, test_logger):
+        loader = ConfigLoader(logger=test_logger)
+        root_cfg = loader.parse_config(["not", "a", "mapping"])
+        root_issues = loader.validate_config(root_cfg)
+        assert any("Configuration root must be a mapping" in i for i in root_issues)
+
+        bad_cfg = loader.parse_config({
+            "input": "/nonexistent/foo",
+            "output": {"templates": "not-a-list"},
+        })
+        issues = loader.validate_config(bad_cfg)
+        assert any("Section 'input' must be a mapping" in i for i in issues)
+        assert any("output.templates must be a list of mappings" in i for i in issues)
+
+    def test_non_dict_template_entry_reports_clean_error(self, test_logger):
+        loader = ConfigLoader(logger=test_logger)
+        cfg = loader.parse_config({"output": {"templates": ["bad-entry"]}})
+        issues = loader.validate_config(cfg)
+        assert any("Template entries must be mappings" in i for i in issues)
+
+    def test_cli_overrides_skip_stale_yaml_path_and_ruleset(self, test_logger):
+        loader = ConfigLoader(logger=test_logger)
+        cfg = loader.parse_config({
+            "input": {"path": "/does/not/exist"},
+            "rules": {"rulesets": ["/missing/rules.json"]},
+        })
+        assert loader.validate_config(cfg)
+        assert loader.validate_config(
+            cfg, cli_overrides=frozenset({"input.path", "rules.rulesets"})
+        ) == []
+
+    @pytest.mark.parametrize("section,key,expected", [
+        ("output", "keepflat", "output.keep_flat"),
+        ("output", "outfile", "output.file"),
+        ("input", "formt", "input.format"),
+    ])
+    def test_unknown_keys_include_fuzzy_or_alias_hints(self, test_logger, section, key, expected):
+        loader = ConfigLoader(logger=test_logger)
+        cfg = loader.parse_config({section: {key: "x"}})
+        issues = loader.validate_config(cfg)
+        assert any(f"did you mean '{expected}'" in i for i in issues)
+
+    def test_cross_field_and_range_validation_checks(self, test_logger):
+        loader = ConfigLoader(logger=test_logger)
+        cfg = loader.parse_config({
+            "time_filter": {
+                "after": "2025-01-01T00:00:00",
+                "before": "2024-01-01T00:00:00",
+            },
+            "processing": {
+                "limit": 0,
+                "auto_index": -2,
+                "all_transforms": True,
+                "transform_categories": ["commandline"],
+            },
+            "output": {"csv_delimiter": ";;"},
+            "parallel": {"enabled": True, "min_workers": 4, "max_workers": 2},
+        })
+        issues = loader.validate_config(cfg)
+        assert any("must be earlier than time_filter.before" in i for i in issues)
+        assert any("processing.limit" in i for i in issues)
+        assert any("processing.auto_index" in i for i in issues)
+        assert any("all_transforms" in i and "transform_categories" in i for i in issues)
+        assert any("csv_delimiter" in i for i in issues)
+        assert any("min_workers" in i and "max_workers" in i for i in issues)

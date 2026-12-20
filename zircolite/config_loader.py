@@ -8,6 +8,7 @@ This module provides:
 - Default value handling
 """
 
+import difflib
 import logging
 import os
 from dataclasses import dataclass, field, fields
@@ -156,6 +157,8 @@ class ZircoliteConfig:
     # Dotted keys found in the YAML file that no section recognises. Reported
     # by validate_config so a typo does not silently do nothing.
     unknown_keys: list[str] = field(default_factory=list)
+    # Structural errors detected while parsing (e.g. non-mapping root/sections).
+    structure_errors: list[str] = field(default_factory=list)
 
 
 # Section name -> dataclass. Every accepted YAML key is a field of one of these,
@@ -171,6 +174,57 @@ SECTIONS: dict[str, Any] = {
 }
 
 
+_CLI_KEY_ALIASES: dict[str, str] = {
+    "evtx": "input.path",
+    "events": "input.path",
+    "fileext": "input.file_extension",
+    "no_recursion": "input.recursive",
+    "logs_encoding": "input.encoding",
+    "ruleset": "rules.rulesets",
+    "pipeline": "rules.pipelines",
+    "rulefilter": "rules.filters",
+    "rule_status": "rules.status",
+    "include_tag": "rules.include_tags",
+    "exclude_tag": "rules.exclude_tags",
+    "outfile": "output.file",
+    "csv": "output.format",
+    "keepflat": "output.keep_flat",
+    "dbfile": "output.db_file",
+    "logfile": "output.log_file",
+    "nolog": "output.no_output",
+    "no_log": "output.no_output",
+    "timefield": "processing.time_field",
+    "no_event_filter": "processing.event_filter_enabled",
+    "strict": "processing.strict_evtx",
+    "transform_category": "processing.transform_categories",
+    "no_auto_mode": "processing.auto_mode",
+    "parallel_workers": "parallel.max_workers",
+    "parallel_memory_limit": "parallel.memory_limit_percent",
+    "no_parallel": "parallel.enabled",
+}
+
+
+def _unknown_key_hint(key: str) -> str:
+    """Suggest the intended YAML key for a typo or CLI flag name."""
+    all_valid = [f"{sec}.{f.name}" for sec, cls in SECTIONS.items() for f in fields(cls)]
+    if "." in key:
+        sec, sub = key.split(".", 1)
+        if sub in _CLI_KEY_ALIASES:
+            return f" (did you mean '{_CLI_KEY_ALIASES[sub]}'?)"
+        if sec in SECTIONS:
+            known = [f.name for f in fields(SECTIONS[sec])]
+            if close := difflib.get_close_matches(sub, known, n=1, cutoff=0.6):
+                return f" (did you mean '{sec}.{close[0]}'?)"
+        if close := difflib.get_close_matches(key, all_valid, n=1, cutoff=0.6):
+            return f" (did you mean '{close[0]}'?)"
+        return ""
+    if key in _CLI_KEY_ALIASES:
+        return f" (did you mean '{_CLI_KEY_ALIASES[key]}'?)"
+    if close := difflib.get_close_matches(key, [*SECTIONS, *all_valid], n=1, cutoff=0.6):
+        return f" (did you mean '{close[0]}'?)"
+    return ""
+
+
 def unknown_yaml_keys(config_dict: dict[str, Any]) -> list[str]:
     """Dotted keys in *config_dict* that no configuration section defines.
 
@@ -178,13 +232,17 @@ def unknown_yaml_keys(config_dict: dict[str, Any]) -> list[str]:
     ``keep_flat``, ``--nolog`` is ``no_output``), so a typo is easy to make and
     would otherwise do nothing at all.
     """
+    if not isinstance(config_dict, dict):
+        return []
     unknown: list[str] = []
-    for name, value in (config_dict or {}).items():
+    for name, value in config_dict.items():
         if name not in SECTIONS:
-            unknown.append(name)
+            unknown.append(str(name))
+            continue
+        if value is None or not isinstance(value, dict):
             continue
         known = {f.name for f in fields(SECTIONS[name])}
-        for key in (value or {}):
+        for key in value:
             if key not in known:
                 unknown.append(f"{name}.{key}")
     return unknown
@@ -236,7 +294,7 @@ class ConfigLoader:
 
         from .console import literal
 
-        self.logger.info(f"[cyan][+] Loaded configuration from: {literal(config_path)}[/]")
+        self.logger.debug(f"[cyan][+] Loaded configuration from: {literal(config_path)}[/]")
         return config_dict
 
     def parse_config(self, config_dict: dict[str, Any]) -> ZircoliteConfig:
@@ -250,14 +308,29 @@ class ConfigLoader:
             ZircoliteConfig instance
         """
         config = ZircoliteConfig()
+        if not isinstance(config_dict, dict):
+            config.structure_errors.append(
+                f"Configuration root must be a mapping, got {type(config_dict).__name__}"
+            )
+            return config
+
         config.unknown_keys = unknown_yaml_keys(config_dict)
 
-        # A present-but-empty section (`processing:` with nothing under it) parses
-        # as None, so every section is read through `or {}`.
+        def _section(name: str) -> dict[str, Any] | None:
+            if name not in config_dict:
+                return None
+            raw = config_dict[name]
+            if raw is None:
+                return {}
+            if not isinstance(raw, dict):
+                config.structure_errors.append(
+                    f"Section '{name}' must be a mapping, got {type(raw).__name__}"
+                )
+                return None
+            return raw
 
         # Parse input section
-        if 'input' in config_dict:
-            inp = config_dict['input'] or {}
+        if (inp := _section('input')) is not None:
             config.input = InputConfig(
                 path=inp.get('path'),
                 format=inp.get('format', 'evtx'),
@@ -270,12 +343,18 @@ class ConfigLoader:
             )
 
         # Parse rules section
-        if 'rules' in config_dict:
-            rules = config_dict['rules'] or {}
+        if (rules := _section('rules')) is not None:
             # dict.get returns None when the key is present-but-null (rulesets:)
-            rulesets = rules.get('rulesets') or []
-            if isinstance(rulesets, str):
+            rulesets = rules.get('rulesets')
+            if rulesets is None:
+                rulesets = []
+            elif isinstance(rulesets, str):
                 rulesets = [rulesets]
+            elif not isinstance(rulesets, list):
+                config.structure_errors.append(
+                    f"rules.rulesets must be a string or list of strings, got {type(rulesets).__name__}"
+                )
+                rulesets = []
             config.rules = RulesConfig(
                 rulesets=rulesets,
                 pipelines=rules.get('pipelines'),
@@ -289,9 +368,13 @@ class ConfigLoader:
             )
 
         # Parse output section
-        if 'output' in config_dict:
-            out = config_dict['output'] or {}
+        if (out := _section('output')) is not None:
             templates = out.get('templates')
+            if templates is not None and not isinstance(templates, list):
+                config.structure_errors.append(
+                    f"output.templates must be a list of mappings, got {type(templates).__name__}"
+                )
+                templates = None
             config.output = OutputConfig(
                 file=out.get('file', DEFAULT_OUTFILE),
                 format=out.get('format', 'json'),
@@ -316,8 +399,15 @@ class ConfigLoader:
             )
 
         # Parse processing section
-        if 'processing' in config_dict:
-            proc = config_dict['processing'] or {}
+        if (proc := _section('processing')) is not None:
+            raw_auto_index = proc.get('auto_index', 0)
+            if raw_auto_index is None:
+                auto_index = 0
+            elif isinstance(raw_auto_index, bool) or not isinstance(raw_auto_index, int):
+                config.structure_errors.append("processing.auto_index must be a non-negative integer")
+                auto_index = 0
+            else:
+                auto_index = raw_auto_index
             config.processing = YamlProcessingConfig(
                 unified_db=proc.get('unified_db', False),
                 auto_mode=proc.get('auto_mode', True),
@@ -329,7 +419,7 @@ class ConfigLoader:
                 transform_categories=proc.get('transform_categories'),
                 add_index=proc.get('add_index'),
                 remove_index=proc.get('remove_index'),
-                auto_index=int(proc.get('auto_index', 0) or 0),
+                auto_index=auto_index,
                 strict_evtx=proc.get('strict_evtx', False),
                 working_db=proc.get("working_db", "memory"),
                 working_db_dir=proc.get("working_db_dir", None),
@@ -339,16 +429,14 @@ class ConfigLoader:
             )
 
         # Parse time_filter section
-        if 'time_filter' in config_dict:
-            tf = config_dict['time_filter'] or {}
+        if (tf := _section('time_filter')) is not None:
             config.time_filter = TimeFilterConfig(
                 after=tf.get('after', DEFAULT_AFTER),
                 before=tf.get('before', DEFAULT_BEFORE)
             )
 
         # Parse parallel section
-        if 'parallel' in config_dict:
-            par = config_dict['parallel'] or {}
+        if (par := _section('parallel')) is not None:
             config.parallel = ParallelProcessingConfig(
                 enabled=par.get('enabled', True),
                 max_workers=par.get('max_workers'),
@@ -363,26 +451,34 @@ class ConfigLoader:
 
         return config
 
-    def validate_config(self, config: ZircoliteConfig) -> list[str]:
+    def validate_config(
+        self,
+        config: ZircoliteConfig,
+        *,
+        cli_overrides: frozenset[str] = frozenset(),
+    ) -> list[str]:
         """
         Validate configuration and return list of issues.
 
         Args:
             config: Configuration to validate
+            cli_overrides: Dotted YAML keys supplied on the CLI so stale
+                file values for those keys do not block the run.
 
         Returns:
             List of validation error messages (empty if valid)
         """
-        issues = []
+        issues = list(config.structure_errors)
 
         for key in config.unknown_keys:
-            issues.append(f"Unknown configuration key: {key}")
+            issues.append(f"Unknown configuration key: {key}{_unknown_key_hint(key)}")
 
         # Validate input
-        if isinstance(config.input.path, list):
-            issues.append("input.path must be a single path string, not a list")
-        elif config.input.path and not Path(config.input.path).exists():
-            issues.append(f"Input path does not exist: {config.input.path}")
+        if "input.path" not in cli_overrides:
+            if isinstance(config.input.path, list):
+                issues.append("input.path must be a single path string, not a list")
+            elif config.input.path and not Path(config.input.path).exists():
+                issues.append(f"Input path does not exist: {config.input.path}")
 
         if not is_valid_yaml_format(config.input.format):
             issues.append(
@@ -393,9 +489,10 @@ class ConfigLoader:
         # Validate rules. A configuration file is written once and run from
         # anywhere, so a relative rules/ or templates/ entry has to be tested
         # where the run will actually look for it, not only in the CWD.
-        for ruleset in config.rules.rulesets:
-            if not Path(resolve_shipped_ruleset(ruleset)).exists():
-                issues.append(f"Ruleset not found: {ruleset}")
+        if "rules.rulesets" not in cli_overrides:
+            for ruleset in config.rules.rulesets:
+                if not isinstance(ruleset, str) or not Path(resolve_shipped_ruleset(ruleset)).exists():
+                    issues.append(f"Ruleset not found: {ruleset}")
         if config.rules.timestamp_format not in (None, *TIMESTAMP_FORMATS):
             issues.append(f"timestamp_format must be one of: {', '.join(TIMESTAMP_FORMATS)}")
         if config.rules.min_level not in (None, *RULE_LEVELS):
@@ -412,8 +509,19 @@ class ConfigLoader:
         if config.output.format not in ['json', 'csv']:
             issues.append(f"Invalid output format: {config.output.format}. Must be 'json' or 'csv'")
 
-        if config.output.format == 'csv' and len(config.rules.rulesets) > 1:
+        if (
+            config.output.format == 'csv'
+            and "rules.rulesets" not in cli_overrides
+            and len(config.rules.rulesets) > 1
+        ):
             issues.append("CSV output is not supported with multiple rulesets")
+        if (
+            "output.csv_delimiter" not in cli_overrides
+            and (not isinstance(config.output.csv_delimiter, str) or len(config.output.csv_delimiter) != 1)
+        ):
+            issues.append(
+                f"output.csv_delimiter must be a single character (got {config.output.csv_delimiter!r})"
+            )
         if config.output.timeline_scope not in (None, *TIMELINE_SCOPES):
             issues.append(f"output.timeline_scope must be one of {', '.join(TIMELINE_SCOPES)}")
         keep_flat = config.output.keep_flat
@@ -430,22 +538,46 @@ class ConfigLoader:
         # Validate templates
         if config.output.templates:
             for tmpl in config.output.templates:
-                if 'template' not in tmpl or 'output' not in tmpl:
+                if not isinstance(tmpl, dict):
+                    issues.append("Template entries must be mappings with 'template' and 'output' keys")
+                elif 'template' not in tmpl or 'output' not in tmpl:
                     issues.append("Template entries must have 'template' and 'output' keys")
-                elif not Path(resolve_shipped_template(tmpl['template'])).exists():
+                elif not isinstance(tmpl['template'], str) or not Path(resolve_shipped_template(tmpl['template'])).exists():
                     issues.append(f"Template file not found: {tmpl['template']}")
 
         # Validate time filters
         import time
-        try:
-            time.strptime(config.time_filter.after, '%Y-%m-%dT%H:%M:%S')
-        except ValueError:
-            issues.append(f"Invalid 'after' timestamp format: {config.time_filter.after}")
+        parsed_after = None
+        parsed_before = None
+        if "time_filter.after" not in cli_overrides:
+            try:
+                parsed_after = time.strptime(config.time_filter.after, '%Y-%m-%dT%H:%M:%S')
+            except (ValueError, TypeError):
+                issues.append(f"Invalid 'after' timestamp format: {config.time_filter.after}")
 
-        try:
-            time.strptime(config.time_filter.before, '%Y-%m-%dT%H:%M:%S')
-        except ValueError:
-            issues.append(f"Invalid 'before' timestamp format: {config.time_filter.before}")
+        if "time_filter.before" not in cli_overrides:
+            try:
+                parsed_before = time.strptime(config.time_filter.before, '%Y-%m-%dT%H:%M:%S')
+            except (ValueError, TypeError):
+                issues.append(f"Invalid 'before' timestamp format: {config.time_filter.before}")
+
+        if parsed_after is not None and parsed_before is not None and parsed_after >= parsed_before:
+            issues.append(
+                f"time_filter.after ({config.time_filter.after}) must be earlier than "
+                f"time_filter.before ({config.time_filter.before})"
+            )
+
+        # Validate processing config
+        if "processing.limit" not in cli_overrides:
+            limit = config.processing.limit
+            if isinstance(limit, bool) or not isinstance(limit, int) or limit == 0 or limit < -1:
+                issues.append("processing.limit must be a positive integer (or -1 to disable)")
+        if "processing.auto_index" not in cli_overrides:
+            auto_index = config.processing.auto_index
+            if isinstance(auto_index, bool) or not isinstance(auto_index, int) or auto_index < 0:
+                issues.append("processing.auto_index must be a non-negative integer")
+        if config.processing.all_transforms and config.processing.transform_categories:
+            issues.append("processing.all_transforms and processing.transform_categories cannot be combined")
 
         # Validate parallel config
         for name, choices in (
@@ -467,11 +599,24 @@ class ConfigLoader:
         if size != "auto" and (isinstance(size, bool) or not isinstance(size, int) or size < 1):
             issues.append("slice_size must be auto or a whole number of MiB, 1 or more")
         if config.parallel.enabled:
-            if config.parallel.min_workers < 1:
+            min_w = config.parallel.min_workers
+            max_w = config.parallel.max_workers
+            min_ok = not isinstance(min_w, bool) and isinstance(min_w, int) and min_w >= 1
+            max_ok = max_w is None or (not isinstance(max_w, bool) and isinstance(max_w, int) and max_w >= 1)
+            if not min_ok:
                 issues.append("min_workers must be at least 1")
-            if config.parallel.max_workers is not None and config.parallel.max_workers < 1:
+            if "parallel.max_workers" not in cli_overrides and not max_ok:
                 issues.append("max_workers must be at least 1")
-            if not (0 < config.parallel.memory_limit_percent <= 100):
+            if (
+                "parallel.max_workers" not in cli_overrides
+                and min_ok
+                and max_ok
+                and max_w is not None
+                and min_w > max_w
+            ):
+                issues.append(f"parallel.min_workers ({min_w}) cannot exceed parallel.max_workers ({max_w})")
+            mem_pct = config.parallel.memory_limit_percent
+            if isinstance(mem_pct, bool) or not isinstance(mem_pct, (int, float)) or not (0 < mem_pct <= 100):
                 issues.append("memory_limit_percent must be between 0 and 100")
 
         return issues

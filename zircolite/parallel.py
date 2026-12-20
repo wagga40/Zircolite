@@ -36,10 +36,11 @@ from rich.progress import (
     SpinnerColumn,
     TextColumn,
     TimeElapsedColumn,
+    TimeRemainingColumn,
 )
 from rich.table import Column
 
-from .console import console, literal
+from .console import console, is_quiet, literal
 from .detector import EVTX_MAGIC
 from .evtx_slices import (
     AUTO_MIN_CHUNKS,
@@ -690,8 +691,9 @@ class MemoryAwareParallelProcessor:
         self.stats = ParallelStats()
         # The board names a file by its place in the list as given, before sorting.
         # A slice of a file (evtx_slices.EvtxSlice) names itself with its position.
+        log_milestones = not console.is_terminal and not is_quiet() and not disable_progress
         disable_progress = disable_progress or not console.is_terminal
-        name_width = max(12, console.width - 38)
+        name_width = min(36, max(12, console.width - 56))
         shown = [shorten_filename(getattr(path, "name", None) or Path(path).name, name_width) for path in file_list]
         names = [literal(name) for name in shown]
         position = {str(path): index for index, path in enumerate(file_list)}
@@ -723,18 +725,23 @@ class MemoryAwareParallelProcessor:
         # Use a deque so throttled files remain available for later submission
         file_queue: deque = deque(file_list)
 
-        # Global progress: files M/N, event count, worker count
-        progress_main = Progress(
+        # Global progress: files M/N, event count, live throughput, worker count
+        main_columns: list[Any] = [
             SpinnerColumn(),
             TextColumn("[progress.description]{task.description}"),
             BarColumn(bar_width=None, table_column=Column(ratio=1)),
             MofNCompleteColumn(),
             TextColumn("•"),
-            TextColumn("[magenta]{task.fields[events]:,}[/] events"),
+            TextColumn("[magenta]{task.fields[events]:,}[/] events{task.fields[rate]}"),
             TextColumn("•"),
             TextColumn("[yellow]{task.fields[workers]}[/] workers"),
             TextColumn("•"),
             TimeElapsedColumn(),
+        ]
+        if console.width >= 95:
+            main_columns.extend([TextColumn("•"), TimeRemainingColumn()])
+        progress_main = Progress(
+            *main_columns,
             expand=True,
             console=console,
             transient=True,
@@ -743,12 +750,23 @@ class MemoryAwareParallelProcessor:
 
         progress_files = worker_progress(name_width=max(map(cell_len, shown)), disable=disable_progress)
 
+        def _rate_text(event_count: int) -> str:
+            elapsed = time.time() - start_time
+            if elapsed >= 0.5 and event_count > 0:
+                return f" • [green]{event_count / elapsed:,.0f}[/] events/s"
+            return ""
+
         def run_parallel_loop() -> None:
             nonlocal first_file_calibrated, inflight_bytes
+            total_files = len(file_list)
+            completed_count = 0
+            last_milestone_time = time.monotonic()
+            last_milestone_bucket = 0
             task_id = progress_main.add_task(
                 desc,
-                total=len(file_list),
+                total=total_files,
                 events=0,
+                rate="",
                 workers=num_workers,
             )
             file_tasks: dict[int, Any] = {}
@@ -832,7 +850,12 @@ class MemoryAwareParallelProcessor:
                             cancel_event.set()
                     if board is not None:
                         live = show_board(progress_files, file_tasks, board, names, finished)
-                        progress_main.update(task_id, events=self.stats.total_events + live)
+                        shown_events = self.stats.total_events + live
+                        progress_main.update(
+                            task_id,
+                            events=shown_events,
+                            rate=_rate_text(shown_events),
+                        )
                     done, _ = wait(
                         active_futures,
                         return_when=FIRST_COMPLETED,
@@ -842,6 +865,7 @@ class MemoryAwareParallelProcessor:
                     for future in done:
                         file_path = active_futures.pop(future)
                         finished.add(position.get(str(file_path), -1))
+                        completed_count += 1
 
                         try:
                             event_count, result = future.result()
@@ -856,6 +880,7 @@ class MemoryAwareParallelProcessor:
                                 task_id,
                                 advance=1,
                                 events=self.stats.total_events,
+                                rate=_rate_text(self.stats.total_events),
                             )
 
                         except Exception as e:
@@ -889,6 +914,22 @@ class MemoryAwareParallelProcessor:
                     # Pressure is checked before each submission; a deferral
                     # counts once per batch of completions, not once per slot.
                     now = time.monotonic()
+                    if log_milestones and completed_count < total_files:
+                        bucket = (completed_count * 4) // total_files if total_files >= 4 else 0
+                        quarter_reached = total_files >= 4 and bucket > last_milestone_bucket
+                        time_reached = now - last_milestone_time >= 30.0
+                        if quarter_reached or time_reached:
+                            last_milestone_time = now
+                            last_milestone_bucket = bucket
+                            elapsed = time.time() - start_time
+                            parts = [
+                                f"[cyan]{completed_count}[/]/[cyan]{total_files}[/] files ({completed_count / total_files:.0%})",
+                                f"[magenta]{self.stats.total_events:,}[/] events",
+                                f"[yellow]{elapsed:.1f}s[/]",
+                            ]
+                            if elapsed >= 0.5 and self.stats.total_events > 0:
+                                parts.append(f"[green]{self.stats.total_events / elapsed:,.0f}[/] events/s")
+                            self.logger.info(f"[+] Progress: {' │ '.join(parts)}")
                     if done:
                         last_refill_attempt = now
                         _refill(count_throttle=True)

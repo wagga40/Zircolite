@@ -176,6 +176,9 @@ class ProcessingContext:
     written_reports: list[tuple[str, str]] = field(default_factory=list, init=False)
     performance_files: list = field(default_factory=list)
     parent_metrics: FileMetrics = field(default_factory=FileMetrics, repr=False)
+    # Cached field mappings config (avoid re-parsing config.yaml across phases).
+    # Excluded from the process-worker payload, which passes raw_config separately.
+    raw_config: dict[str, Any] | None = field(default=None, repr=False)
     # Cached formatted time strings (computed in __post_init__)
     time_after_str: str = field(init=False, repr=False)
     time_before_str: str = field(init=False, repr=False)
@@ -698,6 +701,7 @@ def process_unified_streaming(
                 return_filtered_count=True,
                 keepflat_file=kf,
                 source_end=ranges.add if ranges else None,
+                _raw_config=ctx.raw_config,
             )
         total_events, filtered_count, time_filtered_count = _unpack_streaming_result(result)
         ctx.total_filtered_events += filtered_count
@@ -841,7 +845,7 @@ def process_perfile_streaming(
         disable_progress=disable_nested,
         no_output=True if defer_csv else None,
     )
-    raw_config = load_field_mappings(ctx.config)
+    raw_config = ctx.raw_config if ctx.raw_config is not None else load_field_mappings(ctx.config)
     csv_spool = _CsvResultSpool(ctx) if defer_csv and not ctx.retain_results else None
     zircolite_core.progress = steps = Steps()
     try:
@@ -1121,6 +1125,7 @@ def process_db_input(
                 continue
 
             # The summary reports events too when analysing saved databases
+            event_count = 0
             try:
                 _cur = zircolite_core.db_connection.cursor()
                 _cur.execute("SELECT COUNT(*) FROM logs")
@@ -1173,7 +1178,7 @@ def process_db_input(
             file_stats.append({
                 "name": file_name,
                 "path": str(db_path),
-                "events": 0,
+                "events": event_count,
                 "detections": file_detection_count,
                 "filtered": 0,
             })
@@ -1211,7 +1216,8 @@ def process_db_input(
 
     if len(db_files) > 1 and file_stats and not is_quiet():
         console.print()
-        tree = build_file_tree(f"Processed {len(db_files)} database files", file_stats,
+        db_noun = "database file" if len(file_stats) == 1 else "database files"
+        tree = build_file_tree(f"Processed {len(file_stats)} {db_noun}", file_stats,
                                full=ctx.full_file_list)
         console.print(tree)
         console.print()
@@ -2029,7 +2035,7 @@ def process_parallel_streaming(
     # Pre-parse field mappings once and share read-only across workers:
     # StreamingEventProcessor._resolve_file_transforms shallow-copies only
     # the transform dicts/lists it modifies, avoiding per-file deepcopy.
-    raw_config = load_field_mappings(ctx.config)
+    raw_config = ctx.raw_config if ctx.raw_config is not None else load_field_mappings(ctx.config)
 
     # Shared mutable state for workers
     thread_local = threading.local()
@@ -2194,7 +2200,7 @@ def process_parallel_streaming(
                 payload = {f.name: getattr(ctx, f.name) for f in fields(ctx)
                            if f.init and f.name not in (
                                "logger", "memory_tracker", "parent_metrics",
-                               "performance_files", "template_sources",
+                               "performance_files", "template_sources", "raw_config",
                            )}
                 if ctx.rulesets:
                     payload["rulesets"] = _worker_rules(ctx.rulesets)

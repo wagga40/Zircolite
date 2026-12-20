@@ -64,9 +64,10 @@ class Reporter(Protocol):
 
 def _unknown_size(progress: Progress, task_id: Any) -> None:
     """Make a task's size unknown again, which ``update`` and ``reset`` cannot."""
-    for task in progress.tasks:
-        if task.id == task_id:
-            task.total = None
+    with progress._lock:
+        for task in progress.tasks:
+            if task.id == task_id:
+                task.total = None
 
 
 def _update(progress: Progress, task_id: Any, total: int, **values: Any) -> None:
@@ -122,8 +123,11 @@ class Steps:
         elif phase == "Merging timeline runs" and total:
             detail = f"{done:,}/{total:,} batches"
         if item:
-            # Leave room for the spinner, percent, elapsed time and column gaps.
-            width = max(8, console.width - cell_len(description) - len(detail) - 19)
+            # Leave room for the spinner, percent, elapsed time, column gaps,
+            # and a visible progress bar on terminals wide enough to hold one.
+            min_bar = 12 if console.width >= 72 else 0
+            min_name = 11 if console.width >= 72 else 8
+            width = max(min_name, console.width - cell_len(description) - len(detail) - 19 - min_bar)
             description += f" [cyan]{literal(shorten_filename(item, width))}[/]"
         if self._progress is None:
             self._progress = step_progress()
@@ -197,9 +201,22 @@ class BoardSlot:
     def __call__(self, phase: str, done: int = 0, total: int = 0, *,
                  events: int | None = None, item: str | None = None) -> None:
         values, base = self.values, self.base
-        values[base + 1] = _CODES.get(phase, 0)
-        values[base + 2] = done
-        values[base + 3] = total
+        code = _CODES.get(phase, 0)
+        prev_code = values[base + 1]
+        if code != prev_code:
+            # Zero progress before swapping the phase code so the 10 Hz poller
+            # never reads the previous phase's byte counts under the new phase.
+            values[base + 2] = 0
+            values[base + 3] = 0
+            values[base + 1] = code
+            values[base + 3] = total
+            values[base + 2] = done
+        elif total >= values[base + 3]:
+            values[base + 3] = total
+            values[base + 2] = done
+        else:
+            values[base + 2] = done
+            values[base + 3] = total
         if events is not None:
             values[base + 4] = events
 
@@ -215,9 +232,11 @@ def worker_progress(*, name_width: int = 20, disable: bool = False) -> Progress:
 
     Fixed widths keep the bars in place as rows come, go and change step.
     """
+    max_name = min(36, max(12, console.width - 56))
+    effective_name_width = min(name_width, max_name)
     return Progress(
         SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}", table_column=Column(width=name_width, no_wrap=True)),
+        TextColumn("[progress.description]{task.description}", table_column=Column(width=effective_name_width, no_wrap=True)),
         TextColumn("[cyan]{task.fields[phase]}[/]", table_column=Column(width=_ROW_LABEL_WIDTH, no_wrap=True)),
         BarColumn(bar_width=None, table_column=Column(ratio=1)),
         TaskProgressColumn(),
@@ -233,17 +252,24 @@ def show_board(progress: Progress, tasks: dict[int, Any], board: WorkerBoard, na
                finished: set[int]) -> int:
     """Draw the board's busy slots as rows of ``progress``; returns the events they have read so far.
 
-    ``tasks`` keeps a row per file between calls. A file the main process has
-    already counted as finished is skipped, so its events are not counted twice.
+    ``tasks`` is keyed by board slot so a worker moving to a new file updates
+    its existing row in place instead of removing and re-adding it at the end.
+    A file the main process has already counted as finished is skipped, so its
+    events are not counted twice.
     """
-    busy: dict[int, tuple[str, int, int, int]] = {}
-    for file, phase, done, total, events in board.rows():
-        if file not in finished and 0 <= file < len(names):
-            busy[file] = (phase, done, total, events)
-    for file in [file for file in tasks if file not in busy]:
-        progress.remove_task(tasks.pop(file))
+    values = list(board.values)
+    busy: dict[int, tuple[int, str, int, int, int]] = {}
+    for slot_idx, base in enumerate(range(0, len(values), _FIELDS)):
+        file, code, done, total, events = values[base:base + _FIELDS]
+        if file:
+            file_idx = file - 1
+            if file_idx not in finished and 0 <= file_idx < len(names):
+                phase = PHASES[code] if 0 <= code < len(PHASES) else ""
+                busy[slot_idx] = (file_idx, phase, done, total, events)
+    for slot_idx in [slot_idx for slot_idx in tasks if slot_idx not in busy]:
+        progress.remove_task(tasks.pop(slot_idx))
     live = 0
-    for file, (phase, done, total, events) in busy.items():
+    for slot_idx, (file_idx, phase, done, total, events) in busy.items():
         label = _ROW_LABELS.get(phase, "starting")
         detail = f"[magenta]{events:,}[/] events" if events else ""
         if phase == "rules" and total:
@@ -252,10 +278,11 @@ def show_board(progress: Progress, tasks: dict[int, Any], board: WorkerBoard, na
             detail = f"{done:,}/{total:,} rows"
         elif phase == "timeline" and events:
             detail = f"[magenta]{events:,}[/] rows"
-        if file not in tasks:
-            tasks[file] = progress.add_task(names[file], total=total or None, completed=done, phase=label,
-                                            detail=detail)
+        if slot_idx not in tasks:
+            tasks[slot_idx] = progress.add_task(names[file_idx], total=total or None, completed=done,
+                                                phase=label, detail=detail)
         else:
-            _update(progress, tasks[file], total, completed=done, phase=label, detail=detail)
+            _update(progress, tasks[slot_idx], total, description=names[file_idx], completed=done,
+                    phase=label, detail=detail)
         live += events
     return live

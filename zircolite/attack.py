@@ -57,6 +57,25 @@ TACTIC_ORDER = (
 )
 
 
+TACTIC_LABELS: dict[str, str] = {
+    "reconnaissance": "Reconnaissance",
+    "resource-development": "Resource Development",
+    "initial-access": "Initial Access",
+    "execution": "Execution",
+    "persistence": "Persistence",
+    "privilege-escalation": "Privilege Escalation",
+    "stealth": "Stealth",
+    "defense-impairment": "Defense Impairment",
+    "credential-access": "Credential Access",
+    "discovery": "Discovery",
+    "lateral-movement": "Lateral Movement",
+    "collection": "Collection",
+    "command-and-control": "Command and Control",
+    "exfiltration": "Exfiltration",
+    "impact": "Impact",
+}
+
+
 def extract_attack_techniques(tags: list) -> list:
     """Extract ATT&CK technique IDs from Sigma tags."""
     seen: dict = {}
@@ -71,10 +90,10 @@ def extract_attack_tactics(tags: list) -> list:
     """Extract Navigator tactic IDs from Sigma tags."""
     seen: dict = {}
     for tag in (tags or []):
-        if not str(tag).lower().startswith("attack."):
+        lowered = str(tag).lower()
+        if not lowered.startswith("attack."):
             continue
-        suffix = str(tag)[7:].lower()
-        tactic = _TACTIC_ALIASES.get(suffix)
+        tactic = _TACTIC_ALIASES.get(lowered[7:])
         if tactic:
             seen[tactic] = None
     return list(seen)

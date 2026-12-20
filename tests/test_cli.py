@@ -6096,3 +6096,89 @@ class TestOutputsCannotReplaceTheRuleset:
         assert completed.returncode == 0, completed.stdout + completed.stderr
         assert untouched and json.loads((tmp_path / 'd.json').read_text())[0]['count'] == 1
 
+
+class TestTask4CliUxEnhancements:
+    """Read-only info commands, log errors, fail-fast checks, .ext, and YAML override."""
+
+    @pytest.mark.parametrize("flag", [["--version"], ["--version", "-q"], ["--transform-list"], ["--pipeline-list"]])
+    def test_read_only_commands_succeed_in_read_only_cwd(self, tmp_path, flag):
+        ro_dir = tmp_path / "readonly"
+        ro_dir.mkdir()
+        ro_dir.chmod(0o555)
+        try:
+            if os.geteuid() == 0:
+                pytest.skip("root ignores directory write permissions")
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "zircolite.py"), *flag],
+                cwd=ro_dir, capture_output=True, text=True, timeout=60,
+            )
+            assert result.returncode == 0, result.stdout + result.stderr
+            assert not (ro_dir / "zircolite.log").exists()
+            if "--version" in flag:
+                assert f"Zircolite - v{zircolite_script.__version__}" in result.stdout
+        finally:
+            ro_dir.chmod(0o755)
+
+    def test_unwritable_log_file_shows_error_panel_and_exits_2(self, tmp_path):
+        bad_log = tmp_path / "missing_dir" / "z.log"
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "zircolite.py"), "-l", str(bad_log), "--ruleset", str(tmp_path / "r.json")],
+            cwd=tmp_path, capture_output=True, text=True, timeout=60,
+        )
+        assert result.returncode == 2
+        combined = result.stdout + result.stderr
+        assert "Cannot Open Log File" in combined
+        assert "Traceback" not in combined
+
+    @pytest.mark.parametrize("extra_args,expected_code", [
+        (["-r", "rules/rules_windows_merged.json"], 2),
+        (["-e", "logs", "--after", "bad-date"], 1),
+        (["-e", "logs", "--csv", "--csv-delimiter", "[["], 2),
+    ])
+    def test_trivial_cli_errors_fail_before_ruleset_handler(self, tmp_path, monkeypatch, extra_args, expected_code):
+        monkeypatch.chdir(tmp_path)
+        called = False
+
+        def boom(*a, **kw):
+            nonlocal called
+            called = True
+            raise AssertionError("RulesetHandler should not run on invalid CLI flags")
+
+        with patch("zircolite.rules.RulesetHandler", side_effect=boom):
+            with patch("sys.argv", ["zircolite.py", "-n", *extra_args]):
+                with pytest.raises(SystemExit) as exc:
+                    zircolite_script.main()
+
+        assert exc.value.code == expected_code
+        assert not called
+
+    def test_fileext_with_leading_dot_discovers_files(self, tmp_path):
+        events = tmp_path / "sample.json"
+        events.write_text('{"EventID": 1}\n')
+        args = Namespace(
+            evtx=str(tmp_path), fileext=".json", file_pattern=None,
+            no_recursion=False, select=None, avoid=None,
+            json_input=False, json_array_input=False, db_input=False,
+            sysmon_linux_input=False, auditd_input=False, xml_input=False,
+            evtxtract_input=False, csv_input=False, _explicit={"fileext"},
+        )
+        found = zircolite_script.discover_files(args, logging.getLogger("test_dot_ext"))
+        assert found == [events]
+
+    def test_yaml_stale_input_path_allows_cli_override(self, tmp_path):
+        events = tmp_path / "events.json"
+        events.write_text('{"EventID": 1}\n')
+        rules = tmp_path / "rules.json"
+        rules.write_text(json.dumps([{"title": "all", "rule": ["SELECT * FROM logs"]}]))
+        cfg = tmp_path / "cfg.yaml"
+        cfg.write_text(f"input:\n  path: /nonexistent/old_logs\nrules:\n  rulesets:\n    - {rules}\n")
+        result = subprocess.run(
+            [
+                sys.executable, str(ROOT / "zircolite.py"),
+                "-Y", str(cfg), "-e", str(events), "--json-input",
+                "-o", str(tmp_path / "out.json"), "-l", str(tmp_path / "run.log"), "-q",
+            ],
+            cwd=tmp_path, capture_output=True, text=True, timeout=60,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+

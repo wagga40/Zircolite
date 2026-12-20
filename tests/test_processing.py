@@ -958,6 +958,33 @@ class TestProcessDbInputSkippedFiles:
             results = json.load(f)
         assert len(results) == 1
 
+    def test_multi_db_tree_reports_actual_events_and_processed_count(self, tmp_path, memory_tracker, monkeypatch):
+        from zircolite.processing import process_db_input
+        bad = tmp_path / "bad.db"
+        good1 = tmp_path / "good1.db"
+        good2 = tmp_path / "good2.db"
+        self._make_empty_db(bad)
+        self._make_valid_db(good1)
+        self._make_valid_db(good2)
+        ctx = self._ctx(tmp_path, memory_tracker)
+        args = Namespace(logs_encoding=None)
+
+        captured = {}
+
+        def fake_tree(label, stats, full=False):
+            captured["label"] = label
+            captured["stats"] = list(stats)
+            return label
+
+        monkeypatch.setattr("zircolite.processing.build_file_tree", fake_tree)
+        monkeypatch.setattr("zircolite.processing.is_quiet", lambda: False)
+
+        process_db_input(ctx, args, file_list=[bad, good1, good2])
+
+        assert captured["label"] == "Processed 2 database files"
+        assert len(captured["stats"]) == 2
+        assert all(entry["events"] > 0 for entry in captured["stats"])
+
 
 class TestParallelKeepflatEndToEnd:
     """Parallel keepflat output must be valid JSONL (no interleaved writes)."""
