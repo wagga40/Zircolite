@@ -46,7 +46,7 @@
    */
   .busy { position: absolute; inset: 0; z-index: 12; pointer-events: none; }
   @media (min-width: 1000px) {
-    .busy.drawer { right: var(--drawer-w); }
+    .busy.drawer { right: min(var(--drawer-w), calc(100% - 140px)); }
   }
   .track { position: absolute; top: 0; left: 0; right: 0; height: 3px; overflow: hidden; background: color-mix(in srgb, var(--signal) 18%, transparent); }
   .fill, .sweep { position: absolute; top: 0; bottom: 0; left: 0; background: var(--signal); }

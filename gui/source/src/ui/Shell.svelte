@@ -123,7 +123,7 @@
 
 <style>
   .shell { display: grid; grid-template-rows: auto minmax(0, 1fr); height: 100vh; }
-  .frame { display: grid; grid-template-columns: 112px minmax(0, 1fr); min-height: 0; }
+  .frame { display: grid; grid-template-columns: minmax(120px, max-content) minmax(0, 1fr); min-height: 0; }
   .main { position: relative; display: grid; min-height: 0; min-width: 0; }
   /* Wide enough to read both: the drawer stands beside the view instead of over it. It is --drawer-w wide here, so the view keeps the rest. */
   @media (min-width: 1400px) {

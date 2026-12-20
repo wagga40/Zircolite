@@ -23,7 +23,7 @@
   <button type="button" onclick={() => details.open()}>
     Run details{#if warnings}<span class="badge"><span class="swatch" aria-hidden="true"></span>{warnings} {warnings === 1 ? 'warning' : 'warnings'}</span>{/if}
   </button>
-  <button type="button" class="help-btn" aria-label="Keyboard shortcuts and search syntax" aria-expanded={ui.help}
+  <button type="button" class="help-btn" data-help-trigger aria-label="Keyboard shortcuts and search syntax" aria-expanded={ui.help}
     title="Keyboard shortcuts (?)" onclick={() => (ui.help = !ui.help)}>?</button>
   <button type="button" aria-label={`Theme: ${LABEL[theme]}. Change theme`} onclick={() => (theme = nextTheme(theme))}>{LABEL[theme]}</button>
 </header>

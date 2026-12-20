@@ -41,7 +41,7 @@
   const activeFilterCount = $derived(items.length + (view.t ? 1 : 0) + (view.d ? 1 : 0));
   // The box cannot hold a line break, so such a query is shown but never edited through it.
   const locked = $derived(!editable(view.q));
-  const dirty = $derived(!locked && draft.trim() !== view.q);
+  const dirty = $derived(!locked && draft.trim() !== view.q.trim());
 
   function remember(q: string): void {
     const trimmed = q.trim();
@@ -75,8 +75,9 @@
   $effect(() => {
     if (!ui.help && !historyOpen) return;
     const outside = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (ui.help && !helpEl?.contains(target) && !syntaxBtn?.contains(target)) ui.help = false;
+      const target = event.target as Element | null;
+      const inHelpTrigger = target?.closest?.('[data-help-trigger]') != null;
+      if (ui.help && !helpEl?.contains(target) && !syntaxBtn?.contains(target) && !inHelpTrigger) ui.help = false;
       if (historyOpen && !historyEl?.contains(target) && !historyBtn?.contains(target)) historyOpen = false;
     };
     window.addEventListener('pointerdown', outside, true);
@@ -88,7 +89,7 @@
     if (!historyOpen) return;
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
-      if (ui.help) return;
+      if (pageTopLayer() !== null) return;
       event.preventDefault();
       event.stopPropagation();
       historyOpen = false;

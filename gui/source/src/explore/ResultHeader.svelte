@@ -41,12 +41,17 @@
   // A drag ends in a click on the label it started from, dispatched right after the release; that click must not sort.
   let dropped = false;
 
+  function closeTimePopover(): void {
+    timeOpen = false;
+    timeTrigger?.focus();
+  }
+
   async function openTimePopover(): Promise<void> {
     if (timeOpen) {
       timeOpen = false;
       return;
     }
-    timeDraft = view.t ? `${isoTime(view.t[0], false)}..${isoTime(view.t[1], false)}` : '';
+    timeDraft = view.t ? `${isoTime(view.t[0], view.t[0] % 1000 !== 0)}..${isoTime(view.t[1], view.t[1] % 1000 !== 0)}` : '';
     timeProblem = null;
     timeOpen = true;
     await tick();
@@ -63,8 +68,7 @@
     }
     timeProblem = null;
     view.t = parsed;
-    timeOpen = false;
-    timeTrigger?.focus();
+    closeTimePopover();
   }
 
   $effect(() => {
@@ -73,8 +77,18 @@
       const target = event.target as Node;
       if (!timePop?.contains(target) && !timeTrigger?.contains(target)) timeOpen = false;
     };
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeTimePopover();
+    };
     window.addEventListener('pointerdown', outside, true);
-    return () => window.removeEventListener('pointerdown', outside, true);
+    window.addEventListener('keydown', onEscape, true);
+    return () => {
+      window.removeEventListener('pointerdown', outside, true);
+      window.removeEventListener('keydown', onEscape, true);
+    };
   });
 
   function cellOf(element: Element): HTMLElement {
@@ -193,21 +207,13 @@
         <form onsubmit={submitTime}>
           <label for="header-time-range">UTC range</label>
           <input id="header-time-range" type="text" bind:this={timeInput} bind:value={timeDraft}
-            placeholder="2026-03-14 14:00..2026-03-14 14:30" spellcheck="false" autocomplete="off"
-            onkeydown={(event) => {
-              if (event.key === 'Escape') {
-                event.preventDefault();
-                event.stopPropagation();
-                timeOpen = false;
-                timeTrigger?.focus();
-              }
-            }} />
+            placeholder="2026-03-14 14:00..2026-03-14 14:30" spellcheck="false" autocomplete="off" />
           <p class="time-help">Use <code>start..end</code> or <code>&gt;=start &lt;end</code> in UTC.</p>
           {#if timeProblem}<p class="time-err" role="alert">{timeProblem}</p>{/if}
           <div class="time-actions">
             <button type="submit" class="primary">Apply</button>
-            <button type="button" onclick={() => { view.t = null; timeOpen = false; timeTrigger?.focus(); }}>Clear</button>
-            <button type="button" onclick={() => { timeOpen = false; timeTrigger?.focus(); }}>Close</button>
+            <button type="button" onclick={() => { view.t = null; closeTimePopover(); }}>Clear</button>
+            <button type="button" onclick={closeTimePopover}>Close</button>
           </div>
         </form>
       </div>

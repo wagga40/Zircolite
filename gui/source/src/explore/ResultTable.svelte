@@ -66,7 +66,7 @@
   // The column whose filter and sort menu is open, and the funnel it opened from. Raw: the field is compared
   // by identity with the shown columns and the sort, and a deep proxy of it would equal neither.
   let columnMenu = $state.raw<{ field: Field; anchor: HTMLElement } | null>(null);
-  let cellMenu = $state<{ x: number; y: number; field: Field | null; value: string } | null>(null);
+  let cellMenu = $state<{ x: number; y: number; field: Field | null; value: string | null } | null>(null);
   let cellProblem = $state<string | null>(null);
   let narrow = $state(false);
   let menu = $state<HTMLDetailsElement>();
@@ -103,7 +103,8 @@
     ui.stepper = null;
   });
 
-  function openCellMenu(event: MouseEvent, field: Field | null, value: string): void {
+  function openCellMenu(event: MouseEvent, field: Field | null, value: string | null): void {
+    if (field === null && value === null) return;
     event.preventDefault();
     event.stopPropagation();
     const x = Math.min(Math.max(8, event.clientX), Math.max(8, window.innerWidth - 200));
@@ -647,14 +648,14 @@
             onclick={() => open(position)}
           >
             {#if row}
-              <div role="gridcell" class="time" oncontextmenu={(event) => openCellMenu(event, null, isoTime(row._zl_t) || '')}>{isoTime(row._zl_t) || 'no time'}</div>
-              <div role="gridcell" class="level" oncontextmenu={(event) => openCellMenu(event, null, levelName(row._zl_lvl) ?? '')}>
+              <div role="gridcell" class="time" oncontextmenu={(event) => openCellMenu(event, null, row._zl_t === null ? null : isoTime(row._zl_t))}>{isoTime(row._zl_t) || 'no time'}</div>
+              <div role="gridcell" class="level" oncontextmenu={(event) => openCellMenu(event, null, levelName(row._zl_lvl))}>
                 {#if row._zl_lvl !== null}<i style:background={levelInk(row._zl_lvl)}></i>{levelName(row._zl_lvl)}{/if}
               </div>
               {#each columns as field, i (field.key)}
                 {@const cellVal = row[`_zl_v${i}`]}
                 <div role="gridcell" class:num={field.type !== 'VARCHAR'} class:null-cell={cellVal === null} class:empty-cell={cellVal === ''}
-                  title={cellVal ?? ''} oncontextmenu={(event) => openCellMenu(event, field, cellVal ?? '')}>{cellVal ?? ''}</div>
+                  title={cellVal ?? ''} oncontextmenu={(event) => openCellMenu(event, field, cellVal)}>{cellVal ?? ''}</div>
               {/each}
             {:else}
               <div role="gridcell" class="loading">Loading</div>
@@ -693,12 +694,19 @@
   {#if cellMenu}
     <div class="cell-menu" role="menu" aria-label="Cell actions" data-cell-menu bind:this={cellMenuEl}
       style:left={`${cellMenu.x}px`} style:top={`${cellMenu.y}px`}>
-      <button type="button" role="menuitem" onclick={() => { const v = cellMenu?.value ?? ''; cellMenu = null; void copyText(v); }}>Copy value</button>
+      {#if cellMenu.value !== null}
+        <button type="button" role="menuitem" onclick={() => { const v = cellMenu?.value ?? ''; cellMenu = null; void copyText(v); }}>Copy value</button>
+      {/if}
       {#if cellMenu.field}
         {@const f = cellMenu.field}
         {@const v = cellMenu.value}
-        <button type="button" role="menuitem" onclick={() => { view.q = appendTerm(view.q, f.name, v, false); cellMenu = null; }}>Filter for</button>
-        <button type="button" role="menuitem" onclick={() => { view.q = appendTerm(view.q, f.name, v, true); cellMenu = null; }}>Filter out</button>
+        {#if v === null}
+          <button type="button" role="menuitem" onclick={() => { cellProblem = applyColumn(f, { op: 'present', negate: true }); cellMenu = null; }}>Filter missing</button>
+          <button type="button" role="menuitem" onclick={() => { cellProblem = applyColumn(f, { op: 'present', negate: false }); cellMenu = null; }}>Filter present</button>
+        {:else}
+          <button type="button" role="menuitem" onclick={() => { view.q = appendTerm(view.q, f.name, v, false); cellMenu = null; }}>Filter for</button>
+          <button type="button" role="menuitem" onclick={() => { view.q = appendTerm(view.q, f.name, v, true); cellMenu = null; }}>Filter out</button>
+        {/if}
         <button type="button" role="menuitem" onclick={() => { hideField(f); cellMenu = null; }}>Hide column</button>
       {/if}
     </div>

@@ -306,6 +306,7 @@
 
   function openWindowInExplore(): void {
     if (!span) return;
+    clearTimeout(sync);
     const t: [number, number] = [Math.floor(span.from), Math.ceil(span.to)];
     if (Math.abs(t[0]) > TIME_LIMIT || Math.abs(t[1]) > TIME_LIMIT) return;
     view.t = t;
@@ -314,7 +315,8 @@
 
   function filterLane(lane: string): void {
     if (!lane) return;
-    view.q = appendRaw(view.q, `tactic:${lane}`);
+    const result = applyFilter(view.q, 'tactic', { op: 'equals', value: lane, negate: false }, schema, { shortcut: true });
+    if ('query' in result) view.q = result.query;
   }
 
   function toggleLevel(level: string): void {
