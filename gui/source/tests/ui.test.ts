@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { suggestValuesSql } from '../src/explore/sidebar';
 import { parse } from '../src/search/parse';
 import { formatCount, inputCount, isoTime, levelName, slowSearchNote, timeRange } from '../src/ui/format';
-import { attackState, detectionsState, entitiesState, logonsState, resetViewStates } from '../src/state/views.svelte';
+import { recordSqlHistory, SQL_HISTORY_LIMIT, sqlDraft } from '../src/sql/draft.svelte';
+import { attackState, detectionsState, entitiesState, logonsState, resetViewStates, setEntityKind } from '../src/state/views.svelte';
 import { localCsv, parseTimeRangeInput, type TableColumn } from '../src/ui/localFilters';
 import { topLayer } from '../src/ui/layers';
 import { nextTheme } from '../src/ui/theme';
@@ -117,11 +118,43 @@ describe('view state persistence', () => {
     expect(attackState.mode).toBe('full');
 
     resetViewStates();
-    expect(entitiesState).toEqual({ kind: 'hosts', filters: '', sort: null });
+    expect(entitiesState).toEqual({ kind: 'hosts', filters: '', sort: null, byKind: {} });
     expect(logonsState.remoteOnly).toBe(false);
     expect(logonsState.collapsed).toEqual({});
-    expect(detectionsState).toEqual({ showEmpty: false, expanded: [], localSearch: '', levelFilter: '', sortBy: 'level' });
+    expect(detectionsState).toEqual({ showEmpty: false, expanded: [], localSearch: '', levelFilter: '', sortBy: 'level', correlationsOnly: false });
     expect(attackState).toEqual({ mode: 'detected', open: [], search: '' });
+  });
+
+  it('isolates column filters and sorts per entity kind when switching kinds', () => {
+    resetViewStates();
+    entitiesState.filters = 'v:DC01';
+    entitiesState.sort = { column: 'events', desc: false };
+    setEntityKind('ips');
+    expect(entitiesState.kind).toBe('ips');
+    expect(entitiesState.filters).toBe('');
+    expect(entitiesState.sort).toBeNull();
+    entitiesState.filters = 'v:10.0.0.1';
+    setEntityKind('hosts');
+    expect(entitiesState.filters).toBe('v:DC01');
+    expect(entitiesState.sort).toEqual({ column: 'events', desc: false });
+    setEntityKind('ips');
+    expect(entitiesState.filters).toBe('v:10.0.0.1');
+    expect(entitiesState.sort).toBeNull();
+  });
+
+  it('deduplicates and caps sqlDraft session history at 15 entries', () => {
+    sqlDraft.history = [];
+    for (let i = 1; i <= 18; i++) recordSqlHistory(`SELECT ${i}`);
+    expect(SQL_HISTORY_LIMIT).toBe(15);
+    expect(sqlDraft.history).toHaveLength(15);
+    expect(sqlDraft.history[0]).toBe('SELECT 18');
+    expect(sqlDraft.history[14]).toBe('SELECT 4');
+    recordSqlHistory('  SELECT 10  ');
+    expect(sqlDraft.history).toHaveLength(15);
+    expect(sqlDraft.history[0]).toBe('SELECT 10');
+    expect(sqlDraft.history.filter((q) => q === 'SELECT 10')).toHaveLength(1);
+    recordSqlHistory('   ');
+    expect(sqlDraft.history).toHaveLength(15);
   });
 });
 

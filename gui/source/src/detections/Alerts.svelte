@@ -94,7 +94,33 @@
             <span class="n">{formatCount(alert.event_count)} events</span>
           </button>
           {#if open === alert.alert_idx}
-            <p class="note">Window {isoTime(alert.window_start, false)} to {isoTime(alert.window_end, false)} UTC</p>
+            <div class="alert-meta">
+              <p class="note">Window {isoTime(alert.window_start, false)} to {isoTime(alert.window_end, false)} UTC</p>
+              <div class="alert-actions">
+                <button
+                  type="button"
+                  class="pivot"
+                  disabled={alert.window_start === null || alert.window_end === null}
+                  onclick={() => {
+                    if (alert.window_start === null || alert.window_end === null) return;
+                    view.t = [alert.window_start, Math.max(alert.window_end + 1, alert.window_start + 1)];
+                    view.route = 'explore';
+                  }}
+                >Open window in Explore</button>
+                <button
+                  type="button"
+                  class="pivot"
+                  disabled={!evidence || evidence.length === 0}
+                  onclick={() => {
+                    if (!evidence || evidence.length === 0) return;
+                    view.q = `uids:${evidence.map((r) => r._zl_uid).join(',')}`;
+                    view.t = null;
+                    view.d = false;
+                    view.route = 'explore';
+                  }}
+                >Open evidence in Explore</button>
+              </div>
+            </div>
             {#if evidenceFailure}
               <p class="note failure" role="alert">The evidence could not be read: {evidenceFailure}. Close the alert and open it again.</p>
             {:else if evidenceStopped}
@@ -125,6 +151,11 @@
   .keys { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .evidence button { width: 100%; min-height: 28px; text-align: left; background: none; border: 0; padding: 2px 8px 2px 24px; cursor: pointer; font: 400 var(--t-13) / 1.4 var(--mono); }
   .evidence button:hover { background: color-mix(in srgb, var(--signal) 8%, transparent); }
+  .alert-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 4px 8px 4px 16px; }
+  .alert-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+  .pivot { min-height: 24px; background: none; border: 1px solid var(--rule); border-radius: var(--radius); padding: 1px 8px; font-size: var(--t-12); cursor: pointer; color: var(--ink); }
+  .pivot:hover:not(:disabled) { border-color: var(--signal); color: var(--signal); }
+  .pivot:disabled { opacity: 0.5; cursor: default; }
   .note { margin: 4px 0; font-size: var(--t-12); color: var(--ink-2); }
   .failure { color: var(--danger); }
   .again { min-height: 24px; background: none; border: 1px solid var(--rule); border-radius: var(--radius); padding: 1px 8px; cursor: pointer; }

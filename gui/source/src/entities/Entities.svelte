@@ -7,23 +7,22 @@
   import type { QueryState } from '../state/query.svelte';
   import { run, runAgain } from '../state/run.svelte';
   import { view } from '../state/view.svelte';
+  import { entitiesState, setEntityKind } from '../state/views.svelte';
   import { formatCount } from '../ui/format';
   import { Panel } from '../ui/panel.svelte';
   import { ownScope } from '../ui/scope';
   import LocalTable from '../ui/LocalTable.svelte';
-  import { type LocalSort, localSchema, localWhere, sortClause, type TableColumn } from '../ui/localFilters';
-  import { ENTITY_COLUMNS, ENTITY_KINDS, ENTITY_LIMIT, ENTITY_ORDER, entitiesSql, entityFields, type EntityKind, type EntityKindName, type EntityRow, entityTerm } from './entities';
+  import { localSchema, localWhere, sortClause, type TableColumn } from '../ui/localFilters';
+  import { ENTITY_COLUMNS, ENTITY_KINDS, ENTITY_LIMIT, ENTITY_ORDER, entitiesSql, entityFields, type EntityKindName, type EntityRow, entityTerm } from './entities';
 
   let { db: page, schema, manifest, query }: { db: Db; schema: Schema; manifest: Manifest; query: QueryState } = $props();
   // svelte-ignore state_referenced_locally
   const db = ownScope(page, 'entities');
 
-  let kind = $state<EntityKind>(ENTITY_KINDS[0]);
-  // The table's own column filters, in the search grammar over its columns; the page's search is untouched.
-  let filters = $state('');
-  let sort = $state<LocalSort | null>(null);
+  const kind = $derived(ENTITY_KINDS.find((k) => k.kind === entitiesState.kind) ?? ENTITY_KINDS[0]);
   const columns = localSchema([...ENTITY_COLUMNS]);
-  const fields = $derived(entityFields(kind, schema));
+  const fieldsByKind = $derived(new Map(ENTITY_KINDS.map((k) => [k.kind, entityFields(k, schema)])));
+  const fields = $derived(fieldsByKind.get(kind.kind) ?? []);
   const list = new Panel<{ kind: EntityKindName; rows: EntityRow[] }>();
   const tableColumns = $derived<TableColumn<EntityRow>[]>([
     { column: ENTITY_COLUMNS[0], label: kind.label },
@@ -37,8 +36,8 @@
     void run.generation;
     const where = query.where;
     const chosen = fields;
-    const filter = localWhere(filters, columns);
-    const order = sortClause(sort, ENTITY_ORDER);
+    const filter = localWhere(entitiesState.filters, columns);
+    const order = sortClause(entitiesState.sort, ENTITY_ORDER);
     const asked = kind.kind;
     if (chosen.length === 0) return;
     list.load(async () => ({ kind: asked, rows: await db.rows<EntityRow>(entitiesSql(chosen, where, filter, order), { lane: 'list' }) }));
@@ -54,12 +53,17 @@
     if (list.slot.stopped) return 'Stopped';
     if (list.slot.failure) return '';
     if (answer === null) return `Counting ${kind.noun}`;
-    if (rows.length === 0) return filters ? `No ${kind.noun} pass the column filters` : `No ${kind.noun} among these events`;
+    if (rows.length === 0) return entitiesState.filters ? `No ${kind.noun} pass the column filters` : `No ${kind.noun} among these events`;
     return `${formatCount(total)} ${kind.noun}${filtered ? ' under the current filters' : ''}`;
   });
 
   function explore(value: string): void {
     view.q = appendRaw(view.q, entityTerm(fields, value));
+    view.route = 'explore';
+  }
+
+  function excludeEntity(row: EntityRow): void {
+    view.q = appendRaw(view.q, `-${entityTerm(fields, row.v)}`);
     view.route = 'explore';
   }
 </script>
@@ -74,7 +78,15 @@
   </header>
   <div class="kinds" role="group" aria-label="Kind of entity">
     {#each ENTITY_KINDS as k (k.kind)}
-      <button type="button" aria-pressed={kind.kind === k.kind} onclick={() => (kind = k)}>{k.label}</button>
+      {@const unavailable = (fieldsByKind.get(k.kind)?.length ?? 0) === 0}
+      <button
+        type="button"
+        class:unavailable
+        aria-pressed={kind.kind === k.kind}
+        aria-disabled={unavailable ? 'true' : undefined}
+        title={unavailable ? `Absent in this package (looked for ${k.fields.join(', ')})` : undefined}
+        onclick={() => setEntityKind(k.kind)}
+      >{k.label}</button>
     {/each}
   </div>
 
@@ -90,8 +102,10 @@
       {#if total > rows.length}
         <p class="note">Showing {formatCount(rows.length)} of {formatCount(total)} values. Filter a column to find the others.</p>
       {/if}
-      <LocalTable id="entities-table" columns={tableColumns} {rows} pending={list.slot.pending} answered={answer !== null} bind:filters bind:sort
-        order={{ column: 'events', desc: true }} empty={`No ${kind.noun} ${filters ? 'pass the column filters' : 'among these events'}.`} loading={`Listing the ${kind.noun}`}
+      <LocalTable id="entities-table" columns={tableColumns} {rows} pending={list.slot.pending} answered={answer !== null}
+        bind:filters={entitiesState.filters} bind:sort={entitiesState.sort}
+        order={{ column: 'events', desc: true }} empty={`No ${kind.noun} ${entitiesState.filters ? 'pass the column filters' : 'among these events'}.`} loading={`Listing the ${kind.noun}`}
+        exclude={excludeEntity}
         pivot={{ events: (row) => row.events, open: (row) => explore(row.v), title: (row) => `Show the ${formatCount(row.events)} events of ${valueLabel(row.v)}` }} />
       {#if total > ENTITY_LIMIT && rows.length === ENTITY_LIMIT}<p class="note">The table stops at {formatCount(ENTITY_LIMIT)} rows.</p>{/if}
     {/if}
@@ -103,8 +117,9 @@
   header { display: flex; align-items: baseline; gap: 12px; }
   h1 { margin: 0; font-size: var(--t-18); }
   .kinds { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 4px; }
-  .kinds button, .again { min-height: 28px; padding: 3px 10px; background: none; border: 1px solid var(--rule); border-radius: var(--radius); cursor: pointer; }
+  .kinds button, .again { min-height: 28px; padding: 3px 10px; background: none; border: 1px solid var(--rule); border-radius: var(--radius); cursor: pointer; color: var(--ink); }
   .kinds button[aria-pressed='true'] { border-color: var(--signal); font-weight: 600; color: var(--ink); }
+  .kinds button.unavailable { opacity: 0.5; color: var(--ink-2); }
   .note { margin: 6px 0; color: var(--ink-2); font-size: var(--t-13); }
   .failure { color: var(--danger); }
   output { color: var(--ink-2); font-size: var(--t-13); }

@@ -3,10 +3,11 @@
   import { hasExploreTable, type Manifest } from '../engine/manifest';
   import type { Schema } from '../engine/schema';
   import { manifestDomain } from '../explore/histogram';
-  import { appendRaw } from '../search/edit';
+  import { appendRaw, quoteValue } from '../search/edit';
   import type { QueryState } from '../state/query.svelte';
   import { run } from '../state/run.svelte';
   import { view } from '../state/view.svelte';
+  import { logonsState } from '../state/views.svelte';
   import { formatCount, isoTime } from '../ui/format';
   import { localWhere, sortClause, type TableColumn } from '../ui/localFilters';
   import { ownScope } from '../ui/scope';
@@ -24,25 +25,23 @@
   const db = ownScope(page, 'logons');
 
   const fields = $derived(logonFields(schema));
-  let remoteOnly = $state(false);
-  let hideMachines = $state(false);
 
-  const lateral = new LogonTable<LateralRow>(LATERAL_COLUMNS);
-  const logons = new LogonTable<LogonRow>(LOGON_COLUMNS);
-  const explicit = new LogonTable<ExplicitRow>(EXPLICIT_COLUMNS);
-  const rdp = new LogonTable<RdpRow>(RDP_COLUMNS);
-  const sessions = new LogonTable<SessionRow>(SESSION_COLUMNS);
+  const lateral = new LogonTable<LateralRow>(LATERAL_COLUMNS, logonsState.lateral);
+  const logons = new LogonTable<LogonRow>(LOGON_COLUMNS, logonsState.logons);
+  const explicit = new LogonTable<ExplicitRow>(EXPLICIT_COLUMNS, logonsState.explicit);
+  const rdp = new LogonTable<RdpRow>(RDP_COLUMNS, logonsState.rdp);
+  const sessions = new LogonTable<SessionRow>(SESSION_COLUMNS, logonsState.sessions);
 
   $effect(() => {
     void run.generation;
     lateral.load(db, 'lateral', lateralSql(fields, query.where, {
-      hideMachines, filter: localWhere(lateral.filters, lateral.schema), order: sortClause(lateral.sort, LATERAL_ORDER),
+      hideMachines: logonsState.hideMachines, filter: localWhere(lateral.filters, lateral.schema), order: sortClause(lateral.sort, LATERAL_ORDER),
     }));
   });
   $effect(() => {
     void run.generation;
     logons.load(db, 'logons', logonsSql(fields, query.where, {
-      remoteOnly, hideMachines, filter: localWhere(logons.filters, logons.schema), order: sortClause(logons.sort, LOGON_ORDER),
+      remoteOnly: logonsState.remoteOnly, hideMachines: logonsState.hideMachines, filter: localWhere(logons.filters, logons.schema), order: sortClause(logons.sort, LOGON_ORDER),
     }));
   });
   $effect(() => {
@@ -59,7 +58,7 @@
     const domain = manifestDomain(manifest);
     const horizonMs = domain ? domain[1] : null;
     sessions.load(db, 'sessions', sessionsSql(fields, query.where, {
-      remoteOnly, hideMachines, filter: localWhere(sessions.filters, sessions.schema), order: sortClause(sessions.sort, SESSION_ORDER),
+      remoteOnly: logonsState.remoteOnly, hideMachines: logonsState.hideMachines, filter: localWhere(sessions.filters, sessions.schema), order: sortClause(sessions.sort, SESSION_ORDER),
     }, horizonMs, hasExploreTable(manifest)));
   });
 
@@ -93,6 +92,40 @@
       column.column.name === 'end' ? { ...column, show: (row: SessionRow) => sessionEnd(row) }
       : column.column.name === 'minutes' ? { ...column, show: (row: SessionRow) => (row.minutes === null ? '' : formatCount(row.minutes)) } : column));
 
+  const jumps = $derived([
+    { key: 'lateral', id: 'lateral-table', label: 'Lateral', table: lateral },
+    { key: 'logons', id: 'logons-table', label: 'Logons', table: logons },
+    { key: 'explicit', id: 'explicit-table', label: 'Explicit', table: explicit },
+    { key: 'sessions', id: 'sessions-table', label: 'Sessions', table: sessions },
+    { key: 'rdp', id: 'rdp-table', label: 'RDP', table: rdp },
+  ]);
+
+  function sectionCount(table: LogonTable<{ total: number }>): string {
+    if (table.unavailable) return 'n/a';
+    if (!table.answer || table.list.slot.pending) return '–';
+    return formatCount(table.answer.rows[0]?.total ?? 0);
+  }
+
+  function toggleSection(key: string): void {
+    logonsState.collapsed = { ...logonsState.collapsed, [key]: !logonsState.collapsed[key] };
+  }
+
+  function jumpTo(key: string, id: string): void {
+    if (logonsState.collapsed[key]) {
+      logonsState.collapsed = { ...logonsState.collapsed, [key]: false };
+    }
+    queueMicrotask(() => {
+      const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      document.getElementById(`${id}-section`)?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+    });
+  }
+
+  function filterLateralNode(hostLabel: string, side: 'source' | 'target'): void {
+    const term = `${side}:${quoteValue(hostLabel)}`;
+    lateral.filters = lateral.filters === term ? '' : term;
+    jumpTo('lateral', 'lateral-table');
+  }
+
   function sessionEnd(row: SessionRow): string {
     if (row.end !== null) return isoTime(row.end, false);
     return row.next_logon === null ? 'still open' : `no logoff; id logged on again ${isoTime(row.next_logon, false)}`;
@@ -125,34 +158,49 @@
       Windows logons under the current filters: who reached which host, from where and how, and how often it failed.
       {#if !fields.field.Channel}This package has no Channel field, so events are told apart by their event ID alone.{/if}
     </p>
-    <div class="toggles" role="group" aria-label="Lateral movement, logons and sessions">
-      <span class="scope">Lateral movement, logons and sessions:</span>
-      <button type="button" aria-pressed={remoteOnly && !!fields.field.LogonType} disabled={!fields.field.LogonType} onclick={() => (remoteOnly = !remoteOnly)}
-        title={fields.field.LogonType ? 'Network (3) and remote interactive (10) logons only' : 'This package has no LogonType field'}>Remote logon types only</button>
-      <button type="button" aria-pressed={hideMachines && !!fields.field.TargetUserName} disabled={!fields.field.TargetUserName} onclick={() => (hideMachines = !hideMachines)}
-        title={fields.field.TargetUserName ? 'Leave out computer accounts, whose names end in $' : 'This package has no TargetUserName field'}>Hide computer accounts</button>
+    <div class="sticky-controls">
+      <nav class="jumps" aria-label="Logon sections">
+        {#each jumps as item, idx (item.key)}
+          {#if idx > 0}<span class="sep" aria-hidden="true">·</span>{/if}
+          <button type="button" class="jump" onclick={() => jumpTo(item.key, item.id)}>
+            {item.label} <span class="cnt">({sectionCount(item.table)})</span>
+          </button>
+        {/each}
+      </nav>
+      <div class="toggles" role="group" aria-label="Lateral movement, logons and sessions">
+        <span class="scope">Lateral movement, logons and sessions:</span>
+        <button type="button" aria-pressed={logonsState.remoteOnly && !!fields.field.LogonType} disabled={!fields.field.LogonType} onclick={() => (logonsState.remoteOnly = !logonsState.remoteOnly)}
+          title={fields.field.LogonType ? 'Network (3) and remote interactive (10) logons only' : 'This package has no LogonType field'}>Remote logon types only</button>
+        <button type="button" aria-pressed={logonsState.hideMachines && !!fields.field.TargetUserName} disabled={!fields.field.TargetUserName} onclick={() => (logonsState.hideMachines = !logonsState.hideMachines)}
+          title={fields.field.TargetUserName ? 'Leave out computer accounts, whose names end in $' : 'This package has no TargetUserName field'}>Hide computer accounts</button>
+      </div>
     </div>
     <Section title="Lateral movement" table={lateral} id="lateral-table" columns={lateralColumns} order={{ column: 'events', desc: true }} noun="links between hosts"
+      collapsed={!!logonsState.collapsed.lateral} ontoggle={() => toggleSection('lateral')}
       note="Who reached which host: network (3) and Remote Desktop (10) logons from their source address to the host that recorded them, and explicit credentials (4648) from the host that used them to the target server. Logons from the host itself and credentials used for it are left out."
-      events={(row) => row.events} open={(row) => explore(lateralTerms(fields, row, { hideMachines }))}
+      events={(row) => row.events} open={(row) => explore(lateralTerms(fields, row, { hideMachines: logonsState.hideMachines }))}
       unavailable="This package has no LogonType and IpAddress fields, nor TargetServerName, so no link between hosts can be drawn.">
       {#snippet figure()}
-        <LateralGraph rows={lateral.answer?.rows ?? []} pending={lateral.list.slot.pending} open={(row) => explore(lateralTerms(fields, row, { hideMachines }))} />
+        <LateralGraph rows={lateral.answer?.rows ?? []} pending={lateral.list.slot.pending} open={(row) => explore(lateralTerms(fields, row, { hideMachines: logonsState.hideMachines }))} onnode={filterLateralNode} />
       {/snippet}
     </Section>
     <Section title="Logons and failures" table={logons} id="logons-table" columns={logonColumns} order={{ column: 'failures', desc: true }} noun="logons"
+      collapsed={!!logonsState.collapsed.logons} ontoggle={() => toggleSection('logons')}
       note="Security 4624 and 4625, grouped by host, account, logon type and source; failures first. Failure reasons come from SubStatus, or Status when SubStatus says nothing."
       events={(row) => row.successes + row.failures} open={(row) => explore(logonTerms(fields, row))} unavailable="" />
     <Section title="Explicit credentials" table={explicit} id="explicit-table" columns={explicitColumns} order={{ column: 'events', desc: true }} noun="uses of explicit credentials"
+      collapsed={!!logonsState.collapsed.explicit} ontoggle={() => toggleSection('explicit')}
       note="Security 4648: a process on one host used the credentials of another account, often to reach a target server."
       events={(row) => row.events} open={(row) => explore(explicitTerms(fields, row))} unavailable="" />
     <Section title="Sessions" table={sessions} id="sessions-table" columns={sessionColumns} order={{ column: 'start', desc: false }} noun="sessions"
+      collapsed={!!logonsState.collapsed.sessions} ontoggle={() => toggleSection('sessions')}
       note={'Each successful logon with its logoff (4634 or 4647) on the same host and logon ID; a logon ID used again after a reboot starts a new session. ' +
         (privilegesKnown ? 'Special privileges are those 4672 gave the logon. ' : 'This package has no SubjectLogonId or PrivilegeList field, so the special privileges (4672) of a session are not shown. ') +
         "The host opens the session's activity: the events on its host that carry its logon ID, from logon to logoff."}
       open={activity} opens={(row) => `Show what logon ID ${row.session} did on ${row.host ?? 'its host'}, in place of the search`}
       unavailable="This package has no TargetLogonId field, so logons cannot be paired with their logoffs." />
     <Section title="Remote Desktop" table={rdp} id="rdp-table" columns={rdpColumns} order={{ column: 'host', desc: false }} noun="Remote Desktop events"
+      collapsed={!!logonsState.collapsed.rdp} ontoggle={() => toggleSection('rdp')}
       note="Remote Desktop authentications (1149), session logons, disconnections and reconnections, by the fields each kind of event records."
       events={(row) => row.events} open={(row) => explore(rdpTerms(fields, row))}
       unavailable="This package has none of the fields Remote Desktop events record (Param1, User or AccountName), or no Channel to tell their kinds apart." />
@@ -163,9 +211,15 @@
   .logons { overflow: auto; padding: 16px 24px 32px; background: var(--paper); min-width: 0; }
   h1 { margin: 0; font-size: var(--t-18); }
   .note { margin: 6px 0; color: var(--ink-2); font-size: var(--t-13); }
-  .toggles { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
-  button { min-height: 28px; padding: 3px 10px; background: none; border: 1px solid var(--rule); border-radius: var(--radius); cursor: pointer; color: var(--ink); font: inherit; font-size: var(--t-13); }
-  button[aria-pressed='true'] { border-color: var(--signal); color: var(--signal); }
-  button:disabled { opacity: 0.5; cursor: default; }
+  .sticky-controls { position: sticky; top: 0; z-index: 2; padding: 8px 0; margin: 6px 0; background: var(--paper); border-bottom: 1px solid var(--rule); display: grid; gap: 6px; }
+  .jumps { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; font-size: var(--t-13); }
+  .jump { min-height: 24px; padding: 1px 6px; border: 0; background: none; color: var(--signal); cursor: pointer; font: inherit; }
+  .jump:hover { text-decoration: underline; }
+  .cnt { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .sep { color: var(--ink-2); }
+  .toggles { display: flex; flex-wrap: wrap; gap: 6px; }
+  .toggles button { min-height: 28px; padding: 3px 10px; background: none; border: 1px solid var(--rule); border-radius: var(--radius); cursor: pointer; color: var(--ink); font: inherit; font-size: var(--t-13); }
+  .toggles button[aria-pressed='true'] { border-color: var(--signal); color: var(--signal); }
+  .toggles button:disabled { opacity: 0.5; cursor: default; }
   .scope { align-self: center; color: var(--ink-2); font-size: var(--t-13); }
 </style>

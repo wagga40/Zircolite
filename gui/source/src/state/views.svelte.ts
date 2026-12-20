@@ -13,6 +13,7 @@ export interface EntitiesViewState {
   kind: EntityKindName;
   filters: string;
   sort: LocalSort | null;
+  byKind: Partial<Record<EntityKindName, { filters: string; sort: LocalSort | null }>>;
 }
 
 export interface LogonsViewState {
@@ -32,6 +33,7 @@ export interface DetectionsViewState {
   localSearch: string;
   levelFilter: string;
   sortBy: DetectionsSort;
+  correlationsOnly: boolean;
 }
 
 export interface AttackViewState {
@@ -41,7 +43,7 @@ export interface AttackViewState {
 }
 
 function defaultEntities(): EntitiesViewState {
-  return { kind: 'hosts', filters: '', sort: null };
+  return { kind: 'hosts', filters: '', sort: null, byKind: {} };
 }
 
 function defaultSection(): LogonSectionState {
@@ -62,7 +64,7 @@ function defaultLogons(): LogonsViewState {
 }
 
 function defaultDetections(): DetectionsViewState {
-  return { showEmpty: false, expanded: [], localSearch: '', levelFilter: '', sortBy: 'level' };
+  return { showEmpty: false, expanded: [], localSearch: '', levelFilter: '', sortBy: 'level', correlationsOnly: false };
 }
 
 function defaultAttack(): AttackViewState {
@@ -74,6 +76,16 @@ export const entitiesState = $state<EntitiesViewState>(defaultEntities());
 export const logonsState = $state<LogonsViewState>(defaultLogons());
 export const detectionsState = $state<DetectionsViewState>(defaultDetections());
 export const attackState = $state<AttackViewState>(defaultAttack());
+
+/** Switch entity kind while isolating each kind's own column filters and sort. */
+export function setEntityKind(next: EntityKindName): void {
+  if (entitiesState.kind === next) return;
+  entitiesState.byKind[entitiesState.kind] = { filters: entitiesState.filters, sort: entitiesState.sort };
+  const saved = entitiesState.byKind[next];
+  entitiesState.kind = next;
+  entitiesState.filters = saved?.filters ?? '';
+  entitiesState.sort = saved?.sort ?? null;
+}
 
 export function resetViewStates(): void {
   Object.assign(entitiesState, defaultEntities());

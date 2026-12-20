@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type Field, Schema } from '../src/engine/schema';
 import { ancestorsSql, creationPredicate, keepAncestors, PROCESS_LIMIT, processCountSql, processRowsSql, processTreeSql } from '../src/processes/processes';
 import {
-  basename, buildForest, cutRoots, pidText, type Process, type RawProcess, toProcess, visibleAncestor, visibleRows,
+  basename, buildForest, cutRoots, detectedBranches, filterForest, pidText, type Process, type RawProcess, toProcess,
+  visibleAncestor, visibleRows,
 } from '../src/processes/tree';
 import { FIELDS, type Fixture, openFixture, TACTICS } from './fixture';
 
@@ -10,7 +11,8 @@ let next = 0;
 function proc(fields: Partial<Process>): Process {
   return {
     uid: ++next, t: 0, host: 'H', guid: null, rawGuid: null, parentUid: null, pid: null, ppid: null, image: null, parentImage: null,
-    commandLine: null, user: null, lvl: null, hits: 0, activity: null, context: false, parent: null, children: [], ...fields,
+    commandLine: null, user: null, lvl: null, hits: 0, activity: null, context: false, parent: null, children: [],
+    descendants: 0, subtreeHits: 0, subtreeMaxLvl: -1, ...fields,
   };
 }
 
@@ -118,6 +120,33 @@ describe('the forest', () => {
     expect(basename('C:\\Windows\\System32\\cmd.exe')).toBe('cmd.exe');
     expect(basename('/usr/bin/bash')).toBe('bash');
     expect(basename(null)).toBe('');
+  });
+
+  it('computes subtree descendants, hits and max severity across multi-level chains', () => {
+    const root = proc({ t: 0, image: 'C:\\Windows\\explorer.exe', lvl: 1, hits: 1 });
+    const mid = proc({ parentUid: root.uid, t: 1, image: 'C:\\Windows\\cmd.exe', lvl: 2, hits: 2 });
+    const leaf = proc({ parentUid: mid.uid, t: 2, image: 'C:\\Windows\\powershell.exe', lvl: 4, hits: 3 });
+    const clean = proc({ parentUid: root.uid, t: 3, image: 'C:\\Windows\\notepad.exe' });
+    const roots = buildForest([leaf, clean, mid, root]);
+    expect(roots).toEqual([root]);
+    // Self hits are excluded from subtreeHits and subtreeMaxLvl.
+    expect([root.descendants, root.subtreeHits, root.subtreeMaxLvl]).toEqual([3, 5, 4]);
+    expect([mid.descendants, mid.subtreeHits, mid.subtreeMaxLvl]).toEqual([1, 3, 4]);
+    expect([leaf.descendants, leaf.subtreeHits, leaf.subtreeMaxLvl]).toEqual([0, 0, -1]);
+    expect([clean.descendants, clean.subtreeHits, clean.subtreeMaxLvl]).toEqual([0, 0, -1]);
+    expect(detectedBranches(roots).sort((a, b) => a - b)).toEqual([root.uid, mid.uid].sort((a, b) => a - b));
+    const filtered = filterForest(roots, 'powershell');
+    expect(filtered.matches).toBe(1);
+    expect([...filtered.keep].sort((a, b) => a - b)).toEqual([root.uid, mid.uid, leaf.uid].sort((a, b) => a - b));
+    expect([...filtered.expand].sort((a, b) => a - b)).toEqual([root.uid, mid.uid].sort((a, b) => a - b));
+    expect(visibleRows(roots, filtered.expand, filtered.keep).map((r) => r.process.uid)).toEqual([root.uid, mid.uid, leaf.uid]);
+  });
+
+  it('keeps unknown-level descendant hits in subtreeHits with subtreeMaxLvl -1', () => {
+    const root = proc({ t: 0 });
+    const child = proc({ parentUid: root.uid, t: 1, lvl: -1, hits: 2 });
+    buildForest([root, child]);
+    expect([root.descendants, root.subtreeHits, root.subtreeMaxLvl]).toEqual([1, 2, -1]);
   });
 });
 

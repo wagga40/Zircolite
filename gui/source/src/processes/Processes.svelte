@@ -15,7 +15,10 @@
   import { windowOf } from '../ui/virtual';
   import { ACTIVITY, type Activity, activitySummary, activityTerms } from './activity';
   import { ANCESTOR_DEPTH, ANCESTOR_LIMIT, creationPredicate, keepAncestors, PROCESS_LIMIT, processTreeSql } from './processes';
-  import { basename, buildForest, cutRoots, type Process, type RawProcess, type Row, toProcess, visibleAncestor, visibleRows, withChildren } from './tree';
+  import {
+    basename, buildForest, cutRoots, detectedBranches, filterForest, type Process, type RawProcess, type Row, toProcess,
+    visibleAncestor, visibleRows, withChildren,
+  } from './tree';
 
   let { db: page, schema, manifest, query }: { db: Db; schema: Schema; manifest: Manifest; query: QueryState } = $props();
   // svelte-ignore state_referenced_locally
@@ -23,12 +26,16 @@
   const ROW = 28;
   // The sticky column header sits in the scroller above the rows, so it covers this much of the viewport.
   const HEAD = 28;
+  const MAX_INDENT_DEPTH = 10;
 
   interface Tree { roots: Process[]; starts: number; shown: number; context: number; capped: boolean; cut: number; nodes: number }
   const tree = new Panel<Tree>();
   const findable = $derived(creationPredicate(schema) !== null);
   const guidField = $derived(schema.find('ProcessGuid'));
   let expanded = $state.raw<Set<number>>(new Set());
+  let savedExpanded: Set<number> | null = null;
+  let treeFilter = $state('');
+  let wasFiltered = false;
   let active = $state<number | null>(null);
   let scrollTop = $state(0);
   let height = $state(0);
@@ -55,14 +62,50 @@
     const data = tree.slot.data;
     if (!data || data === seen) return;
     seen = data;
+    savedExpanded = null;
+    wasFiltered = false;
     expanded = new Set(data.nodes <= 300 ? withChildren(data.roots) : data.roots.filter((r) => r.children.length).map((r) => r.uid));
     active = null;
   });
 
-  const rows = $derived(tree.slot.data ? visibleRows(tree.slot.data.roots, expanded) : []);
+  const filterInfo = $derived.by(() => {
+    const needle = treeFilter.trim();
+    if (!tree.slot.data || !needle) return null;
+    return filterForest(tree.slot.data.roots, needle);
+  });
+
+  // Save prior collapse state when entering a filter, and restore it when cleared.
+  $effect(() => {
+    const isFiltering = filterInfo !== null;
+    if (isFiltering && !wasFiltered) {
+      savedExpanded = new Set(expanded);
+      wasFiltered = true;
+    } else if (!isFiltering && wasFiltered) {
+      wasFiltered = false;
+      if (savedExpanded) {
+        expanded = savedExpanded;
+        savedExpanded = null;
+      }
+    }
+  });
+
+  const effectiveExpanded = $derived(filterInfo ? new Set([...expanded, ...filterInfo.expand]) : expanded);
+  const rows = $derived(tree.slot.data ? visibleRows(tree.slot.data.roots, effectiveExpanded, filterInfo?.keep ?? null) : []);
   const win = $derived(windowOf(scrollTop, height - HEAD, rows.length, ROW));
   const index = $derived(active === null ? -1 : rows.findIndex((r) => r.process.uid === active));
   const current = $derived(index >= 0 ? rows[index].process : null);
+  const detectedNodes = $derived.by(() => {
+    if (!tree.slot.data) return [] as Process[];
+    const out: Process[] = [];
+    const stack: Process[] = [...tree.slot.data.roots].reverse();
+    while (stack.length) {
+      const node = stack.pop() as Process;
+      if (node.hits > 0 && (!filterInfo || filterInfo.keep.has(node.uid))) out.push(node);
+      for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]);
+    }
+    return out;
+  });
+  const hasDetectedBranches = $derived(tree.slot.data ? detectedBranches(tree.slot.data.roots).length > 0 : false);
   // The active row is always rendered, so aria-activedescendant never names a missing element.
   const shown = $derived.by(() => {
     const out = rows.slice(win.first, win.first + win.count).map((row, i) => ({ row, at: win.first + i }));
@@ -93,6 +136,26 @@
     else if (top + ROW > list.scrollTop + room) list.scrollTop = top + ROW - room;
   }
 
+  function jumpNextDetection(): void {
+    if (!detectedNodes.length) return;
+    const currentPos = active === null ? -1 : detectedNodes.findIndex((p) => p.uid === active);
+    const next = detectedNodes[(currentPos + 1) % detectedNodes.length];
+    const nextExpanded = new Set(expanded);
+    for (let anc = next.parent; anc; anc = anc.parent) nextExpanded.add(anc.uid);
+    expanded = nextExpanded;
+    active = next.uid;
+    queueMicrotask(() => {
+      const targetIndex = rows.findIndex((r) => r.process.uid === next.uid);
+      if (targetIndex >= 0) focusRow(targetIndex);
+      list?.focus();
+    });
+  }
+
+  function expandDetected(): void {
+    if (!tree.slot.data) return;
+    applyExpanded(new Set(detectedBranches(tree.slot.data.roots)));
+  }
+
   function choose(row: Row): void {
     active = row.process.uid;
     // Rows take focus on click; the tree owns the keyboard, so give it back.
@@ -103,15 +166,15 @@
   function onkeydown(event: KeyboardEvent): void {
     if (!rows.length || (event.target as Element) !== list) return;
     // Nothing active yet: the first key lands on the first row instead of acting from an unseen one.
-    if (index < 0 && ['ArrowDown', 'ArrowUp', 'Home', 'End', 'ArrowRight', 'ArrowLeft', 'Enter'].includes(event.key)) {
+    if (index < 0 && ['ArrowDown', 'ArrowUp', 'j', 'k', 'Home', 'End', 'ArrowRight', 'ArrowLeft', 'Enter', ' '].includes(event.key)) {
       focusRow(0);
       event.preventDefault();
       return;
     }
     const i = index;
     const row = rows[i];
-    if (event.key === 'ArrowDown') focusRow(i + 1);
-    else if (event.key === 'ArrowUp') focusRow(i - 1);
+    if (event.key === 'ArrowDown' || event.key === 'j') focusRow(i + 1);
+    else if (event.key === 'ArrowUp' || event.key === 'k') focusRow(i - 1);
     else if (event.key === 'Home') focusRow(0);
     else if (event.key === 'End') focusRow(rows.length - 1);
     else if (event.key === 'ArrowRight') {
@@ -120,6 +183,8 @@
     } else if (event.key === 'ArrowLeft') {
       if (row.expanded) setExpanded(row.process.uid, false);
       else if (row.process.parent) focusRow(rows.findIndex((r) => r.process === row.process.parent));
+    } else if (event.key === ' ') {
+      if (row.expandable) setExpanded(row.process.uid, !row.expanded);
     } else if (event.key === 'Enter') choose(row);
     else return;
     event.preventDefault();
@@ -149,6 +214,10 @@
   // A root's parent is not in the tree: never started in these logs, named by a guid no start carries, past the ancestor depth or count, or cut out of a cycle.
   const startedBy = (p: Process) => basename(p.parentImage) || (p.ppid === null ? '' : `PID ${p.ppid}`);
   const matched = (p: Process) => `${p.lvl === null ? '' : `${levelLabel(p.lvl)}, `}${formatCount(p.hits)} ${p.hits === 1 ? 'rule' : 'rules'} matched`;
+  const subtreeTitle = (p: Process) =>
+    `${formatCount(p.descendants)} ${p.descendants === 1 ? 'descendant' : 'descendants'}` +
+    (p.subtreeHits > 0 ? `, ${formatCount(p.subtreeHits)} descendant ${p.subtreeHits === 1 ? 'hit' : 'hits'} (max ${levelLabel(p.subtreeMaxLvl)})` : '');
+  const indentPx = (depth: number) => Math.min(depth, MAX_INDENT_DEPTH) * 16;
 </script>
 
 <main class="processes">
@@ -162,10 +231,32 @@
       <output>{tree.slot.data ? 'Counting process starts' : 'Reading the process starts'}</output>
     {/if}
     <span class="actions">
+      <input
+        type="search"
+        class="tree-filter"
+        aria-label="Filter process tree"
+        placeholder="Filter image, command line, PID, user, host…"
+        bind:value={treeFilter}
+        spellcheck="false"
+        autocomplete="off"
+        onkeydown={(e) => { if (e.key === 'Escape' && treeFilter) { e.stopPropagation(); treeFilter = ''; } }}
+      />
+      {#if filterInfo}
+        <span class="match-count">{formatCount(filterInfo.matches)} {filterInfo.matches === 1 ? 'match' : 'matches'}</span>
+      {/if}
       <button type="button" disabled={!tree.slot.data} onclick={() => applyExpanded(new Set(withChildren(tree.slot.data?.roots ?? [])))}>Expand all</button>
       <button type="button" disabled={!tree.slot.data} onclick={() => applyExpanded(new Set())}>Collapse all</button>
-      {#if current?.guid && guidField}<button type="button" onclick={() => current && eventsOf(current)}>Events of this process</button>{/if}
-      {#if current?.guid && current.activity}
+      <button type="button" disabled={!tree.slot.data || !hasDetectedBranches} onclick={expandDetected}>Expand detected branches</button>
+      <button type="button" disabled={detectedNodes.length === 0} onclick={jumpNextDetection}>Next detection</button>
+      {#if tree.slot.stopped}<button type="button" onclick={runAgain}>Run again</button>{/if}
+    </span>
+  </header>
+
+  <div class="sub-bar" role="toolbar" aria-label="Selected process actions">
+    {#if current?.guid && guidField}
+      <span class="sel-label" title={current.image ?? ''}>{basename(current.image) || 'unknown image'}{#if current.pid} ({current.pid}){/if}</span>
+      <button type="button" onclick={() => current && eventsOf(current)}>Events of this process</button>
+      {#if current.activity}
         {#each ACTIVITY as kind (kind.key)}
           {#if current.activity[kind.key] > 0}
             <button type="button" onclick={() => current && activityOf(current, kind.key)}
@@ -173,9 +264,12 @@
           {/if}
         {/each}
       {/if}
-      {#if tree.slot.stopped}<button type="button" onclick={runAgain}>Run again</button>{/if}
-    </span>
-  </header>
+    {:else if current}
+      <span class="sel-hint">{basename(current.image) || 'unknown image'} has no ProcessGuid for activity pivot.</span>
+    {:else}
+      <span class="sel-hint">Select a process to open its events or Sysmon activity in Explore.</span>
+    {/if}
+  </div>
 
   {#if !findable}
     <p class="note">This package has no Channel and EventID fields, so process starts cannot be told apart.</p>
@@ -195,9 +289,9 @@
       {#if tree.slot.data?.cut && !tree.slot.data.capped}
         <p class="note">{formatCount(tree.slot.data.cut)} {tree.slot.data.cut === 1 ? 'chain stops' : 'chains stop'} after {ANCESTOR_DEPTH} generations of ancestors: the oldest start shown has an earlier parent in the package that the tree does not reach.</p>
       {/if}
-      {#if tree.slot.data?.context}<p class="note">Grey rows are ancestors outside the filters. A start links to the start its parent ProcessGuid names, or, when it names none, to the latest earlier start of its parent PID on the same host.</p>{/if}
+      {#if tree.slot.data?.context}<p class="note">Italic rows are ancestors outside the filters. A start links to the start its parent ProcessGuid names, or, when it names none, to the latest earlier start of its parent PID on the same host.</p>{/if}
       {#if !guidField}<p class="note">This package has no ProcessGuid field, so processes link by host, parent PID and start time.</p>{/if}
-      {#if tree.slot.data && !tree.slot.pending && rows.length === 0}<p class="note">No process starts (Sysmon event 1 or Security event 4688) match the filters.</p>{/if}
+      {#if tree.slot.data && !tree.slot.pending && rows.length === 0}<p class="note">{filterInfo ? 'No process matches the tree filter.' : 'No process starts (Sysmon event 1 or Security event 4688) match the filters.'}</p>{/if}
     </div>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div id="process-tree" class="tree" role="tree" aria-label="Process starts" tabindex="0"
@@ -212,21 +306,29 @@
       {#if tree.slot.pending && !tree.slot.data}<div class="waiting"><Placeholder label="Reading the process starts" lines={8} /></div>{/if}
       <div class="spacer" style:height={`${rows.length * ROW}px`}>
         {#each shown as { row, at } (row.process.uid)}
+          {@const indent = indentPx(row.depth)}
           <!-- svelte-ignore a11y_click_events_have_key_events -->
           <div id={`proc-${row.process.uid}`} data-uid={row.process.uid} role="treeitem" aria-level={row.depth + 1}
             aria-setsize={row.setsize} aria-posinset={row.posinset} aria-expanded={row.expandable ? row.expanded : undefined}
             aria-selected={row.process.uid === active} tabindex="-1" class="row" class:context={row.process.context} class:active={row.process.uid === active}
             style:top={`${at * ROW}px`} onclick={() => choose(row)}>
-            <span class="name" style:padding-left={`${row.depth * 16}px`}>
+            <span class="name" style:padding-left={`${indent}px`}>
+              {#if indent > 0}<span class="guides" aria-hidden="true" style:width={`${indent}px`}></span>{/if}
               <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
               <span class="chev" aria-hidden="true" onclick={(e) => { e.stopPropagation(); active = row.process.uid; list?.focus(); if (row.expandable) setExpanded(row.process.uid, !row.expanded); }}>{row.expandable ? (row.expanded ? '▾' : '▸') : ''}</span>
-              <span class="image">{basename(row.process.image) || 'unknown image'}</span>
+              {#if row.depth > MAX_INDENT_DEPTH}<span class="depth-pill" title={`Nesting depth ${row.depth}`}>L{row.depth}</span>{/if}
+              <span class="image" title={row.process.image ?? undefined}>{basename(row.process.image) || 'unknown image'}</span>
+              {#if row.expandable && !row.expanded && row.process.descendants > 0}
+                <span class="rollup" title={subtreeTitle(row.process)}>
+                  +{formatCount(row.process.descendants)}{#if row.process.subtreeHits > 0}<i class="sub-dot" style:background={levelInk(row.process.subtreeMaxLvl)}></i>{/if}
+                </span>
+              {/if}
               {#if row.depth === 0 && startedBy(row.process)}<span class="by">started by {startedBy(row.process)}</span>{/if}
-              {#if row.process.commandLine}<span class="cmd">{row.process.commandLine}</span>{/if}
+              {#if row.process.commandLine}<span class="cmd" title={row.process.commandLine}>{row.process.commandLine}</span>{/if}
             </span>
             <span class="pid">{row.process.pid ?? ''}</span>
-            <span class="user">{row.process.user ?? ''}</span>
-            <span class="host">{row.process.host ?? ''}</span>
+            <span class="user" title={row.process.user ?? undefined}>{row.process.user ?? ''}</span>
+            <span class="host" title={row.process.host ?? undefined}>{row.process.host ?? ''}</span>
             <span class="time">{row.process.t === null ? 'No time' : isoTime(row.process.t, false)}</span>
             <span class="badge" title={row.process.lvl === null ? undefined : matched(row.process)}>
               {#if row.process.lvl !== null}
@@ -243,12 +345,19 @@
 </main>
 
 <style>
-  .processes { display: grid; grid-template-rows: auto auto minmax(0, 1fr); min-height: 0; padding: 16px 24px 0; background: var(--paper); min-width: 0; }
+  .processes { display: grid; grid-template-rows: auto auto auto minmax(0, 1fr); min-height: 0; padding: 16px 24px 0; background: var(--paper); min-width: 0; }
   header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; }
   h1 { margin: 0; font-size: var(--t-18); }
   output { font-weight: 600; }
-  .actions { display: inline-flex; flex-wrap: wrap; gap: 6px; }
-  .actions button { min-height: 28px; padding: 3px 10px; background: none; border: 1px solid var(--rule); border-radius: var(--radius); cursor: pointer; }
+  .actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .tree-filter { min-height: 28px; width: 260px; max-width: 100%; box-sizing: border-box; padding: 3px 8px; background: var(--paper); color: var(--ink); border: 1px solid var(--rule); border-radius: var(--radius); font-size: var(--t-13); }
+  .match-count { font-size: var(--t-12); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .actions button, .sub-bar button { min-height: 28px; padding: 3px 10px; background: none; border: 1px solid var(--rule); border-radius: var(--radius); cursor: pointer; color: var(--ink); font-size: var(--t-13); }
+  .actions button:hover:not(:disabled), .sub-bar button:hover:not(:disabled) { border-color: var(--signal); }
+  .actions button:disabled { opacity: 0.5; cursor: default; }
+  .sub-bar { display: flex; align-items: center; gap: 8px; min-height: 36px; margin-top: 8px; padding: 4px 10px; background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); overflow-x: auto; white-space: nowrap; }
+  .sel-label { font: 600 var(--t-13) / 1 var(--mono); color: var(--ink); }
+  .sel-hint { color: var(--ink-2); font-size: var(--t-13); }
   .note { margin: 6px 0; color: var(--ink-2); font-size: var(--t-13); }
   .failure { color: var(--danger); }
   .tree { position: relative; overflow: auto; min-height: 240px; border-top: 1px solid var(--rule); margin-top: 8px; }
@@ -258,10 +367,15 @@
   .spacer { position: relative; min-width: 1060px; }
   .waiting { padding: 4px 8px; max-width: 720px; }
   .row { position: absolute; left: 0; right: 0; height: 28px; display: grid; grid-template-columns: minmax(0, 1fr) 64px 160px 160px 190px 120px 160px; gap: 8px; align-items: center; padding: 0 8px; border-bottom: 1px solid color-mix(in srgb, var(--rule) 50%, transparent); cursor: pointer; font-size: var(--t-13); }
+  .row:hover { background: color-mix(in srgb, var(--signal) 6%, transparent); }
   .row.active { background: color-mix(in srgb, var(--signal) 14%, transparent); }
-  .row.context { opacity: 0.55; }
-  .name { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; }
+  .row.context { opacity: 0.78; font-style: italic; }
+  .name { position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; }
+  .guides { position: absolute; left: 0; top: 0; bottom: 0; pointer-events: none; background-image: repeating-linear-gradient(to right, transparent 0, transparent 11px, color-mix(in srgb, var(--rule) 75%, transparent) 11px, color-mix(in srgb, var(--rule) 75%, transparent) 12px, transparent 12px, transparent 16px); }
   .chev { flex: none; display: inline-grid; place-items: center; width: 24px; height: 24px; color: var(--ink-2); cursor: pointer; }
+  .depth-pill { flex: none; padding: 0 4px; border: 1px solid var(--rule); border-radius: var(--radius); font: 400 11px / 1.4 var(--mono); color: var(--ink-2); }
+  .rollup { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 0 5px; border-radius: var(--radius); background: var(--panel); border: 1px solid color-mix(in srgb, var(--rule) 80%, transparent); font: 400 11px / 1.4 var(--mono); color: var(--ink-2); }
+  .sub-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
   .image { font-family: var(--mono); }
   .by { flex: none; color: var(--ink-2); font-size: var(--t-12); }
   .cmd { font: 400 var(--t-12) / 1 var(--mono); color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; }

@@ -52,6 +52,12 @@ export interface Process {
   context: boolean;
   parent: Process | null;
   children: Process[];
+  /** Total descendant process nodes (excluding self). */
+  descendants: number;
+  /** Total detection hits across all descendants (excluding self). */
+  subtreeHits: number;
+  /** Highest severity rank (-1..4) across descendants; -1 when none or unknown. */
+  subtreeMaxLvl: number;
 }
 
 /** A PID as one text: Security 4688 writes it in hexadecimal (0x1f4), Sysmon in decimal (500). */
@@ -96,6 +102,9 @@ export function toProcess(raw: RawProcess): Process {
     context: raw.context,
     parent: null,
     children: [],
+    descendants: 0,
+    subtreeHits: 0,
+    subtreeMaxLvl: -1,
   };
 }
 
@@ -134,7 +143,31 @@ export function buildForest(processes: Process[]): Process[] {
     parent.children.push(p);
     top.set(p, find(parent));
   }
-  return all.filter((p) => p.parent === null);
+  const roots = all.filter((p) => p.parent === null);
+  // Iterative post-order pass to compute subtree counts without risking stack overflow on deep chains.
+  const order: Process[] = [];
+  const stack: Process[] = [...roots].reverse();
+  while (stack.length) {
+    const node = stack.pop() as Process;
+    order.push(node);
+    for (const child of node.children) stack.push(child);
+  }
+  for (let i = order.length - 1; i >= 0; i--) {
+    const node = order[i];
+    let descendants = 0;
+    let subtreeHits = 0;
+    let subtreeMaxLvl = -1;
+    for (const child of node.children) {
+      descendants += 1 + child.descendants;
+      subtreeHits += child.hits + child.subtreeHits;
+      if (child.hits > 0 && child.lvl !== null && child.lvl > subtreeMaxLvl) subtreeMaxLvl = child.lvl;
+      if (child.subtreeHits > 0 && child.subtreeMaxLvl > subtreeMaxLvl) subtreeMaxLvl = child.subtreeMaxLvl;
+    }
+    node.descendants = descendants;
+    node.subtreeHits = subtreeHits;
+    node.subtreeMaxLvl = subtreeMaxLvl;
+  }
+  return roots;
 }
 
 export interface Row {
@@ -147,10 +180,11 @@ export interface Row {
   setsize: number;
 }
 
-/** The rows the tree shows: every root, and the children of every expanded process. */
-export function visibleRows(roots: Process[], expanded: ReadonlySet<number>): Row[] {
+/** The rows the tree shows: every root, and the children of every expanded process (optionally restricted to `keep`). */
+export function visibleRows(roots: Process[], expanded: ReadonlySet<number>, keep?: ReadonlySet<number> | null): Row[] {
   const rows: Row[] = [];
-  const stack: { list: Process[]; index: number; depth: number }[] = [{ list: roots, index: 0, depth: 0 }];
+  const initial = keep ? roots.filter((p) => keep.has(p.uid)) : roots;
+  const stack: { list: Process[]; index: number; depth: number }[] = [{ list: initial, index: 0, depth: 0 }];
   while (stack.length) {
     const top = stack[stack.length - 1];
     if (top.index >= top.list.length) {
@@ -158,11 +192,50 @@ export function visibleRows(roots: Process[], expanded: ReadonlySet<number>): Ro
       continue;
     }
     const process = top.list[top.index++];
-    const open = expanded.has(process.uid) && process.children.length > 0;
-    rows.push({ process, depth: top.depth, expandable: process.children.length > 0, expanded: open, posinset: top.index, setsize: top.list.length });
-    if (open) stack.push({ list: process.children, index: 0, depth: top.depth + 1 });
+    const kids = keep ? process.children.filter((c) => keep.has(c.uid)) : process.children;
+    const open = expanded.has(process.uid) && kids.length > 0;
+    rows.push({ process, depth: top.depth, expandable: kids.length > 0, expanded: open, posinset: top.index, setsize: top.list.length });
+    if (open) stack.push({ list: kids, index: 0, depth: top.depth + 1 });
   }
   return rows;
+}
+
+/** Matching UIDs plus all of their ancestors, and the parent UIDs that should auto-expand to reveal them. */
+export function filterForest(roots: Process[], query: string): { keep: Set<number>; expand: Set<number>; matches: number } {
+  const needle = query.trim().toLowerCase();
+  const keep = new Set<number>();
+  const expand = new Set<number>();
+  let matches = 0;
+  if (!needle) return { keep, expand, matches };
+  const stack = [...roots];
+  while (stack.length) {
+    const node = stack.pop() as Process;
+    const text = [node.image, node.commandLine, node.pid, node.user, node.host].filter(Boolean).join('\n').toLowerCase();
+    if (text.includes(needle)) {
+      matches++;
+      keep.add(node.uid);
+      for (let anc = node.parent; anc; anc = anc.parent) {
+        keep.add(anc.uid);
+        expand.add(anc.uid);
+      }
+    }
+    for (const child of node.children) stack.push(child);
+  }
+  return { keep, expand, matches };
+}
+
+/** Every process that has at least one descendant with a detection hit. */
+export function detectedBranches(roots: Process[]): number[] {
+  const out: number[] = [];
+  const stack = [...roots];
+  while (stack.length) {
+    const p = stack.pop() as Process;
+    if (p.children.length && p.subtreeHits > 0) {
+      out.push(p.uid);
+      for (const child of p.children) stack.push(child);
+    }
+  }
+  return out;
 }
 
 /** Every process with children, for Expand all. */

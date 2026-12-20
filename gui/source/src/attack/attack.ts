@@ -144,3 +144,64 @@ export function heatmap(rows: { day: number; hour: number; events: number }[]): 
 export function heatTerm(day: number, hour: number): string {
   return `weekday:${WEEKDAYS[day - 1].slice(0, 3).toLowerCase()} hour:${hour}`;
 }
+
+export interface NavigatorTechniqueEntry {
+  techniqueID: string;
+  tactic: string;
+  score: number;
+  color: string;
+  comment: string;
+  enabled: boolean;
+}
+
+export interface NavigatorLayerMeta {
+  name?: string;
+  description?: string;
+  filter?: string;
+}
+
+export interface NavigatorLayer {
+  name: string;
+  versions: { attack: string; navigator: string; layer: string };
+  domain: 'enterprise-attack';
+  description: string;
+  sorting: 3;
+  techniques: NavigatorTechniqueEntry[];
+  gradient: { colors: string[]; minValue: number; maxValue: number };
+  legendItems: { label: string; color: string }[];
+}
+
+/**
+ * Build a MITRE ATT&CK Navigator v4.5 layer JSON object from active technique
+ * event counts, mirroring Zircolite CLI's exportForAttackNavigator template.
+ */
+export function navigatorLayer(counts: ReadonlyMap<string, number>, meta: NavigatorLayerMeta = {}): NavigatorLayer {
+  const entries: NavigatorTechniqueEntry[] = [];
+  let maxScore = 0;
+  for (const tech of CATALOG.techniques) {
+    const score = counts.get(tech.id) ?? 0;
+    if (score <= 0) continue;
+    if (score > maxScore) maxScore = score;
+    const comment = `${score} detected ${score === 1 ? 'event' : 'events'}`;
+    for (const tactic of tech.tactics) {
+      entries.push({ techniqueID: tech.id, tactic, score, color: '', comment, enabled: true });
+    }
+  }
+  entries.sort((a, b) => b.score - a.score || a.techniqueID.localeCompare(b.techniqueID) || a.tactic.localeCompare(b.tactic));
+  const attackVersion = CATALOG.version.replace(/^v/i, '').split('.')[0] || CATALOG.version;
+  const filterNote = meta.filter?.trim() ? ` (filter: ${meta.filter.trim()})` : '';
+  const max = Math.max(1, maxScore);
+  return {
+    name: meta.name ?? 'Zircolite Detected ATT&CK Techniques',
+    versions: { attack: attackVersion, navigator: '4.9.1', layer: '4.5' },
+    domain: 'enterprise-attack',
+    description: meta.description ?? `ATT&CK techniques detected in Zircolite Viewer${filterNote}, scored by detected event count.`,
+    sorting: 3,
+    techniques: entries,
+    gradient: { colors: ['#ffe766ff', '#ff6666ff'], minValue: 0, maxValue: max },
+    legendItems: [
+      { label: 'Low event count', color: '#ffe766ff' },
+      { label: 'High event count', color: '#ff6666ff' },
+    ],
+  };
+}

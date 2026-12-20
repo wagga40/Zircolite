@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CATALOG, technique } from '../src/attack/catalog';
 import {
-  detectedTechniques, heatInk, heatmap, heatmapSql, heatTerm, matrix, STORED_TECHNIQUES_SQL, techniqueCountsSql, unlisted,
+  detectedTechniques, heatInk, heatmap, heatmapSql, heatTerm, matrix, navigatorLayer, STORED_TECHNIQUES_SQL,
+  techniqueCountsSql, unlisted,
 } from '../src/attack/attack';
 import { compile } from '../src/search/compile';
 import { parse } from '../src/search/parse';
@@ -146,5 +147,33 @@ describe('heat', () => {
     const media = /:root:not\(\[data-theme='light'\]\)\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
     const pairs = (text: string) => [...text.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => `${m[1]}: ${m[2].trim()}`);
     expect(pairs(media)).toEqual(pairs(/:root\[data-theme='dark'\]\s*\{([^}]*)\}/.exec(css)?.[1] ?? ''));
+  });
+});
+
+describe('navigatorLayer', () => {
+  it('builds a valid ATT&CK Navigator v4.5 layer with scores per technique and tactic', () => {
+    const layer = navigatorLayer(new Map([['T1053', 4], ['T1059.001', 2]]), { filter: 'host:DC01' });
+    expect(layer.domain).toBe('enterprise-attack');
+    expect(layer.versions).toEqual({ attack: CATALOG.version.replace(/^v/i, '').split('.')[0], navigator: '4.9.1', layer: '4.5' });
+    expect(layer.sorting).toBe(3);
+    expect(layer.description).toContain('host:DC01');
+    expect(layer.gradient.minValue).toBe(0);
+    expect(layer.gradient.maxValue).toBe(4);
+    expect(layer.legendItems.length).toBeGreaterThanOrEqual(2);
+    const t1053Tactics = technique('T1053')?.tactics ?? [];
+    expect(layer.techniques.filter((t) => t.techniqueID === 'T1053').map((t) => t.tactic).sort()).toEqual([...t1053Tactics].sort());
+    expect(layer.techniques.find((t) => t.techniqueID === 'T1059.001')).toMatchObject({
+      tactic: 'execution',
+      score: 2,
+      color: '',
+      comment: '2 detected events',
+      enabled: true,
+    });
+  });
+
+  it('handles empty counts cleanly with maxValue 1 and no techniques', () => {
+    const layer = navigatorLayer(new Map());
+    expect(layer.techniques).toEqual([]);
+    expect(layer.gradient).toMatchObject({ minValue: 0, maxValue: 1 });
   });
 });

@@ -36,6 +36,8 @@
   let filters = $state('');
   let sort = $state<LocalSort | null>(null);
   let adding = $state('');
+  let comboOpen = $state(false);
+  let comboIndex = $state(0);
   const list = new Panel<{ signature: string; rows: StackRow[] }>();
 
   // Other fields are other columns: their filters and order no longer apply.
@@ -60,20 +62,79 @@
   const answer = $derived(list.slot.data?.signature === signature ? list.slot.data : null);
   const rows = $derived(answer?.rows ?? []);
   const total = $derived(rows[0]?.total ?? 0);
+  const rarestFirst = $derived(!sort || (sort.column === 'events' && !sort.desc));
+
+  // Substring-ranked suggestions matching SearchBar's prefix-first ordering, with exact match first and coverage %.
+  const suggestions = $derived.by(() => {
+    const wanted = asciiLower(adding.trim());
+    const chosenKeys = new Set(fields.map((f) => f.key));
+    const exact: Field[] = [];
+    const prefix: Field[] = [];
+    const sub: Field[] = [];
+    for (const field of schema.fields) {
+      if (chosenKeys.has(field.key)) continue;
+      if (!wanted) {
+        prefix.push(field);
+      } else if (field.key === wanted) {
+        exact.push(field);
+      } else if (field.key.startsWith(wanted)) {
+        prefix.push(field);
+      } else if (field.key.includes(wanted)) {
+        sub.push(field);
+      }
+    }
+    return [...exact, ...prefix, ...sub].slice(0, 14);
+  });
+
+  const coverage = (field: Field) =>
+    manifest.totals.events > 0 ? `${Math.round((field.count / manifest.totals.events) * 100)}%` : '';
 
   function choose(names: string[]): void {
     stackChoice.fields = names.slice(0, STACK_FIELDS);
   }
 
-  function add(): void {
-    const field = schema.find(adding.trim());
-    if (!field || fields.some((f) => f.key === field.key) || fields.length >= STACK_FIELDS) return;
+  function addField(field: Field): void {
+    if (fields.some((f) => f.key === field.key) || fields.length >= STACK_FIELDS) return;
     choose([...fields.map((f) => f.name), field.name]);
     adding = '';
+    comboOpen = false;
+    comboIndex = 0;
+  }
+
+  function add(): void {
+    const field = schema.find(adding.trim());
+    if (field) addField(field);
+  }
+
+  function onComboKey(event: KeyboardEvent): void {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      comboOpen = true;
+      if (suggestions.length) comboIndex = (comboIndex + 1) % suggestions.length;
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      comboOpen = true;
+      if (suggestions.length) comboIndex = (comboIndex - 1 + suggestions.length) % suggestions.length;
+    } else if (event.key === 'Escape') {
+      comboOpen = false;
+    } else if (event.key === 'Enter' && comboOpen && suggestions[comboIndex]) {
+      event.preventDefault();
+      addField(suggestions[comboIndex]);
+    }
+  }
+
+  function toggleRarity(): void {
+    sort = rarestFirst ? { column: 'events', desc: true } : { column: 'events', desc: false };
   }
 
   function explore(row: StackRow): void {
     view.q = appendRaw(view.q, stackTerms(fields, row));
+    view.route = 'explore';
+  }
+
+  function excludeRow(row: StackRow): void {
+    const terms = stackTerms(fields, row);
+    view.q = appendRaw(view.q, fields.length === 1 ? `-${terms}` : `-(${terms})`);
     view.route = 'explore';
   }
 
@@ -106,13 +167,45 @@
     </ul>
     {#if fields.length < STACK_FIELDS}
       <form class="add" onsubmit={(event) => { event.preventDefault(); add(); }}>
-        <input type="text" list="stack-fields" aria-label="Field to stack" placeholder="Add a field" bind:value={adding} spellcheck="false" autocomplete="off" />
-        <datalist id="stack-fields">
-          {#each schema.fields as field (field.key)}{#if !fields.some((f) => f.key === field.key)}<option value={field.name}></option>{/if}{/each}
-        </datalist>
+        <div class="combo">
+          <input
+            type="text"
+            role="combobox"
+            aria-label="Field to stack"
+            aria-expanded={comboOpen && suggestions.length > 0}
+            aria-controls="stack-field-list"
+            aria-autocomplete="list"
+            placeholder="Add a field"
+            bind:value={adding}
+            onfocus={() => { comboOpen = true; comboIndex = 0; }}
+            oninput={() => { comboOpen = true; comboIndex = 0; }}
+            onblur={() => { comboOpen = false; }}
+            onkeydown={onComboKey}
+            spellcheck="false"
+            autocomplete="off"
+          />
+          {#if comboOpen && suggestions.length > 0}
+            <ul id="stack-field-list" class="dropdown" role="listbox" aria-label="Matching fields">
+              {#each suggestions as field, idx (field.key)}
+                <li
+                  role="option"
+                  aria-selected={idx === comboIndex}
+                  class:active={idx === comboIndex}
+                  onmousedown={(event) => { event.preventDefault(); addField(field); }}
+                >
+                  <span class="fname">{field.name}</span>
+                  {#if coverage(field)}<span class="cov">{coverage(field)}</span>{/if}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
         <button type="submit" disabled={!schema.find(adding.trim()) || fields.some((f) => f.key === asciiLower(adding.trim()))}>Add</button>
       </form>
     {/if}
+    <button type="button" class="toggle" onclick={toggleRarity} disabled={fields.length === 0}>
+      {rarestFirst ? 'Rarest first' : 'Most common first'}
+    </button>
     <button type="button" class="toggle" aria-pressed={stackChoice.missing} onclick={() => (stackChoice.missing = !stackChoice.missing)}
       title="List events that lack a stacked field as a value of their own">Include missing values</button>
   </div>
@@ -127,6 +220,7 @@
     {#if total > rows.length}<p class="note">Showing {formatCount(rows.length)} of {formatCount(total)} combinations. Filter a column to find the others.</p>{/if}
     <LocalTable id="stacking-table" columns={tableColumns} {rows} pending={list.slot.pending} answered={answer !== null} bind:filters bind:sort
       order={{ column: 'events', desc: false }} missing="(missing)" empty={`No combination ${filters ? 'passes the column filters' : 'among these events'}.`} loading="Stacking the values"
+      exclude={excludeRow}
       pivot={{ events: (row) => row.events, open: explore, title: (row) => `Show the ${formatCount(row.events)} events of this combination` }} />
     {#if total > STACK_LIMIT && rows.length === STACK_LIMIT}<p class="note">The table stops at {formatCount(STACK_LIMIT)} rows.</p>{/if}
   {/if}
@@ -148,7 +242,13 @@
   .chosen li { display: inline-flex; align-items: center; gap: 2px; padding: 0 2px 0 8px; border: 1px solid var(--signal); border-radius: var(--radius); font: 400 var(--t-13) / 26px var(--mono); }
   .chosen button { min-height: 24px; border: 0; padding: 0 6px; color: var(--ink-2); }
   .add { display: inline-flex; gap: 6px; }
+  .combo { position: relative; }
   .add input { min-height: 28px; box-sizing: border-box; padding: 0 8px; font: 400 var(--t-13) / 1 var(--mono); color: var(--ink); background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius); }
+  .dropdown { position: absolute; left: 0; top: 100%; z-index: 4; margin: 2px 0 0; padding: 4px 0; list-style: none; min-width: 240px; max-height: 240px; overflow: auto; background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); }
+  .dropdown li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 10px; font: 400 var(--t-12) / 1.4 var(--mono); cursor: pointer; }
+  .dropdown li.active, .dropdown li:hover { background: color-mix(in srgb, var(--signal) 12%, transparent); }
+  .fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cov { flex: none; color: var(--ink-2); font-variant-numeric: tabular-nums; }
   .again { margin-left: 8px; }
   .stale { opacity: 0.5; }
 </style>
