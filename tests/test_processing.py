@@ -1005,9 +1005,9 @@ class TestParallelKeepflatEndToEnd:
 
 
 class TestWorkerCoreReuse:
-    """Thread-local core reuse across files (DELETE FROM logs branch)."""
+    """Thread-local core reuse across files with immediate post-file reset."""
 
-    def test_worker_reuses_core_and_clears_table(self, tmp_path, dummy_ctx, dummy_args):
+    def test_worker_reuses_core_and_resets_after_finish(self, tmp_path, dummy_ctx, dummy_args):
         import threading as _threading
 
         from zircolite.processing import process_single_file_worker
@@ -1026,12 +1026,51 @@ class TestWorkerCoreReuse:
         )
         count1, _ = process_single_file_worker(f1, dummy_ctx, "json", None, dummy_args, **kwargs)
         assert count1 == 1
-        # Second file on the same worker: table cleared, only its events remain
+        first_core = thread_local.core
+        assert first_core.db_connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='logs'"
+        ).fetchone() is None
+
         count2, _ = process_single_file_worker(f2, dummy_ctx, "json", None, dummy_args, **kwargs)
         assert count2 == 2
-        cursor = thread_local.core.db_connection.cursor()
-        cursor.execute("SELECT COUNT(*) FROM logs")
-        assert cursor.fetchone()[0] == 2
+        assert thread_local.core is first_core
+        assert first_core.db_connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='logs'"
+        ).fetchone() is None
+        first_core.close()
+
+    def test_thread_mode_closes_all_worker_cores(
+        self, tmp_path, make_processing_context, default_args_config, monkeypatch,
+    ):
+        from zircolite import processing
+
+        files = []
+        for index in range(3):
+            path = tmp_path / f"ev{index}.json"
+            path.write_text(json.dumps({"EventID": index + 1}) + "\n")
+            files.append(path)
+
+        created = []
+        real_create = processing.create_worker_core
+
+        def tracked_create(ctx, worker_id):
+            core = real_create(ctx, worker_id)
+            created.append(core)
+            return core
+
+        monkeypatch.setattr(processing, "create_worker_core", tracked_create)
+        default_args_config.executor = "thread"
+        default_args_config.parallel_workers = 2
+        ctx = make_processing_context(
+            rulesets=[{"title": "match", "id": "m1", "level": "high", "rule": ["SELECT * FROM logs"]}],
+            outfile=str(tmp_path / "out.json"),
+        )
+        processing.process_parallel_streaming(
+            ctx, files, "json", None, default_args_config, recommended_workers=2,
+        )
+
+        assert created
+        assert all(core.db_connection is None for core in created)
 
 
 class TestPerfileShutdownFinalization:

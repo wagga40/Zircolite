@@ -3,11 +3,23 @@
 import codecs
 import json
 from decimal import Decimal
+from typing import Any
 
-try:
-    import ijson
-except ImportError:
-    ijson = None
+_UNLOADED = object()
+ijson: Any = _UNLOADED
+
+
+def _get_ijson() -> Any:
+    """Import ijson on first use, preserving monkeypatched None or module values."""
+    global ijson
+    if ijson is _UNLOADED:
+        try:
+            import ijson as mod
+        except ImportError:
+            ijson = None
+        else:
+            ijson = mod
+    return ijson
 
 _CHUNK = 65536
 _MAX_OBJECT = 64 * 1024 * 1024
@@ -56,9 +68,10 @@ def iter_json_array(source):
     if char != b"[":
         raise ValueError("Expected a JSON array")
     reader = _PrefixedReader(char, reader)
-    if ijson is not None:
+    parser = _get_ijson()
+    if parser is not None:
         # Avoid use_float=True: some C backends then overflow on uint64 values.
-        for item in ijson.items(reader, "item", use_float=False):
+        for item in parser.items(reader, "item", use_float=False):
             if isinstance(item, dict):
                 yield _float_values(item)
         return

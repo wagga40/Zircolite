@@ -1178,6 +1178,7 @@ def process_single_file_worker(
     progress_board: WorkerBoard | None = None,
     progress_files: dict[str, int] | None = None,
     progress_slot: int | None = None,
+    created_cores: list[ZircoliteCore] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Process a single file inside a thread or process worker.
 
@@ -1196,6 +1197,7 @@ def process_single_file_worker(
     timeline_part: TimelinePart | AllEventsPart | None = None
     export_part: ExportPart | None = None
     slot: BoardSlot | None = None
+    core: ZircoliteCore | None = None
     try:
         # Get or create thread-local ZircoliteCore
         if not hasattr(thread_local, "core"):
@@ -1203,12 +1205,23 @@ def process_single_file_worker(
                 worker_id = worker_counter[0]
                 worker_counter[0] += 1
             thread_local.worker_id = worker_id
-            thread_local.core = create_worker_core(ctx, worker_id)
+            new_core = create_worker_core(ctx, worker_id)
+            if created_cores is not None:
+                with counter_lock:
+                    created_cores.append(new_core)
+            thread_local.core = new_core
         else:
-            # A worker core is reused across files, so it inherits a schema the
-            # same way the sequential loop did. Rebuild it: keeping the column
-            # declarations let one file's types decide what the next could match.
-            thread_local.core.reset_logs_table()
+            # Workers reset in finally; guard in case a caller hands in a populated DB.
+            existing_core = thread_local.core
+            if (
+                existing_core.db_connection is not None
+                and existing_core.db_connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name NOT LIKE 'sqlite_%' LIMIT 1"
+                ).fetchone()
+                is not None
+            ):
+                existing_core.reset_logs_table()
 
         core = thread_local.core
         core.metrics = metrics
@@ -1405,6 +1418,12 @@ def process_single_file_worker(
             },
         )
     finally:
+        if core is not None:
+            # Release worker DB pages once parts have finished reading or been discarded.
+            try:
+                core.reset_logs_table()
+            except Exception as reset_exc:
+                core.logger.debug(f"Could not reset worker database: {reset_exc}")
         if slot is not None:
             slot.release()
 
@@ -1795,6 +1814,7 @@ def process_parallel_streaming(
 
     # Shared mutable state for workers
     thread_local = threading.local()
+    thread_cores: list[ZircoliteCore] = []
     worker_counter = [0]
     counter_lock = threading.Lock()
     # [log-source drops, time-range drops]
@@ -1895,124 +1915,134 @@ def process_parallel_streaming(
         board = (WorkerBoard.shared(slots, multiprocessing.get_context("spawn"))
                  if process_mode else WorkerBoard(slots))
 
-    with (
-        closing(csv_spool) if csv_spool is not None else nullcontext(),
-        tempfile.TemporaryDirectory(prefix="zircolite-results-") as spool_dir,
-        _keepflat_context(ctx, thread_safe=True) as kf,
-    ):
+    try:
+        with (
+            closing(csv_spool) if csv_spool is not None else nullcontext(),
+            tempfile.TemporaryDirectory(prefix="zircolite-results-") as spool_dir,
+            _keepflat_context(ctx, thread_safe=True) as kf,
+        ):
 
-        def _process_file(log_file: Path) -> tuple:
-            """Thin wrapper adapting the top-level worker to the parallel API."""
-            return process_single_file_worker(
-                log_file,
-                ctx,
-                input_type,
-                extractor,
-                args,
-                counter_lock=counter_lock,
-                worker_counter=worker_counter,
-                total_filtered_count=total_filtered_count,
-                thread_local=thread_local,
-                raw_config=deepcopy(raw_config),
-                keepflat_file=kf,
-                spool_dir=spool_dir if spool_results else None,
-                progress_board=board,
-                progress_files=progress_files,
-            )
+            def _process_file(log_file: Path) -> tuple:
+                """Thin wrapper adapting the top-level worker to the parallel API."""
+                return process_single_file_worker(
+                    log_file,
+                    ctx,
+                    input_type,
+                    extractor,
+                    args,
+                    counter_lock=counter_lock,
+                    worker_counter=worker_counter,
+                    total_filtered_count=total_filtered_count,
+                    thread_local=thread_local,
+                    raw_config=deepcopy(raw_config),
+                    keepflat_file=kf,
+                    spool_dir=spool_dir if spool_results else None,
+                    progress_board=board,
+                    progress_files=progress_files,
+                    created_cores=None if process_mode else thread_cores,
+                )
 
-        # The pool runs the count the threads and spool writers were sized for.
-        process_options: dict[str, Any] = {"workers": worker_count}
-        worker = _process_file
-        if process_mode:
-            spawn = multiprocessing.get_context("spawn")
-            cancel_event = SharedFlag(spawn)
-            payload = {f.name: getattr(ctx, f.name) for f in fields(ctx)
-                       if f.init and f.name not in ("logger", "memory_tracker", "parent_metrics", "performance_files")}
-            if ctx.rulesets:
-                payload["rulesets"] = _worker_rules(ctx.rulesets)
-            worker = _process_file_job
-            payload_path = _write_worker_payload(
-                spool_dir, (payload, args, input_type, raw_config, progress_files if board is not None else None))
-            del payload
-            shared = (board, spawn.Value("i", 0)) if board is not None else None
-            process_options.update(initializer=_initialize_process_worker,
-                initargs=(payload_path, spool_dir, cancel_event, shared),
-                cancel_event=cancel_event)
+            # The pool runs the count the threads and spool writers were sized for.
+            process_options: dict[str, Any] = {"workers": worker_count}
+            worker = _process_file
+            if process_mode:
+                spawn = multiprocessing.get_context("spawn")
+                cancel_event = SharedFlag(spawn)
+                payload = {f.name: getattr(ctx, f.name) for f in fields(ctx)
+                           if f.init and f.name not in ("logger", "memory_tracker", "parent_metrics", "performance_files")}
+                if ctx.rulesets:
+                    payload["rulesets"] = _worker_rules(ctx.rulesets)
+                worker = _process_file_job
+                payload_path = _write_worker_payload(
+                    spool_dir, (payload, args, input_type, raw_config, progress_files if board is not None else None))
+                del payload
+                shared = (board, spawn.Value("i", 0)) if board is not None else None
+                process_options.update(initializer=_initialize_process_worker,
+                    initargs=(payload_path, spool_dir, cancel_event, shared),
+                    cancel_event=cancel_event)
 
-        # Workers are separate processes, invisible to the phase-boundary samples.
-        with ctx.memory_tracker.sampling() if process_mode else nullcontext():
-            if use_incremental:
-                with _IncrementalResultWriter(ctx) as writer:
-                    # Slices of a file wait here until the last one arrives.
-                    pending_slices: dict[str, list[dict | None]] = {}
+            # Workers are separate processes, invisible to the phase-boundary samples.
+            with ctx.memory_tracker.sampling() if process_mode else nullcontext():
+                if use_incremental:
+                    with _IncrementalResultWriter(ctx) as writer:
+                        # Slices of a file wait here until the last one arrives.
+                        pending_slices: dict[str, list[dict | None]] = {}
 
-                    def _write_file(file_data) -> None:
-                        try:
-                            with ctx.parent_metrics.stage("output"):
-                                _collect_file(file_data)
-                                writer.write_file_results(file_data)
-                        finally:
-                            _discard_file_spools(file_data)
+                        def _write_file(file_data) -> None:
+                            try:
+                                with ctx.parent_metrics.stage("output"):
+                                    _collect_file(file_data)
+                                    writer.write_file_results(file_data)
+                            finally:
+                                _discard_file_spools(file_data)
 
-                    def _write_merged(group: list[dict | None]) -> None:
-                        try:
-                            with ctx.parent_metrics.stage("output"):
-                                merged = _merge_slices(group, spool_dir if spool_results else None)
-                        finally:
-                            for item in group:
-                                _discard_file_spools(item)
-                        _write_file(merged)
+                        def _write_merged(group: list[dict | None]) -> None:
+                            try:
+                                with ctx.parent_metrics.stage("output"):
+                                    merged = _merge_slices(group, spool_dir if spool_results else None)
+                            finally:
+                                for item in group:
+                                    _discard_file_spools(item)
+                            _write_file(merged)
 
-                    def _on_result(file_data) -> None:
-                        sliced = file_data.get("slice") if isinstance(file_data, dict) else None
-                        if sliced is None:
+                        def _on_result(file_data) -> None:
+                            sliced = file_data.get("slice") if isinstance(file_data, dict) else None
+                            if sliced is None:
+                                with ctx.parent_metrics.stage("output"):
+                                    _collect_database(file_data)
+                                _write_file(file_data)
+                                return
+                            path, index, count = sliced
+                            group = pending_slices.setdefault(path, [None] * count)
+                            group[index] = file_data
                             with ctx.parent_metrics.stage("output"):
                                 _collect_database(file_data)
-                            _write_file(file_data)
-                            return
-                        path, index, count = sliced
-                        group = pending_slices.setdefault(path, [None] * count)
-                        group[index] = file_data
-                        with ctx.parent_metrics.stage("output"):
-                            _collect_database(file_data)
-                        if all(item is not None for item in group):
-                            del pending_slices[path]
-                            _write_merged(group)
+                            if all(item is not None for item in group):
+                                del pending_slices[path]
+                                _write_merged(group)
+
+                        results_list, stats = processor.process_files_parallel(
+                            work_list,
+                            worker,
+                            desc="Processing",
+                            disable_progress=is_quiet(),
+                            on_result=_on_result,
+                            board=board,
+                            **process_options,
+                        )
+                        # A slice whose worker died never reports: its file still
+                        # gets what the other slices found.
+                        for path in list(pending_slices):
+                            _write_merged(pending_slices.pop(path))
+                else:
+                    def _on_csv_result(file_data):
+                        try:
+                            with ctx.parent_metrics.stage("output"):
+                                _on_file_complete(file_data)
+                        finally:
+                            _discard_file_spools(file_data)
 
                     results_list, stats = processor.process_files_parallel(
                         work_list,
                         worker,
                         desc="Processing",
                         disable_progress=is_quiet(),
-                        on_result=_on_result,
+                        on_result=_on_csv_result,
                         board=board,
                         **process_options,
                     )
-                    # A slice whose worker died never reports: its file still
-                    # gets what the other slices found.
-                    for path in list(pending_slices):
-                        _write_merged(pending_slices.pop(path))
-            else:
-                def _on_csv_result(file_data):
-                    try:
-                        with ctx.parent_metrics.stage("output"):
-                            _on_file_complete(file_data)
-                    finally:
-                        _discard_file_spools(file_data)
-
-                results_list, stats = processor.process_files_parallel(
-                    work_list,
-                    worker,
-                    desc="Processing",
-                    disable_progress=is_quiet(),
-                    on_result=_on_csv_result,
-                    board=board,
-                    **process_options,
-                )
-                if csv_spool is not None:
-                    csv_spool.finish()
-                else:
-                    _write_csv_results(ctx, all_results)
+                    if csv_spool is not None:
+                        csv_spool.finish()
+                    else:
+                        _write_csv_results(ctx, all_results)
+    finally:
+        if not process_mode:
+            with counter_lock:
+                cores_to_close = list(thread_cores)
+                thread_cores.clear()
+            for core in cores_to_close:
+                with suppress(Exception):
+                    core.close()
 
     ctx.parent_metrics.data["seconds"]["finalization"] += stats.shutdown_seconds
 

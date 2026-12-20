@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import types
 from collections.abc import Callable, Generator, Iterable
 from functools import lru_cache, wraps
@@ -34,14 +35,7 @@ from typing import (
     Optional,
 )
 
-import chardet
 import orjson as json
-
-# Rich console for styled output
-from evtx import PyEvtxParser
-from RestrictedPython import compile_restricted, limited_builtins, safe_builtins, utility_builtins
-from RestrictedPython.Eval import default_guarded_getiter
-from RestrictedPython.Guards import guarded_iter_unpack_sequence, safer_getattr
 
 from .config import ProcessingConfig
 from .console import literal
@@ -53,7 +47,6 @@ from .formats import (
     format_from_args,
 )
 from .fulltext import FIELD, ensure_provenance
-from .jsonstream import iter_json_array
 from .shutdown import is_shutdown_requested
 from .spellings import record_spellings
 from .utils import (
@@ -78,6 +71,8 @@ if TYPE_CHECKING:
 @lru_cache(maxsize=1024)
 def _compile_transform(code: str):
     """Share immutable bytecode, never mutable transform namespaces."""
+    from RestrictedPython import compile_restricted
+
     return compile_restricted(code, filename="<inline code>", mode="exec")
 
 
@@ -532,35 +527,50 @@ def _sandbox_module(module: Any, names: Iterable[str]) -> _SandboxModule:
     return stand_in
 
 
-# The only modules a transform can see, whether by name or through ``import``.
-_SANDBOX_MODULES: dict[str, _SandboxModule] = {
-    "re": _sandbox_module(re, (
-        "search", "match", "fullmatch", "findall", "finditer", "sub", "subn",
-        "split", "compile", "escape", "error",
-        "A", "ASCII", "I", "IGNORECASE", "M", "MULTILINE", "S", "DOTALL",
-        "X", "VERBOSE", "U", "UNICODE", "NOFLAG",
-    )),
-    "base64": _sandbox_module(base64, (
-        "b64encode", "b64decode", "standard_b64encode", "standard_b64decode",
-        "urlsafe_b64encode", "urlsafe_b64decode", "b32encode", "b32decode",
-        "b32hexencode", "b32hexdecode", "b16encode", "b16decode",
-        "a85encode", "a85decode", "b85encode", "b85decode",
-    )),
-    "math": _sandbox_module(math, (name for name in dir(math) if not name.startswith("_"))),
-    "chardet": _sandbox_module(chardet, ("detect", "detect_all")),
-}
+_BUILTINS_LOCK = threading.RLock()
+_sandbox_modules: dict[str, _SandboxModule] | None = None
+
+
+def _get_sandbox_modules() -> dict[str, _SandboxModule]:
+    """Build the sandboxed transform module registry on first use."""
+    global _sandbox_modules
+    if _sandbox_modules is None:
+        with _BUILTINS_LOCK:
+            if _sandbox_modules is None:
+                import chardet
+
+                _sandbox_modules = {
+                    "re": _sandbox_module(re, (
+                        "search", "match", "fullmatch", "findall", "finditer", "sub", "subn",
+                        "split", "compile", "escape", "error",
+                        "A", "ASCII", "I", "IGNORECASE", "M", "MULTILINE", "S", "DOTALL",
+                        "X", "VERBOSE", "U", "UNICODE", "NOFLAG",
+                    )),
+                    "base64": _sandbox_module(base64, (
+                        "b64encode", "b64decode", "standard_b64encode", "standard_b64decode",
+                        "urlsafe_b64encode", "urlsafe_b64decode", "b32encode", "b32decode",
+                        "b32hexencode", "b32hexdecode", "b16encode", "b16decode",
+                        "a85encode", "a85decode", "b85encode", "b85decode",
+                    )),
+                    "math": _sandbox_module(math, (name for name in dir(math) if not name.startswith("_"))),
+                    "chardet": _sandbox_module(chardet, ("detect", "detect_all")),
+                }
+    return _sandbox_modules
 
 
 def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
     """``__import__`` for transforms: only the sandboxed modules, never the real ones."""
-    module = _SANDBOX_MODULES.get(name) if level == 0 else None
+    module = _get_sandbox_modules().get(name) if level == 0 else None
     if module is None:
         raise ImportError(f"import of {name!r} is not allowed in transforms")
     return module
 
 
 def _build_restricted_builtins() -> dict:
-    """Build RestrictedPython builtins dict once at module level."""
+    """Build RestrictedPython builtins dict lazily on first transform use."""
+    from RestrictedPython import limited_builtins, safe_builtins, utility_builtins
+    from RestrictedPython.Eval import default_guarded_getiter
+    from RestrictedPython.Guards import guarded_iter_unpack_sequence, safer_getattr
 
     def _guarded_getitem(ob, index):
         item = ob[index]
@@ -616,7 +626,7 @@ def _build_restricted_builtins() -> dict:
         builtins.setdefault(name, getattr(_py_builtins, name))
     # Last, so nothing above can put a real module or plain getattr back:
     # utility_builtins carries the real ``math`` module.
-    builtins.update(_SANDBOX_MODULES)
+    builtins.update(_get_sandbox_modules())
     builtins["_getattr_"] = safer_getattr
     builtins["__import__"] = _guarded_import
     return builtins
@@ -636,9 +646,34 @@ def _exec_transform(byte_code, builtins: dict) -> Any:
     return namespace.get("transform")
 
 
-# Shared builtins constant (identical for all StreamingEventProcessor
-# instances – avoids rebuilding per-instance).
-_RESTRICTED_BUILTINS = _build_restricted_builtins()
+def _get_restricted_builtins() -> dict[str, Any]:
+    """Return the shared RestrictedPython builtins singleton, built on first access."""
+    cached = globals().get("_RESTRICTED_BUILTINS")
+    if cached is None:
+        with _BUILTINS_LOCK:
+            cached = globals().get("_RESTRICTED_BUILTINS")
+            if cached is None:
+                cached = _build_restricted_builtins()
+                globals()["_RESTRICTED_BUILTINS"] = cached
+    return cached
+
+
+def _get_evtx_parser() -> Any:
+    """Return PyEvtxParser lazily while honoring unittest.mock patches on this module."""
+    parser_cls = globals().get("PyEvtxParser")
+    if parser_cls is None:
+        from evtx import PyEvtxParser as parser_cls
+
+        globals()["PyEvtxParser"] = parser_cls
+    return parser_cls
+
+
+def __getattr__(name: str) -> Any:
+    if name == "_RESTRICTED_BUILTINS":
+        return _get_restricted_builtins()
+    if name == "PyEvtxParser":
+        return _get_evtx_parser()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _build_rows(batch, all_columns, all_columns_frozen, uniform):
@@ -728,7 +763,6 @@ class StreamingEventProcessor:
     """
 
     __slots__ = (
-        "RestrictedPython_BUILTINS",
         "_batch_runs",
         # Event filter config (from the field-mappings config)
         "_channel_field_paths",
@@ -957,10 +991,6 @@ class StreamingEventProcessor:
                                                    Callable[[dict], tuple]]] = {}
         # Enabled by the core only for a freshly ingested EVTX database.
         self.sources_by_shape: dict[frozenset[str], set[tuple]] | None = None
-
-        # Use module-level RestrictedPython builtins. Must be set before
-        # _load_config(), which eagerly compiles transforms via _get_transform_func.
-        self.RestrictedPython_BUILTINS = _RESTRICTED_BUILTINS
 
         # Load field mappings config (includes event_filter and timestamp_detection)
         self._load_config(_raw_config=_raw_config)
@@ -1520,11 +1550,17 @@ class StreamingEventProcessor:
             return 0, 0
         return min(done, total), total
 
+    @property
+    def RestrictedPython_BUILTINS(self) -> dict[str, Any]:
+        """Shared RestrictedPython builtins dict, built on first access."""
+        return _get_restricted_builtins()
+
     def stream_evtx_events(self, evtx_file: str) -> Generator[dict, None, None]:
         """Stream and flatten events from an EVTX file (supports .evtx inside .gz/.bz2/.zip/.7z).
 
         ``evtx_file`` may also be an ``EvtxSlice``, read through ``SliceReader``.
         """
+        parser_cls = _get_evtx_parser()
         tmp_path = None
         slice_source = None
         try:
@@ -1558,8 +1594,8 @@ class StreamingEventProcessor:
             if isinstance(evtx_file, EvtxSlice):
                 slice_source = SliceReader(evtx_file)
             source: Any = slice_source if slice_source is not None else path_to_parse
-            parser = (PyEvtxParser(source, number_of_threads=self.evtx_threads)
-                      if self.evtx_threads is not None else PyEvtxParser(source))
+            parser = (parser_cls(source, number_of_threads=self.evtx_threads)
+                      if self.evtx_threads is not None else parser_cls(source))
             flatten = self._flatten_event  # Local reference for speed
             json_loads = json.loads
             should_process = self._should_process_event  # Local reference for speed
@@ -1925,6 +1961,8 @@ class StreamingEventProcessor:
                 return None
 
         with open_maybe_compressed(json_file, password=self.archive_password) as source:
+            from .jsonstream import iter_json_array
+
             self._track_input(source)
             for event_dict in iter_json_array(source):
                 flattened = process_one(event_dict)

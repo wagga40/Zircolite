@@ -31,7 +31,8 @@ WORKSPACE_ROOT = Path(__file__).parent.parent
 def test_compiled_ruleset_loads_without_sigma_or_http_client():
     script = """
 import sys
-from zircolite.cli import RulesetConfig, RulesetHandler
+import zircolite.cli  # noqa: F401
+from zircolite import RulesetConfig, RulesetHandler
 handler = RulesetHandler(RulesetConfig(ruleset=['tests/fixtures/sample_ruleset.json']))
 assert handler.rulesets
 assert 'sigma' not in sys.modules

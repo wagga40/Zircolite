@@ -3468,3 +3468,59 @@ class TestRunnableRules:
 
         assert runnable_rules(rules, ["Drop"]) == [{"title": "Keep me"}]
         assert runnable_rules(rules, None) == [{"title": "Keep me"}, {"title": "Drop this one"}]
+
+
+class TestResetLogsReclamation:
+    def test_reset_logs_table_reclaims_memory_pages(self, field_mappings_file, test_logger):
+        core = ZircoliteCore(field_mappings_file, ProcessingConfig(db_location=":memory:"), logger=test_logger)
+        try:
+            baseline_pages = core.db_connection.execute("PRAGMA page_count").fetchone()[0]
+            core.create_db('"Payload" TEXT COLLATE NOCASE')
+            payload = "A" * 4096
+            assert core.insert_data_to_db([{"Payload": payload} for _ in range(250)])
+            filled_pages = core.db_connection.execute("PRAGMA page_count").fetchone()[0]
+            assert filled_pages > baseline_pages
+
+            core.reset_logs_table()
+
+            reset_pages = core.db_connection.execute("PRAGMA page_count").fetchone()[0]
+            assert reset_pages <= baseline_pages
+            assert core.db_connection.execute("SELECT regexp('^ab+c$', 'abbbc')").fetchone()[0] == 1
+        finally:
+            core.close()
+
+    def test_reset_logs_table_reclaims_disk_working_db(self, tmp_path, field_mappings_file, test_logger):
+        proc = ProcessingConfig(db_location=":memory:", working_db="disk", working_db_dir=str(tmp_path))
+        core = ZircoliteCore(field_mappings_file, proc, logger=test_logger)
+        try:
+            baseline_pages = core.db_connection.execute("PRAGMA page_count").fetchone()[0]
+            core.create_db('"Payload" TEXT COLLATE NOCASE')
+            payload = "B" * 4096
+            assert core.insert_data_to_db([{"Payload": payload} for _ in range(250)])
+            assert core.db_connection.execute("PRAGMA page_count").fetchone()[0] > baseline_pages
+
+            core.reset_logs_table()
+
+            assert core.db_connection.execute("PRAGMA page_count").fetchone()[0] <= baseline_pages
+            assert core.db_connection.execute("SELECT regexp('^x+$', 'xxx')").fetchone()[0] == 1
+        finally:
+            core.close()
+
+    def test_reset_logs_table_preserves_unrelated_user_tables(self, field_mappings_file, test_logger):
+        core = ZircoliteCore(field_mappings_file, ProcessingConfig(db_location=":memory:"), logger=test_logger)
+        try:
+            core.create_db('"Payload" TEXT COLLATE NOCASE')
+            assert core.insert_data_to_db({"Payload": "data"})
+            core.db_connection.execute("CREATE TABLE keep_me (id INTEGER)")
+            core.db_connection.execute("INSERT INTO keep_me VALUES (42)")
+            original_conn = core.db_connection
+
+            core.reset_logs_table()
+
+            assert core.db_connection is original_conn
+            assert core.db_connection.execute("SELECT id FROM keep_me").fetchone() == (42,)
+            assert core.db_connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='logs'"
+            ).fetchone() is None
+        finally:
+            core.close()

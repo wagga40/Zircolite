@@ -21,6 +21,9 @@ hiddenimports = ['py7zr']
 # zircolite/package.py writes the package's Parquet through duckdb; naming it keeps --package from
 # depending on the import scan, and its optional dataframe integrations stay out of the bundle.
 hiddenimports += ['duckdb']
+# Modules imported lazily or inside functions. Naming them keeps frozen builds
+# complete without depending on the bytecode import scan.
+hiddenimports += ['chardet', 'RestrictedPython', 'lxml.etree', 'rich.syntax', 'pygments', 'yaml', 'jinja2']
 
 
 def _not_a_test_module(name):

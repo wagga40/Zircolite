@@ -26,8 +26,6 @@ from typing import TYPE_CHECKING, Any, Optional
 import orjson as json
 import regex as regex_engine
 from pyroaring import BitMap64
-from rich.panel import Panel
-from rich.syntax import Syntax
 
 from .config import ProcessingConfig
 from .console import (
@@ -614,6 +612,45 @@ class ZircoliteCore:
             with suppress(sqlite3.Error):
                 conn.execute("ROLLBACK")
             self.logger.debug(f"Could not reset the logs table between files: {exc}")
+            return
+        self._reclaim_working_db(conn)
+
+    def _reclaim_working_db(self, conn: sqlite3.Connection) -> None:
+        """Release trapped freelist pages and statement caches after dropping logs."""
+        can_recreate = self._db_location == ":memory:" or (
+            self._disk_working and self._working_directory is not None
+        )
+        if can_recreate:
+            try:
+                has_other_table = (
+                    conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' "
+                        "AND name NOT LIKE 'sqlite_%' LIMIT 1"
+                    ).fetchone()
+                    is not None
+                    or conn.execute(
+                        "SELECT 1 FROM sqlite_temp_master WHERE type='table' "
+                        "AND name NOT LIKE 'sqlite_%' LIMIT 1"
+                    ).fetchone()
+                    is not None
+                )
+            except sqlite3.Error:
+                has_other_table = True
+            if not has_other_table:
+                conn.close()
+                self.db_connection = None
+                if self._db_location != ":memory:":
+                    for suffix in ("", "-wal", "-shm", "-journal"):
+                        try:
+                            Path(self._db_location + suffix).unlink(missing_ok=True)
+                        except OSError as exc:
+                            self.logger.debug(
+                                f"Could not remove working database file {self._db_location}{suffix}: {exc}"
+                            )
+                self.db_connection = self.create_connection(self._db_location)
+                return
+        with suppress(sqlite3.Error):
+            conn.execute("PRAGMA shrink_memory").close()
 
     def _log_source_census(self) -> dict[tuple, int] | None:
         """Event counts per (channel, eventid) pair, folded the way rules compare them.
@@ -1084,6 +1121,9 @@ class ZircoliteCore:
         query = normalized if normalized is not None else normalize_rule_sql(query)
         # Syntax-highlighted SQL in debug mode
         if self.logger.isEnabledFor(logging.DEBUG):
+            from rich.panel import Panel
+            from rich.syntax import Syntax
+
             console.print(Panel(
                 Syntax(query, "sql", theme="monokai", line_numbers=False, word_wrap=True),
                 title="[dim]SQL Query[/]",

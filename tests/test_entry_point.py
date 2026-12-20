@@ -379,3 +379,76 @@ def test_every_asset_the_code_asks_for_is_bundled():
         f"Zircolite.spec does not bundle {sorted(missing)}; a PyInstaller build "
         "cannot resolve them and whatever needs them fails at runtime"
     )
+
+
+def test_cli_import_and_help_skip_heavy_optional_modules():
+    """Importing the CLI and printing --help must avoid lazy heavy dependencies."""
+    forbidden = ("chardet", "lxml", "RestrictedPython", "ijson", "jinja2", "pygments")
+    script = f"""
+import sys
+import zircolite.cli  # noqa: F401
+loaded = [name for name in {forbidden!r} if name in sys.modules]
+assert not loaded, f"Eagerly imported on cli import: {{loaded}}"
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=WORKSPACE_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    help_script = f"""
+import io
+import sys
+from contextlib import redirect_stdout
+sys.argv = ['zircolite.py', '--help']
+import zircolite.cli as cli
+try:
+    with redirect_stdout(io.StringIO()):
+        cli.main()
+except SystemExit as exc:
+    assert exc.code == 0, f"Unexpected exit code: {{exc.code}}"
+loaded = [name for name in {forbidden!r} if name in sys.modules]
+assert not loaded, f"Eagerly imported on --help: {{loaded}}"
+"""
+    help_result = subprocess.run(
+        [sys.executable, "-c", help_script],
+        cwd=WORKSPACE_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert help_result.returncode == 0, help_result.stdout + help_result.stderr
+
+
+def test_streaming_lazy_restricted_builtins_singleton(field_mappings_file):
+    """_RESTRICTED_BUILTINS builds on demand and matches the processor property."""
+    script = f"""
+import sys
+from argparse import Namespace
+import zircolite.streaming as streaming
+assert 'chardet' not in sys.modules
+assert 'RestrictedPython' not in sys.modules
+assert 'evtx' not in sys.modules
+assert 'ijson' not in sys.modules
+processor = streaming.StreamingEventProcessor(
+    config_file={str(field_mappings_file)!r},
+    args_config=Namespace(),
+)
+assert 'chardet' not in sys.modules
+assert 'RestrictedPython' not in sys.modules
+from zircolite.streaming import _RESTRICTED_BUILTINS
+assert processor.RestrictedPython_BUILTINS is _RESTRICTED_BUILTINS
+for key in ('__name__', '_getiter_', '_getattr_', '_getitem_', 'base64', 're', 'chardet'):
+    assert key in _RESTRICTED_BUILTINS, key
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=WORKSPACE_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

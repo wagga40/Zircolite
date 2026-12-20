@@ -30,8 +30,8 @@ re-exporting it would put it inside the package's own import graph, and mypy
 then resolves `from zircolite import console` to the submodule rather than to
 the Console object defined in it -- ten errors that describe nothing real.
 
-`rules` and `templates` load on first use. Native Sigma conversion, ruleset
-downloads and template rendering bring in pySigma, requests and Jinja2 respectively.
+Most heavy submodules load on first use so CLI startup and spawned workers
+avoid importing unused dependencies.
 """
 
 import importlib
@@ -43,15 +43,6 @@ from .config import (
     ProcessingConfig,
     RulesetConfig,
     TemplateConfig,
-)
-from .config_loader import (
-    ConfigLoader,
-    InputConfig,
-    OutputConfig,
-    ParallelProcessingConfig,
-    TimeFilterConfig,
-    ZircoliteConfig,
-    create_default_config_file,
 )
 from .console import (
     LEVEL_PRIORITY,
@@ -76,13 +67,6 @@ from .console import (
     # Quiet mode
     set_quiet_mode,
 )
-from .core import ZircoliteCore
-from .detector import (
-    DetectionResult,
-    LogTypeDetector,
-)
-from .event_filter import EventFilter
-from .extractor import EvtxExtractor
 from .formats import (
     DEFAULT_INPUT_FORMAT,
     INPUT_FORMATS,
@@ -95,48 +79,100 @@ from .formats import (
     has_explicit_format,
     is_valid_yaml_format,
 )
-from .parallel import (
-    MemoryAwareParallelProcessor,
-    ParallelConfig,
-    ParallelStats,
-    calculate_optimal_workers,
-)
-from .processing import (
-    ProcessingContext,
-    create_extractor,
-    create_worker_core,
-    create_zircolite_core,
-    process_db_input,
-    process_parallel_streaming,
-    process_perfile_streaming,
-    process_single_file_worker,
-    process_unified_streaming,
-)
-from .streaming import StreamingEventProcessor, StrictParseError
-from .utils import (
-    MemoryTracker,
-    analyze_files_and_recommend_mode,
-    avoid_files,
-    check_if_exists,
-    create_silent_logger,
-    format_size,
-    init_logger,
-    load_field_mappings,
-    open_maybe_compressed,
-    print_mode_recommendation,
-    quit_on_error,
-    select_files,
-)
 
 if TYPE_CHECKING:
+    from .config_loader import (
+        ConfigLoader,
+        InputConfig,
+        OutputConfig,
+        ParallelProcessingConfig,
+        TimeFilterConfig,
+        ZircoliteConfig,
+        create_default_config_file,
+    )
+    from .core import ZircoliteCore
+    from .detector import DetectionResult, LogTypeDetector
+    from .event_filter import EventFilter
+    from .extractor import EvtxExtractor
+    from .parallel import (
+        MemoryAwareParallelProcessor,
+        ParallelConfig,
+        ParallelStats,
+        calculate_optimal_workers,
+    )
+    from .processing import (
+        ProcessingContext,
+        create_extractor,
+        create_worker_core,
+        create_zircolite_core,
+        process_db_input,
+        process_parallel_streaming,
+        process_perfile_streaming,
+        process_single_file_worker,
+        process_unified_streaming,
+    )
     from .rules import RulesetHandler, RulesUpdater, UnknownPipelineError
+    from .streaming import StreamingEventProcessor, StrictParseError
     from .templates import TemplateEngine
+    from .utils import (
+        MemoryTracker,
+        analyze_files_and_recommend_mode,
+        avoid_files,
+        check_if_exists,
+        create_silent_logger,
+        format_size,
+        init_logger,
+        load_field_mappings,
+        open_maybe_compressed,
+        print_mode_recommendation,
+        quit_on_error,
+        select_files,
+    )
 
 _LAZY_EXPORTS = {
+    "ConfigLoader": ".config_loader",
+    "InputConfig": ".config_loader",
+    "OutputConfig": ".config_loader",
+    "ParallelProcessingConfig": ".config_loader",
+    "TimeFilterConfig": ".config_loader",
+    "ZircoliteConfig": ".config_loader",
+    "create_default_config_file": ".config_loader",
+    "ZircoliteCore": ".core",
+    "DetectionResult": ".detector",
+    "LogTypeDetector": ".detector",
+    "EventFilter": ".event_filter",
+    "EvtxExtractor": ".extractor",
+    "MemoryAwareParallelProcessor": ".parallel",
+    "ParallelConfig": ".parallel",
+    "ParallelStats": ".parallel",
+    "calculate_optimal_workers": ".parallel",
+    "ProcessingContext": ".processing",
+    "create_extractor": ".processing",
+    "create_worker_core": ".processing",
+    "create_zircolite_core": ".processing",
+    "process_db_input": ".processing",
+    "process_parallel_streaming": ".processing",
+    "process_perfile_streaming": ".processing",
+    "process_single_file_worker": ".processing",
+    "process_unified_streaming": ".processing",
     "RulesetHandler": ".rules",
     "RulesUpdater": ".rules",
     "UnknownPipelineError": ".rules",
+    "StreamingEventProcessor": ".streaming",
+    "StrictParseError": ".streaming",
     "TemplateEngine": ".templates",
+    "MemoryTracker": ".utils",
+    "analyze_files_and_recommend_mode": ".utils",
+    "avoid_files": ".utils",
+    "check_if_exists": ".utils",
+    "create_silent_logger": ".utils",
+    "format_size": ".utils",
+    "init_logger": ".utils",
+    "load_field_mappings": ".utils",
+    "open_maybe_compressed": ".utils",
+    "print_mode_recommendation": ".utils",
+    "quit_on_error": ".utils",
+    "select_files": ".utils",
 }
 
 

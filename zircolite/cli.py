@@ -48,12 +48,8 @@ from zircolite import (
     MemoryTracker,
     # Config dataclasses
     RulesetConfig,
-    RulesetHandler,
-    RulesUpdater,
     StrictParseError,
     TemplateConfig,
-    TemplateEngine,
-    UnknownPipelineError,
     __version__,
     analyze_files_and_recommend_mode,
     avoid_files,
@@ -1138,6 +1134,8 @@ def handle_templating(
     """Handle template generation and package creation. False if a template failed."""
     succeeded = True
     if ctx.ready_for_templating:
+        from zircolite.templates import TemplateEngine
+
         tmpl_config = TemplateConfig(
             template=args.template,
             template_output=args.templateOutput,
@@ -1767,17 +1765,19 @@ def main() -> None:
     from multiprocessing import freeze_support
     freeze_support()
     started = time.perf_counter()
-    memory_tracker = MemoryTracker()
+    tracker_holder: list[MemoryTracker] = []
     try:
-        _main(memory_tracker, started)
+        _main(tracker_holder, started)
     finally:
-        memory_tracker.stop()
-        from zircolite.prefilter import clear_prepared_rules
+        if tracker_holder:
+            tracker_holder[0].stop()
+        if "zircolite.prefilter" in sys.modules:
+            from zircolite.prefilter import clear_prepared_rules
 
-        clear_prepared_rules()
+            clear_prepared_rules()
 
 
-def _main(memory_tracker, start_time) -> None:
+def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
     version = __version__
     args = parse_arguments()
     timeline_flags = _timeline_flags_given(args)
@@ -1809,7 +1809,6 @@ def _main(memory_tracker, start_time) -> None:
     if args.nolog:
         args.logfile = None
     logger = init_logger(args.debug, args.logfile)
-    memory_tracker.logger = logger
 
     # In quiet mode, suppress INFO-level console output (file handler keeps everything)
     if args.quiet:
@@ -1825,7 +1824,12 @@ def _main(memory_tracker, start_time) -> None:
         logger.info(f"Zircolite - v{version}")
         sys.exit(0)
 
+    memory_tracker = MemoryTracker(logger=logger)
+    tracker_holder.append(memory_tracker)
+
     if args.update_rules:
+        from zircolite.rules import RulesUpdater
+
         updater = RulesUpdater(logger=logger)
         logger.info(f"[+] Updating rules in {make_file_link(str(updater.rules_dir))}")
         # A failed update must fail the command: an image build that runs -U
@@ -1967,6 +1971,8 @@ def _main(memory_tracker, start_time) -> None:
         exclude_tags=args.exclude_tag,
     )
     from zircolite import analysis_cache
+    from zircolite.rules import RulesetHandler, UnknownPipelineError
+
     analysis_cache.enable()
     try:
         with console.status("[bold cyan]Loading and converting rulesets...", spinner="dots") if not is_quiet() else nullcontext():
@@ -2163,6 +2169,8 @@ def _main(memory_tracker, start_time) -> None:
     retain_results = False
     row_exports: dict[str, str] = {}
     if ready_for_templating:
+        from zircolite.templates import TemplateEngine
+
         templates = TemplateEngine(TemplateConfig(template=args.template or []), logger=logger)
         retain_results = templates.needs_matches()
         template_sources = templates.sources

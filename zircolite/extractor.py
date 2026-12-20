@@ -15,9 +15,19 @@ import re
 import time
 from typing import Any
 
-from lxml import etree  # type: ignore[attr-defined]
-
 from .config import ExtractorConfig
+
+_etree: Any = None
+
+
+def _get_etree() -> Any:
+    """Import lxml.etree on first XML parse so non-XML runs skip loading it."""
+    global _etree
+    if _etree is None:
+        from lxml import etree  # type: ignore[attr-defined]
+
+        _etree = etree
+    return _etree
 
 # auditd key=value pairs: values may be double/single-quoted (with spaces) or bare.
 # A key can only start where a run of key characters starts: from anywhere
@@ -145,6 +155,7 @@ class EvtxExtractor:
         """Remove syslog header and convert XML data to JSON. Code from ZikyHD (https://github.com/ZikyHD)."""
         if "<Event>" not in xml_line:
             return None
+        etree = _get_etree()
         try:  # isolate individual line parsing errors
             xml_line = "<Event>" + xml_line.split("<Event>", 1)[1]
             root = etree.fromstring(xml_line)

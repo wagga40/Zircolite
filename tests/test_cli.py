@@ -1125,7 +1125,7 @@ class TestTimelineOptions:
     def test_a_timeline_that_cannot_be_written_is_refused_before_the_run(self, tmp_path, name):
         (tmp_path / "out.csv").mkdir()
 
-        with patch.object(zircolite_script, "RulesetHandler") as rulesets:
+        with patch("zircolite.rules.RulesetHandler") as rulesets:
             assert self._exit_code(self._argv(tmp_path, "--timeline", str(tmp_path / name))) == 2
         rulesets.assert_not_called()
 
@@ -4337,8 +4337,8 @@ class TestCLIRegressionFixes:
             loaded.extend(ruleset_config.ruleset)
             raise SystemExit(0)
 
-        with pytest.raises(SystemExit), patch.object(
-            zircolite_script, "RulesetHandler", side_effect=stop_after_resolution
+        with pytest.raises(SystemExit), patch(
+            "zircolite.rules.RulesetHandler", side_effect=stop_after_resolution
         ), patch('sys.argv', [
             'zircolite.py', '-e', str(events), '-j', '-c', str(config),
             '-o', str(tmp_path / "out.json"), *get_log_arg(tmp_path),
@@ -5281,7 +5281,7 @@ class TestUpdateRulesExitStatus:
     def test_a_failed_update_fails_the_command(self, installed, code):
         """An image build running -U must not ship stale rulesets quietly."""
         with patch("sys.argv", ["zircolite.py", "-U"]), \
-                patch.object(zircolite_script.RulesUpdater, "run", return_value=installed):
+                patch("zircolite.rules.RulesUpdater.run", return_value=installed):
             with pytest.raises(SystemExit) as exc:
                 zircolite_script.main()
 
