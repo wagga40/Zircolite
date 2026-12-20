@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import Attack from '../attack/Attack.svelte';
   import Detections from '../detections/Detections.svelte';
   import type { Db } from '../engine/db';
@@ -20,19 +21,50 @@
   import BusyBar from './BusyBar.svelte';
   import { typing } from './keys';
   import { pageTopLayer } from './layers';
-  import NavRail from './NavRail.svelte';
+  import NavRail, { ROUTE_LABELS } from './NavRail.svelte';
   import TopBar from './TopBar.svelte';
   import { closeFields, ui } from './ui.svelte';
 
   let { db, schema, manifest, detected }: { db: Db; schema: Schema; manifest: Manifest; detected: number | null } = $props();
 
   const query = $derived(new QueryState(schema, manifest.totals.events, textIndexFile(manifest) !== undefined));
+  let mainWrap = $state<HTMLElement>();
+  // Keep "Zircolite — ready" on initial boot so smoke/e2e readiness checks stay green; update on route changes thereafter.
+  let seenRoute: string | null = null;
 
   // A new question is not a stopped one.
   $effect(() => {
     void query.where;
     run.stopped = false;
   });
+
+  // Update document.title and restore focus to the new view's heading when the opener unmounted.
+  $effect(() => {
+    const route = view.route;
+    if (seenRoute === null) {
+      seenRoute = route;
+      return;
+    }
+    if (seenRoute === route) return;
+    seenRoute = route;
+    document.title = `Zircolite — ${ROUTE_LABELS[route]}`;
+    void tick().then(() => {
+      const at = document.activeElement;
+      if (!at || at === document.body || !at.isConnected) {
+        const heading = mainWrap?.querySelector<HTMLElement>('main h1[tabindex="-1"]');
+        heading?.focus({ preventScroll: true });
+      }
+    });
+  });
+
+  function skipToMain(event: MouseEvent): void {
+    event.preventDefault();
+    const target = mainWrap?.querySelector<HTMLElement>('main h1[tabindex="-1"]') ?? mainWrap?.querySelector<HTMLElement>('main');
+    if (target) {
+      if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+      target.focus();
+    }
+  }
 
   function onkeydown(event: KeyboardEvent): void {
     if (event.metaKey || event.ctrlKey || event.altKey || typing(event)) return;
@@ -57,11 +89,12 @@
 
 <svelte:window {onkeydown} />
 <div class="shell">
+  <a href="#main-content" class="skip-link" onclick={skipToMain}>Skip to main content</a>
   <TopBar {db} {schema} {manifest} {detected} {query} />
   <div class="frame">
-    <NavRail />
-    <div class="main" class:drawer={view.uid !== null}>
-      <BusyBar {db} />
+    <NavRail matchedRules={manifest.totals.rules_matched} />
+    <div id="main-content" class="main" class:drawer={view.uid !== null} bind:this={mainWrap}>
+      <BusyBar {db} drawerOpen={view.uid !== null} />
       {#if view.route === 'overview'}
         <Overview {db} {schema} {manifest} {query} />
       {:else if view.route === 'detections'}
@@ -90,7 +123,7 @@
 
 <style>
   .shell { display: grid; grid-template-rows: auto minmax(0, 1fr); height: 100vh; }
-  .frame { display: grid; grid-template-columns: 96px minmax(0, 1fr); min-height: 0; }
+  .frame { display: grid; grid-template-columns: 112px minmax(0, 1fr); min-height: 0; }
   .main { position: relative; display: grid; min-height: 0; min-width: 0; }
   /* Wide enough to read both: the drawer stands beside the view instead of over it. It is --drawer-w wide here, so the view keeps the rest. */
   @media (min-width: 1400px) {

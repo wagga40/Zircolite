@@ -6,7 +6,7 @@
   import { activity, activityText, BusyClock } from './busy.svelte';
   import { formatElapsed, formatPercent } from './format';
 
-  let { db }: { db: Db } = $props();
+  let { db, drawerOpen = false }: { db: Db; drawerOpen?: boolean } = $props();
 
   const clock = new BusyClock();
   onDestroy(() => clock.dispose());
@@ -26,7 +26,7 @@
 </script>
 
 {#if clock.shown}
-  <div id="page-busy" class="busy">
+  <div id="page-busy" class="busy" class:drawer={drawerOpen}>
     <div class="track" aria-hidden="true">
       {#if text.fraction === null}<span class="sweep"></span>{:else}<span class="fill" style:width={`${text.fraction * 100}%`}></span>{/if}
     </div>
@@ -45,6 +45,9 @@
    * words at the foot, clear of the headers where the views keep their buttons.
    */
   .busy { position: absolute; inset: 0; z-index: 12; pointer-events: none; }
+  @media (min-width: 1000px) {
+    .busy.drawer { right: var(--drawer-w); }
+  }
   .track { position: absolute; top: 0; left: 0; right: 0; height: 3px; overflow: hidden; background: color-mix(in srgb, var(--signal) 18%, transparent); }
   .fill, .sweep { position: absolute; top: 0; bottom: 0; left: 0; background: var(--signal); }
   .fill { transition: width 200ms ease-out; }

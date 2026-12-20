@@ -20,6 +20,7 @@
 
   let draft = $state('');
   let problem = $state<string | null>(null);
+  let inputEl = $state<HTMLInputElement>();
 
   function report(next: string | null): void {
     if (next === problem) return;
@@ -58,6 +59,12 @@
     // Leaving the window is not leaving the cell: switching apps must not apply half-typed text.
     if (document.hasFocus()) commit();
   }
+
+  function clearDraft(): void {
+    draft = '';
+    report(text !== '' ? apply('') : null);
+    inputEl?.focus();
+  }
 </script>
 
 <span class="cell" class:active={text !== ''}>
@@ -65,26 +72,35 @@
     <span class="locked" title={locked}>{text}</span>
     {#if onclear}<button type="button" class="clear" aria-label={`Clear the filter on ${label}`} onclick={onclear}>×</button>{/if}
   {:else}
-    <input
-      type="text"
-      bind:value={draft}
-      aria-label={`Filter ${label}`}
-      aria-invalid={problem !== null}
-      title={problem ?? hint}
-      placeholder="Filter"
-      spellcheck="false"
-      autocomplete="off"
-      {onkeydown}
-      {onblur}
-    />
+    <span class="input-wrap">
+      <input
+        type="text"
+        bind:this={inputEl}
+        bind:value={draft}
+        aria-label={`Filter ${label}`}
+        aria-invalid={problem !== null}
+        title={problem ?? hint}
+        placeholder="Filter"
+        spellcheck="false"
+        autocomplete="off"
+        {onkeydown}
+        {onblur}
+      />
+      {#if draft !== ''}
+        <button type="button" class="inline-clear" aria-label={`Clear the filter on ${label}`} onmousedown={(event) => event.preventDefault()} onclick={clearDraft}>×</button>
+      {/if}
+    </span>
   {/if}
 </span>
 
 <style>
   .cell { display: flex; align-items: center; gap: 2px; min-width: 0; }
-  input { width: 100%; min-width: 0; height: 24px; box-sizing: border-box; padding: 0 6px; font: 400 var(--t-12) / 1 var(--mono); color: var(--ink);
+  .input-wrap { position: relative; display: flex; align-items: center; flex: 1; min-width: 0; }
+  input { width: 100%; min-width: 0; height: 24px; box-sizing: border-box; padding: 0 20px 0 6px; font: 400 var(--t-12) / 1 var(--mono); color: var(--ink);
     background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius); }
-  input::placeholder { color: var(--ink-2); opacity: 0.7; }
+  input::placeholder { color: var(--ink-2); opacity: 1; }
+  .inline-clear { position: absolute; right: 1px; top: 1px; bottom: 1px; width: 18px; padding: 0; background: none; border: 0; border-radius: var(--radius); color: var(--ink-2); cursor: pointer; font-size: var(--t-13); line-height: 1; }
+  .inline-clear:hover { color: var(--ink); }
   .active input, .active .locked { border-color: var(--signal); }
   input[aria-invalid='true'] { border-color: var(--danger); }
   .locked { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; height: 24px; box-sizing: border-box; padding: 0 6px;

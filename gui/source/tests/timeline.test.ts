@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
-  bucketMs, EXTENT_SQL, extentSql, formatTick, hit, laneLabel, lanes, laneY, type Mark, marksSql, PAD_L, pan, place, showFilter, tickStep,
+  bucketMs, EXTENT_SQL, extentSql, formatSpanDuration, formatTick, hit, laneLabel, lanes, laneY, type Mark, marksSql, PAD_L, pan, place, showFilter, tickStep,
   ticks, timelessSql, zoomAt,
 } from '../src/timeline/timeline';
 import { EVENT_LEVELS_SQL } from '../src/engine/sql';
@@ -69,6 +69,17 @@ describe('calendar ticks', () => {
     expect(formatTick(at('2021-03-08T00:00:00Z'), inside.to - inside.from, inside)).toBe('03-08');
     expect(formatTick(at('2021-02-01T00:00:00Z'), 150 * DAY, window)).toBe('2021-02');
     expect(formatTick(at('2021-01-01T00:00:00Z'), 5000 * DAY, window)).toBe('2021');
+  });
+
+  it('includes the calendar date on the first tick or midnight-crossing ticks under 24h', () => {
+    const window = { from: at('2021-06-03T22:00:00Z'), to: at('2021-06-04T04:00:00Z') };
+    const span = window.to - window.from;
+    expect(formatTick(at('2021-06-03T22:30:00Z'), span, window, true)).toBe('2021-06-03 22:30');
+    expect(formatTick(at('2021-06-03T23:00:00Z'), span, window, false)).toBe('23:00');
+    expect(formatTick(at('2021-06-04T00:00:00Z'), span, window, false)).toBe('2021-06-04 00:00');
+    expect(formatSpanDuration(span)).toBe('6h');
+    expect(formatSpanDuration(90_000)).toBe('1m 30s');
+    expect(formatSpanDuration(400)).toBe('<1s');
   });
 
   it('never leaves the window past what the page can hold', () => {
@@ -174,6 +185,27 @@ describe('canvas geometry', () => {
     expect(placed[0].y).toBe(laneY(laneList.indexOf('execution')));
     expect(hit(placed, placed[0].x + 5, placed[0].y)?.uid).toBe(7);
     expect(hit(placed, placed[0].x + 9, placed[0].y)).toBeNull();
+  });
+
+  it('sorts placed marks ascending by severity and tie-breaks hits toward higher severity', () => {
+    const marks: Mark[] = [
+      { lane: 'execution', b: 0, n: 10, lvl: 4, uid: 1, first: SIX, last: SIX },
+      { lane: 'execution', b: 0, n: 5, lvl: 1, uid: 2, first: SIX, last: SIX },
+      { lane: 'execution', b: 0, n: 2, lvl: -1, uid: 3, first: SIX, last: SIX },
+      { lane: 'execution', b: 0, n: 20, lvl: 1, uid: 4, first: SIX, last: SIX },
+    ];
+    const laneList = lanes(TACTICS);
+    const placed = place(marks, { from: SIX, bucket: H }, { from: SIX, to: SIX + 2 * H }, laneList, PAD_L + 400 + 12);
+    expect(placed.map((m) => [m.lvl, m.n])).toEqual([[-1, 2], [1, 5], [1, 20], [4, 10]]);
+    // Slightly closer low-severity mark (dx=0) vs high-severity mark (dx=1.5): within 2px prefers higher severity.
+    const y = laneY(laneList.indexOf('execution'));
+    const nearLow = { ...placed[1], x: 200, y };
+    const nearCrit = { ...placed[3], x: 201.5, y };
+    expect(hit([nearLow, nearCrit], 200, y)?.uid).toBe(1);
+    expect(hit([nearCrit, nearLow], 200, y)?.uid).toBe(1);
+    // Beyond 2px difference, closer mark wins.
+    const farCrit = { ...placed[3], x: 204, y };
+    expect(hit([nearLow, farCrit], 200, y)?.uid).toBe(2);
   });
 
   it('names lanes, with one for rules without a tactic', () => {

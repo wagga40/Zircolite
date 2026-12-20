@@ -99,6 +99,7 @@
   .again { background: none; border: 1px solid var(--rule); border-radius: var(--radius); padding: 1px 8px; min-height: 24px; font-size: var(--t-12); cursor: pointer; }
   ul { list-style: none; margin: 0; padding: 0; }
   li { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 4px; align-items: center; padding: 2px 0 4px; }
+  li:hover { background: color-mix(in srgb, var(--signal) 6%, transparent); }
   .value { font: 400 var(--t-13) / 1.4 var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .value.empty { color: var(--ink-2); font-style: italic; }
   .cases { font: 400 var(--t-12) / 1 var(--sans); color: var(--ink-2); }

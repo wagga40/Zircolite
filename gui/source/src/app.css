@@ -139,6 +139,25 @@ button {
   color: inherit;
 }
 
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 100;
+  padding: 6px 12px;
+  background: var(--panel);
+  color: var(--ink);
+  border: 2px solid var(--signal);
+  border-radius: var(--radius);
+  font-weight: 600;
+  text-decoration: none;
+  transform: translateY(-200%);
+}
+
+.skip-link:focus-visible {
+  transform: translateY(0);
+}
+
 /* A panel still showing the answer to an earlier request, while the current one runs. */
 .dims {
   transition: opacity var(--motion);

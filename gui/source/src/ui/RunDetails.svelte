@@ -10,12 +10,20 @@
     dialog.showModal();
   }
 
+  function onBackdropClick(event: MouseEvent): void {
+    if (event.target !== dialog) return;
+    const rect = dialog.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) {
+      dialog.close();
+    }
+  }
+
   const range = $derived(timeRange(manifest.parts));
   const made = $derived(Date.parse(manifest.created));
   const partial = $derived(manifest.parts.filter((p) => p.status === 'partial'));
 </script>
 
-<dialog bind:this={dialog} aria-labelledby="run-title">
+<dialog bind:this={dialog} aria-labelledby="run-title" onclick={onBackdropClick}>
   <form method="dialog" class="head">
     <h2 id="run-title">Run details</h2>
     <button type="submit" aria-label="Close run details">Close</button>
@@ -51,7 +59,7 @@
 
 <style>
   dialog { width: min(40rem, calc(100vw - 32px)); border: 1px solid var(--rule); border-radius: var(--radius); background: var(--panel); color: var(--ink); padding: 20px 24px; }
-  dialog::backdrop { background: rgb(0 0 0 / 0.35); }
+  dialog::backdrop { background: var(--scrim); }
   .head { display: flex; justify-content: space-between; align-items: baseline; margin: 0 0 12px; }
   h2 { font-size: var(--t-18); margin: 0; }
   h3 { font-size: var(--t-15); margin: 18px 0 6px; }

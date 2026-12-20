@@ -21,11 +21,15 @@
   $effect(() => {
     const text = value;
     const mine = ++ticket;
+    let cancelled = false;
     result = { decoded: [], incomplete: [] };
     open = false;
     void decodeAll(text).then((answer) => {
-      if (mine === ticket) result = answer;
+      if (!cancelled && mine === ticket) result = answer;
     });
+    return () => {
+      cancelled = true;
+    };
   });
 </script>
 

@@ -7,10 +7,12 @@
 import { Schema } from '../engine/schema';
 import { asciiLower, ident } from '../engine/sql';
 import { type Applied, applyFilter } from '../explore/header';
+import { csvLine } from '../explore/export';
 import { compile } from '../search/compile';
 import { type Bound, CellError, type ColumnFilter, cellText, columnState, parseCell } from '../search/filters';
 import { parse } from '../search/parse';
-import { isoTime } from './format';
+import { TIME_LIMIT } from '../state/hash';
+import { formatCount, isoTime } from './format';
 
 export const TEXT_HINT = 'Contains this text; a whole number is exact. =x is exact, * a wildcard, "…" literal, >5 compares, ! leaves out; Enter applies';
 const NUMBER_HINT = '>=10 or >=1 <10 compares, 5 is exact, * has a value, ! leaves out; Enter applies';
@@ -86,6 +88,72 @@ function timeFilter(text: string): ColumnFilter | null {
   return { ...filter, bounds };
 }
 
+/** Parse a UTC time range from either `start..end` or `>=start <end` syntax into an exclusive `[lo, hi]` pair. */
+export function parseTimeRangeInput(text: string): [number, number] | null | { problem: string } {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  if (trimmed.includes('..')) {
+    const parts = trimmed.split('..').map((s) => s.trim());
+    if (parts.length !== 2 || !parts[0] || !parts[1]) {
+      return { problem: 'Write a range as 2026-03-14 14:00..2026-03-14 14:30 or >=2026-03-14 14:00 <2026-03-14 14:30 (UTC)' };
+    }
+    const lo = dateMs(parts[0]);
+    const hi = dateMs(parts[1]);
+    if (lo === null || hi === null) {
+      return { problem: 'Use UTC timestamps like 2026-03-14 or 2026-03-14 14:00' };
+    }
+    if (hi <= lo) return { problem: 'The end time must be after the start time' };
+    if (Math.abs(lo) > TIME_LIMIT || Math.abs(hi) > TIME_LIMIT) return { problem: 'Time is out of range' };
+    return [lo, hi];
+  }
+  let filter: ColumnFilter | null;
+  try {
+    filter = timeFilter(trimmed);
+  } catch (problem) {
+    if (problem instanceof CellError) return { problem: problem.message };
+    throw problem;
+  }
+  if (!filter || filter.op !== 'compare' || filter.negate) {
+    return { problem: 'Provide both lower and upper bounds, e.g. >=2026-03-14 14:00 <2026-03-14 14:30 (UTC)' };
+  }
+  let lo: number | null = null;
+  let hi: number | null = null;
+  for (const bound of filter.bounds) {
+    const ms = Number(bound.value);
+    if (bound.op === '>=' || bound.op === '>') {
+      const next = bound.op === '>' ? ms + 1 : ms;
+      lo = lo === null ? next : Math.max(lo, next);
+    } else {
+      const next = bound.op === '<=' ? ms + 1 : ms;
+      hi = hi === null ? next : Math.min(hi, next);
+    }
+  }
+  if (lo === null || hi === null) {
+    return { problem: 'Provide both a start and end bound, e.g. >=2026-03-14 14:00 <2026-03-14 14:30 (UTC)' };
+  }
+  if (hi <= lo) return { problem: 'The end time must be after the start time' };
+  if (Math.abs(lo) > TIME_LIMIT || Math.abs(hi) > TIME_LIMIT) return { problem: 'Time is out of range' };
+  return [lo, hi];
+}
+
+/** Build a spreadsheet-safe UTF-8 CSV string (with BOM) from a LocalTable's rows. */
+export function localCsv<T extends object>(columns: TableColumn<T>[], rows: T[], missing = ''): string {
+  const numeric = columns.map((c) => c.column.type === 'number');
+  const lines = [csvLine(columns.map((c) => c.label))];
+  for (const row of rows) {
+    const record = row as Record<string, unknown>;
+    const values = columns.map((col) => {
+      if (col.show) return col.show(row);
+      const raw = record[col.column.name];
+      if (col.column.type === 'number') return raw === null || raw === undefined ? null : String(raw);
+      if (col.column.type === 'time') return raw === null || raw === undefined ? 'No time' : isoTime(Number(raw), false);
+      return raw === null || raw === undefined ? missing : raw === '' ? 'empty text' : String(raw);
+    });
+    lines.push(csvLine(values, numeric));
+  }
+  return `\uFEFF${lines.join('')}`;
+}
+
 /** What typing in a column's cell does to the table's filters. */
 export function applyLocalCell(filters: string, column: LocalColumn, text: string, schema: Schema): Applied {
   let filter: ColumnFilter | null;
@@ -109,4 +177,12 @@ export function localCellText(filters: string, column: LocalColumn): string {
 export function sortClause(sort: LocalSort | null, ties: string[]): string {
   const first = sort ? [`${ident(sort.column)} ${sort.desc ? 'DESC' : 'ASC'} NULLS LAST`] : [];
   return [...first, ...ties].join(', ');
+}
+
+export function formatLocalCell<T extends object>(row: T, column: TableColumn<T>, missing = ''): string {
+  if (column.show) return column.show(row);
+  const raw = (row as Record<string, unknown>)[column.column.name];
+  if (column.column.type === 'number') return raw === null || raw === undefined ? '' : formatCount(Number(raw));
+  if (column.column.type === 'time') return raw === null || raw === undefined ? 'No time' : isoTime(Number(raw), false);
+  return raw === null || raw === undefined ? missing : raw === '' ? 'empty text' : String(raw);
 }

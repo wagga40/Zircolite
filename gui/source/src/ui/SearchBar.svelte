@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import type { Db } from '../engine/db';
   import { isSuperseded } from '../engine/queries';
   import type { Schema } from '../engine/schema';
@@ -19,6 +19,13 @@
 
   let input: HTMLInputElement;
   let chipList = $state<HTMLUListElement>();
+  let helpEl = $state<HTMLElement>();
+  let syntaxBtn = $state<HTMLButtonElement>();
+  let historyEl = $state<HTMLElement>();
+  let historyBtn = $state<HTMLButtonElement>();
+  let historyOpen = $state(false);
+  let history = $state<string[]>([]);
+  const HISTORY_LIMIT = 10;
   let draft = $state('');
   // A draft that was submitted but does not compile; the committed search's own error comes from the query state.
   let draftError = $state<SearchError | null>(null);
@@ -31,8 +38,16 @@
   let failure = $state<{ field: string; message: string } | null>(null);
 
   const items = $derived(chips(view.q));
+  const activeFilterCount = $derived(items.length + (view.t ? 1 : 0) + (view.d ? 1 : 0));
   // The box cannot hold a line break, so such a query is shown but never edited through it.
   const locked = $derived(!editable(view.q));
+  const dirty = $derived(!locked && draft.trim() !== view.q);
+
+  function remember(q: string): void {
+    const trimmed = q.trim();
+    if (!trimmed) return;
+    history = [trimmed, ...history.filter((item) => item !== trimmed)].slice(0, HISTORY_LIMIT);
+  }
 
   /** Whether a draft compiles, before it becomes the committed search. */
   function check(text: string): SearchError | null {
@@ -47,11 +62,40 @@
 
   // The committed query also changes from outside: the sidebar, the event view, Back.
   $effect(() => {
-    draft = locked ? shownQuery(view.q) : view.q;
+    const committed = view.q;
+    draft = locked ? shownQuery(committed) : committed;
     draftError = null;
     // A lookup failure belongs to the text it was typed in.
     failure = null;
+    if (committed.trim()) untrack(() => remember(committed));
     if (locked) closeOptions();
+  });
+
+  // Dismiss #search-help or history popover on pointerdown outside.
+  $effect(() => {
+    if (!ui.help && !historyOpen) return;
+    const outside = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (ui.help && !helpEl?.contains(target) && !syntaxBtn?.contains(target)) ui.help = false;
+      if (historyOpen && !historyEl?.contains(target) && !historyBtn?.contains(target)) historyOpen = false;
+    };
+    window.addEventListener('pointerdown', outside, true);
+    return () => window.removeEventListener('pointerdown', outside, true);
+  });
+
+  // Close history popover on Escape before lower layers.
+  $effect(() => {
+    if (!historyOpen) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (ui.help) return;
+      event.preventDefault();
+      event.stopPropagation();
+      historyOpen = false;
+      historyBtn?.focus();
+    };
+    window.addEventListener('keydown', onEscape, true);
+    return () => window.removeEventListener('keydown', onEscape, true);
   });
 
   onDestroy(() => {
@@ -80,9 +124,40 @@
   function submit(): void {
     if (locked) return;
     closeOptions();
+    historyOpen = false;
     failure = null;
     draftError = check(draft);
-    if (!draftError) view.q = draft.trim();
+    if (!draftError) {
+      const next = draft.trim();
+      if (next) remember(next);
+      view.q = next;
+    }
+  }
+
+  function clearAllFilters(): void {
+    view.q = '';
+    view.t = null;
+    view.d = false;
+    input?.focus();
+  }
+
+  function insertExample(example: string): void {
+    if (locked) return;
+    draft = draft.trim() ? `${draft.trim()} ${example}` : example;
+    draftError = null;
+    ui.help = false;
+    void tick().then(() => {
+      input?.focus();
+      input?.setSelectionRange(draft.length, draft.length);
+    });
+  }
+
+  function pickHistory(entry: string): void {
+    historyOpen = false;
+    draft = entry;
+    draftError = null;
+    view.q = entry;
+    input?.focus();
   }
 
   function suggest(): void {
@@ -152,6 +227,8 @@
       event.preventDefault();
       const step = event.key === 'ArrowDown' ? 1 : -1;
       active = (active + step + options.length) % options.length;
+      const targetId = `search-option-${active}`;
+      void tick().then(() => document.getElementById(targetId)?.scrollIntoView({ block: 'nearest' }));
     } else if (options.length && active >= 0 && (event.key === 'Tab' || event.key === 'Enter')) {
       event.preventDefault();
       accept(options[active]);
@@ -188,6 +265,7 @@
     <label class="visually-hidden" for="search-input">Search events</label>
     <input
       id="search-input"
+      class:dirty
       bind:this={input}
       bind:value={draft}
       type="text"
@@ -208,7 +286,28 @@
       {onkeyup}
       onblur={closeOptions}
     />
-    <button type="button" class="syntax" aria-expanded={ui.help} aria-controls={ui.help ? 'search-help' : undefined} onclick={() => (ui.help = !ui.help)}>Syntax</button>
+    {#if dirty}
+      <button type="button" class="apply-hint" onclick={submit}>Apply</button>
+    {/if}
+    {#if history.length > 0}
+      <button type="button" class="syntax" bind:this={historyBtn} aria-expanded={historyOpen} aria-controls={historyOpen ? 'search-history' : undefined}
+        onclick={() => { ui.help = false; historyOpen = !historyOpen; }}>History</button>
+    {/if}
+    <button type="button" class="syntax" bind:this={syntaxBtn} aria-expanded={ui.help} aria-controls={ui.help ? 'search-help' : undefined}
+      onclick={() => { historyOpen = false; ui.help = !ui.help; }}>Syntax</button>
+    {#if historyOpen}
+      <section id="search-history" class="history" aria-label="Recent searches" bind:this={historyEl}>
+        <div class="pop-head">
+          <strong>Recent searches</strong>
+          <button type="button" class="pop-close" onclick={() => { historyOpen = false; historyBtn?.focus(); }}>Close</button>
+        </div>
+        <ul>
+          {#each history as entry (entry)}
+            <li><button type="button" onclick={() => pickHistory(entry)}>{entry}</button></li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
     {#if options.length}
       <ul id="search-options" role="listbox" aria-label="Suggestions">
         {#each options as option, i (option)}
@@ -231,38 +330,57 @@
   {:else if failure}
     <p class="error" role="alert">{failure.message}</p>
   {/if}
-  {#if items.length || view.t || view.d}
-    <ul class="chips" aria-label="Active filters" bind:this={chipList}>
-      {#each items as chip, i (chip.start)}
-        <li>
-          <span>{chip.negated ? 'not ' : ''}{shownQuery(chip.label)}</span>
-          <button type="button" aria-label={`Remove ${chip.negated ? 'not ' : ''}${shownQuery(chip.label)}`} onclick={() => removeChip(i, () => (view.q = removeSpans(view.q, [[chip.start, chip.end]])))}>×</button>
-        </li>
-      {/each}
-      {#if view.t}
-        <li>
-          <span>{formatRange(view.t)} UTC</span>
-          <button type="button" aria-label="Remove the time range" onclick={() => removeChip(items.length, () => (view.t = null))}>×</button>
-        </li>
+  {#if activeFilterCount}
+    <div class="chips-bar">
+      <ul class="chips" aria-label="Active filters" bind:this={chipList}>
+        {#each items as chip, i (chip.start)}
+          <li>
+            <span>{chip.negated ? 'not ' : ''}{shownQuery(chip.label)}</span>
+            <button type="button" aria-label={`Remove ${chip.negated ? 'not ' : ''}${shownQuery(chip.label)}`} onclick={() => removeChip(i, () => (view.q = removeSpans(view.q, [[chip.start, chip.end]])))}>×</button>
+          </li>
+        {/each}
+        {#if view.t}
+          <li>
+            <span>{formatRange(view.t)} UTC</span>
+            <button type="button" aria-label="Remove the time range" onclick={() => removeChip(items.length, () => (view.t = null))}>×</button>
+          </li>
+        {/if}
+        {#if view.d}
+          <li>
+            <span>Detections only</span>
+            <button type="button" aria-label="Show events without detections too" onclick={() => removeChip(items.length + (view.t ? 1 : 0), () => (view.d = false))}>×</button>
+          </li>
+        {/if}
+      </ul>
+      {#if activeFilterCount >= 2}
+        <button type="button" class="clear-all" onclick={clearAllFilters}>Clear all</button>
       {/if}
-      {#if view.d}
-        <li>
-          <span>Detections only</span>
-          <button type="button" aria-label="Show events without detections too" onclick={() => removeChip(items.length + (view.t ? 1 : 0), () => (view.d = false))}>×</button>
-        </li>
-      {/if}
-    </ul>
+    </div>
   {/if}
   {#if ui.help}
-    <section id="search-help" class="help" aria-label="Search syntax">
+    <section id="search-help" class="help" aria-label="Search syntax" bind:this={helpEl}>
+      <div class="pop-head">
+        <strong>Search syntax &amp; shortcuts</strong>
+        <button type="button" class="pop-close" onclick={() => { ui.help = false; syntaxBtn?.focus(); }}>Close</button>
+      </div>
       <table>
         <tbody>
-          <tr><th colspan="2" scope="colgroup">Search syntax</th></tr>
-          {#each SYNTAX as row}<tr><th scope="row"><code>{row.pattern}</code></th><td>{row.meaning}</td></tr>{/each}
+          <tr><th colspan="2" scope="colgroup">Search syntax (click an example to insert)</th></tr>
+          {#each SYNTAX as row}
+            <tr>
+              <th scope="row"><button type="button" class="example" onclick={() => insertExample(row.pattern)}><code>{row.pattern}</code></button></th>
+              <td>{row.meaning}</td>
+            </tr>
+          {/each}
         </tbody>
         <tbody>
           <tr><th colspan="2" scope="colgroup">Shortcuts</th></tr>
-          {#each SHORTCUTS as row}<tr><th scope="row"><code>{row.example}</code></th><td>{`${row.description}${row.fields ? ` Fields: ${row.fields.join(', ')}.` : ''}`}</td></tr>{/each}
+          {#each SHORTCUTS as row}
+            <tr>
+              <th scope="row"><button type="button" class="example" onclick={() => insertExample(row.example)}><code>{row.example}</code></button></th>
+              <td>{`${row.description}${row.fields ? ` Fields: ${row.fields.join(', ')}.` : ''}`}</td>
+            </tr>
+          {/each}
         </tbody>
       </table>
       <p>Keys: / searches, ? shows this help, Esc closes, j and k move through events, Enter opens one.</p>
@@ -274,23 +392,38 @@
   .search { position: relative; flex: 1; min-width: 0; }
   .field { display: flex; gap: 6px; position: relative; }
   input { flex: 1; min-width: 0; font: 400 var(--t-15) / 1.4 var(--mono); color: var(--ink); background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius); padding: 7px 10px; }
+  input.dirty { border-color: var(--signal); }
   input[aria-invalid='true'] { border-color: var(--danger); }
   input[readonly] { background: var(--panel); border-style: dashed; }
+  .apply-hint { background: none; border: 1px solid var(--signal); border-radius: var(--radius); padding: 0 10px; cursor: pointer; color: var(--signal); font-size: var(--t-13); font-weight: 600; white-space: nowrap; }
   .locked, .slow { margin: 6px 0 0; font-size: var(--t-13); color: var(--ink-2); }
   .locked button { margin-left: 6px; background: none; border: 1px solid var(--rule); border-radius: var(--radius); min-height: 24px; padding: 1px 8px; cursor: pointer; color: var(--ink); }
-  .syntax { background: none; border: 1px solid var(--rule); border-radius: var(--radius); padding: 0 10px; cursor: pointer; color: var(--ink-2); }
+  .syntax { background: none; border: 1px solid var(--rule); border-radius: var(--radius); padding: 0 10px; cursor: pointer; color: var(--ink-2); white-space: nowrap; }
+  .syntax:hover { color: var(--ink); }
   [role='listbox'] { position: absolute; top: 100%; left: 0; right: 0; z-index: 20; list-style: none; margin: 4px 0 0; padding: 4px; background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); max-height: 18rem; overflow: auto; }
   [role='option'] { padding: 4px 8px; font: 400 var(--t-13) / 1.4 var(--mono); cursor: pointer; overflow-wrap: anywhere; }
   [role='option'][aria-selected='true'] { background: color-mix(in srgb, var(--signal) 16%, transparent); }
   .error { color: var(--danger); margin: 6px 0 0; font-size: var(--t-13); }
-  .chips { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 8px 0 0; padding: 0; }
+  .chips-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 0; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 0; padding: 0; }
   .chips li { max-width: 100%; display: inline-flex; align-items: center; gap: 4px; font: 400 var(--t-12) / 1.6 var(--mono); border: 1px solid var(--rule); border-radius: var(--radius); padding: 0 2px 0 8px; background: var(--paper); }
   .chips button { background: none; border: 0; cursor: pointer; padding: 0 6px; color: var(--ink-2); min-width: 24px; min-height: 24px; }
-  .help { max-height: 70vh; overflow: auto; position: absolute; z-index: 15; top: 100%; right: 0; width: min(44rem, 100%); margin-top: 6px; padding: 12px 16px; background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); font-size: var(--t-13); }
+  .clear-all { background: none; border: 1px solid var(--rule); border-radius: var(--radius); min-height: 24px; padding: 0 8px; font-size: var(--t-12); color: var(--ink-2); cursor: pointer; }
+  .clear-all:hover { border-color: var(--signal); color: var(--ink); }
+  .help, .history { max-height: 70vh; overflow: auto; position: absolute; z-index: 15; top: 100%; right: 0; margin-top: 6px; padding: 12px 16px; background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); box-shadow: 0 6px 24px rgb(0 0 0 / 0.16); font-size: var(--t-13); }
+  .help { width: min(44rem, 100%); }
+  .history { width: min(32rem, 100%); }
+  .pop-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 8px; }
+  .pop-close { background: none; border: 1px solid var(--rule); border-radius: var(--radius); min-height: 24px; padding: 1px 8px; font-size: var(--t-12); cursor: pointer; }
+  .history ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+  .history li button { width: 100%; text-align: left; background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius); padding: 4px 8px; font: 400 var(--t-13) / 1.4 var(--mono); cursor: pointer; overflow-wrap: anywhere; }
+  .history li button:hover { border-color: var(--signal); }
   .help table { border-collapse: collapse; width: 100%; margin-bottom: 10px; }
   .help th[scope='colgroup'] { text-align: left; font-weight: 600; padding: 8px 0 4px; }
   .help th { text-align: left; font-weight: 400; padding: 3px 12px 3px 0; white-space: nowrap; vertical-align: top; }
   .help td { padding: 3px 0; color: var(--ink-2); }
+  .example { background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius); padding: 1px 6px; min-height: 22px; cursor: pointer; text-align: left; }
+  .example:hover { border-color: var(--signal); color: var(--signal); }
   .chips span { overflow-wrap: anywhere; }
   @media (max-width: 720px) {
     .help tr { display: block; padding: 4px 0; }

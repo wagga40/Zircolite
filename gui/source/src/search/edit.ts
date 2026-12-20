@@ -174,11 +174,16 @@ export function lookupField(context: Completion | null): string | null {
   return context?.kind === 'value' ? context.field : null;
 }
 
-export function fieldSuggestions(prefix: string, schema: Schema, limit = 8): string[] {
+export function fieldSuggestions(prefix: string, schema: Schema, limit = 12): string[] {
   const wanted = asciiLower(prefix);
   const names = [...SHORTCUTS.map((s) => ({ name: s.name, text: s.name })), ...schema.fields.map((f) => ({ name: f.name, text: fieldToken(f.name) }))];
-  return names.filter(({ name }) => {
+  const prefixMatches: string[] = [];
+  const substringMatches: string[] = [];
+  for (const { name, text } of names) {
     const key = asciiLower(name);
-    return key.startsWith(wanted) && key !== wanted;
-  }).map(({ text }) => text).slice(0, limit);
+    if (key === wanted) continue;
+    if (key.startsWith(wanted)) prefixMatches.push(text);
+    else if (wanted && key.includes(wanted)) substringMatches.push(text);
+  }
+  return [...prefixMatches, ...substringMatches].slice(0, limit);
 }

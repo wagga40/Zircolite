@@ -44,8 +44,16 @@
   const binsKey = $derived(span && width > 0 ? JSON.stringify(layout(span, Math.max(12, Math.floor(width / 4)))) : null);
   const bins = $derived<Bins | null>(binsKey ? JSON.parse(binsKey) : null);
   const hasUnknown = $derived(series ? series.unknown.some((count) => count > 0) : false);
-  const tip = $derived(series && hover !== null && hover < series.bins.count && !drag ? binSummary(series, hover, hover) : null);
+  const tipInfo = $derived.by(() => {
+    if (!series) return null;
+    if (drag) return { summary: binSummary(series, drag.from, drag.to), bin: drag.to };
+    if (hover !== null && hover < series.bins.count) return { summary: binSummary(series, hover, hover), bin: hover };
+    return null;
+  });
   const announcement = $derived(series && cursor ? describe(binSummary(series, cursor.anchor, cursor.at)) : '');
+
+  let cachedPaint = -1;
+  let colorCache: { rule: string; strip: string; signal: string; ink2: string; levels: Map<number, string> } | null = null;
 
   function describe(summary: ReturnType<typeof binSummary>): string {
     const found = [
@@ -160,6 +168,18 @@
     draw(canvas, width, series, drag, hover, cursor);
   });
 
+  function colors(target: HTMLCanvasElement) {
+    if (colorCache && cachedPaint === paint) return colorCache;
+    const style = getComputedStyle(target);
+    const read = (name: string) => style.getPropertyValue(name).trim();
+    const levels = new Map<number, string>();
+    levels.set(-1, read(levelVar(-1)));
+    for (let rank = 0; rank < LEVELS.length; rank++) levels.set(rank, read(levelVar(rank)));
+    colorCache = { rule: read('--rule'), strip: read('--strip'), signal: read('--signal'), ink2: read('--ink-2'), levels };
+    cachedPaint = paint;
+    return colorCache;
+  }
+
   function draw(
     target: HTMLCanvasElement | undefined,
     w: number,
@@ -170,15 +190,18 @@
   ): void {
     if (!target || w <= 0) return;
     const ratio = window.devicePixelRatio || 1;
-    target.width = Math.round(w * ratio);
-    target.height = HEIGHT * ratio;
+    const pw = Math.round(w * ratio);
+    const ph = Math.round(HEIGHT * ratio);
+    if (target.width !== pw || target.height !== ph) {
+      target.width = pw;
+      target.height = ph;
+    }
     const ctx = target.getContext('2d');
     if (!ctx) return;
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, w, HEIGHT);
-    const style = getComputedStyle(target);
-    const ink = (name: string) => style.getPropertyValue(name).trim();
-    ctx.fillStyle = ink('--rule');
+    const palette = colors(target);
+    ctx.fillStyle = palette.rule;
     ctx.fillRect(0, MID, w, 1);
     if (!s) return;
     const { bins: b, n } = s;
@@ -189,7 +212,7 @@
     const totals = Array.from(n, (_, i) => layers.reduce((sum, layer) => sum + layer.counts[i], 0));
     const maxN = n.reduce((m, v) => Math.max(m, v), 0);
     const maxD = totals.reduce((m, v) => Math.max(m, v), 0);
-    ctx.fillStyle = ink('--strip');
+    ctx.fillStyle = palette.strip;
     for (let i = 0; i < b.count; i++) {
       const h = barHeight(n[i], maxN, UP, 1);
       if (h) ctx.fillRect(i * step, MID - h, bar, h);
@@ -204,7 +227,7 @@
         const count = layers[k].counts[i];
         if (!count) continue;
         const segment = Math.max(2, (h * count) / total);
-        ctx.fillStyle = ink(levelVar(layers[k].rank));
+        ctx.fillStyle = palette.levels.get(layers[k].rank) ?? palette.levels.get(-1) ?? palette.strip;
         ctx.fillRect(i * step, y, bar, segment);
         y += segment;
       }
@@ -216,7 +239,7 @@
     if (selected) {
       const x0 = xOf(selected[0]);
       const x1 = xOf(selected[1]);
-      ctx.fillStyle = ink('--signal');
+      ctx.fillStyle = palette.signal;
       ctx.globalAlpha = 0.14;
       ctx.fillRect(x0, 0, Math.max(1, x1 - x0), HEIGHT);
       ctx.globalAlpha = 1;
@@ -224,7 +247,7 @@
       ctx.fillRect(Math.max(x0, x1 - 1), 0, 1, HEIGHT);
     }
     if (hovered !== null && !dragging) {
-      ctx.strokeStyle = ink('--ink-2');
+      ctx.strokeStyle = palette.ink2;
       ctx.strokeRect(hovered * step + 0.5, 0.5, Math.max(1, bar - 1), HEIGHT - 1);
     }
   }
@@ -316,8 +339,14 @@
         onpointerleave={() => (hover = null)}
         {onkeydown}
       ></canvas>
-      {#if tip && hover !== null && series}
-        <div class="tip" style:left={`${Math.min(85, (hover / series.bins.count) * 100)}%`}>{describe(tip)}</div>
+      {#if tipInfo && series}
+        {@const rightAnchor = tipInfo.bin > series.bins.count / 2}
+        <div
+          class="tip"
+          class:right={rightAnchor}
+          style:left={rightAnchor ? undefined : `${(tipInfo.bin / series.bins.count) * 100}%`}
+          style:right={rightAnchor ? `${((series.bins.count - 1 - tipInfo.bin) / series.bins.count) * 100}%` : undefined}
+        >{describe(tipInfo.summary)}</div>
       {/if}
     </div>
     <p class="visually-hidden" aria-live="polite">{announcement || (view.t ? `Selected ${formatRange(view.t)} UTC` : '')}</p>
@@ -331,7 +360,7 @@
       {#if series}<span>Each bar is {formatWidth(series.bins.width)}</span>{/if}
       {#if timelessHere && view.t}<span>{formatCount(timelessHere)} {timelessHere === 1 ? 'event' : 'events'} matching the other filters {timelessHere === 1 ? 'has' : 'have'} no time, so the time range leaves {timelessHere === 1 ? 'it' : 'them'} out</span>
       {:else if timelessHere}<span>{formatCount(timelessHere)} {timelessHere === 1 ? 'event' : 'events'} matching the filters {timelessHere === 1 ? 'has' : 'have'} no time and {timelessHere === 1 ? 'is' : 'are'} not drawn</span>{/if}
-      {#if view.t}<span class="zoomed">Zoomed to the selected range. Remove its chip to see the whole package.</span>{/if}
+      {#if view.t}<span class="zoomed">Zoomed to the selected range. <button type="button" class="reset-zoom" onclick={() => (view.t = null)}>Reset zoom</button></span>{/if}
       <span class="end">{series ? `${isoTime(series.bins.start + series.bins.width * series.bins.count, false)} UTC` : ''}</span>
     </div>
   {/if}
@@ -341,7 +370,8 @@
   .strip { padding: 10px 16px 6px; background: var(--panel); border-bottom: 1px solid var(--rule); }
   .plot { position: relative; }
   canvas { display: block; width: 100%; cursor: crosshair; touch-action: pan-y; }
-  .tip { position: absolute; top: 4px; transform: translateX(8px); max-width: 26rem; padding: 4px 8px; font-size: var(--t-12); background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius); pointer-events: none; white-space: nowrap; }
+  .tip { position: absolute; top: 4px; transform: translateX(8px); max-width: min(26rem, calc(100% - 16px)); padding: 4px 8px; font-size: var(--t-12); background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius); pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tip.right { transform: translateX(-8px); }
   .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: var(--t-12); color: var(--ink-2); margin-top: 4px; }
   .legend .end { margin-left: auto; }
   @media (max-width: 720px) {
@@ -350,7 +380,8 @@
     .legend .key { order: 3; width: 100%; }
     .legend > span:not(.start):not(.end):not(.key) { order: 4; }
   }
-  .zoomed { color: var(--signal); }
+  .zoomed { color: var(--signal); display: inline-flex; align-items: center; gap: 6px; }
+  .reset-zoom { background: none; border: 1px solid var(--signal); border-radius: var(--radius); padding: 0 6px; min-height: 20px; font-size: var(--t-12); color: var(--signal); cursor: pointer; }
   .key { display: inline-flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
   .swatch { display: inline-flex; align-items: center; gap: 4px; }
   .swatch i { display: inline-block; width: 8px; height: 8px; border-radius: 1px; }

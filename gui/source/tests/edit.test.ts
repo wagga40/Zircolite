@@ -112,6 +112,21 @@ describe('completion', () => {
     expect(fieldSuggestions('ho', schema)).toEqual(['hour', 'host']);
   });
 
+  it('ranks prefix matches before substring matches and caps at 12 by default', () => {
+    const bigSchema = Object.create(schema) as typeof schema;
+    Object.defineProperty(bigSchema, 'fields', {
+      value: [
+        { name: 'ParentCommandLine', key: 'parentcommandline', type: 'VARCHAR', count: 1 },
+        { name: 'CommandLine', key: 'commandline', type: 'VARCHAR', count: 1 },
+        ...Array.from({ length: 15 }, (_, i) => ({ name: `FieldLine${i}`, key: `fieldline${i}`, type: 'VARCHAR' as const, count: 1 })),
+      ],
+    });
+    expect(fieldSuggestions('comm', bigSchema)).toEqual(['CommandLine', 'ParentCommandLine']);
+    expect(fieldSuggestions('line', bigSchema)).toHaveLength(12);
+    expect(fieldSuggestions('line', bigSchema)).toContain('CommandLine');
+    expect(fieldSuggestions('line', bigSchema)).toContain('ParentCommandLine');
+  });
+
   it('completes values after a field', () => {
     expect(completionAt('Computer:DC', 11)).toEqual({ kind: 'value', field: 'Computer', prefix: 'DC', start: 9, end: 11 });
     expect(completionAt('Computer:', 9)).toEqual({ kind: 'value', field: 'Computer', prefix: '', start: 9, end: 9 });

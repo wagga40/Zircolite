@@ -67,9 +67,10 @@ export function ticks(span: Span): number[] {
 /**
  * Axis labels in UTC, as every time in the viewer is. Given the window being
  * drawn, a label never leaves the year open: months and days carry it where
- * the window could make it ambiguous.
+ * the window could make it ambiguous, and the first tick or a midnight tick
+ * carries the calendar date when the window spans less than a day.
  */
-export function formatTick(ms: number, span: number, window?: Span): string {
+export function formatTick(ms: number, span: number, window?: Span, showDate = false): string {
   const iso = new Date(ms).toISOString();
   if (window) {
     const step = tickStep(span);
@@ -78,12 +79,29 @@ export function formatTick(ms: number, span: number, window?: Span): string {
     const crosses = new Date(window.from).getUTCFullYear() !== new Date(window.to).getUTCFullYear();
     if (step >= DAY) return crosses ? iso.slice(0, 10) : iso.slice(5, 10);
     if (span >= DAY) return `${crosses ? iso.slice(0, 10) : iso.slice(5, 10)} ${iso.slice(11, 16)}`;
-    return iso.slice(11, step < 60_000 ? 19 : 16);
+    const time = iso.slice(11, step < 60_000 ? 19 : 16);
+    return showDate || iso.slice(11, 19) === '00:00:00' ? `${iso.slice(0, 10)} ${time}` : time;
   }
   if (span < 60_000) return iso.slice(11, 19);
   if (span < DAY) return iso.slice(11, 16);
   if (span < YEAR) return iso.slice(5, 10);
   return iso.slice(0, 10);
+}
+
+/** Compact human-readable window duration for the timeline header readout. */
+export function formatSpanDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms));
+  if (total < 1000) return '<1s';
+  const seconds = Math.floor(total / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m${seconds % 60 ? ` ${seconds % 60}s` : ''}`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours}h${minutes % 60 ? ` ${minutes % 60}m` : ''}`;
+  const days = Math.floor(hours / 24);
+  if (days < 60) return `${days}d${hours % 24 ? ` ${hours % 24}h` : ''}`;
+  const years = Math.floor(days / 365);
+  return years >= 1 ? `${years}y ${days % 365}d` : `${days}d`;
 }
 
 /** One lane per tactic in kill-chain order, and a last one for rules that name none. */
@@ -190,25 +208,44 @@ export function place(marks: Mark[], query: { from: number; bucket: number }, vi
   const pad = padLeft(width);
   const plot = Math.max(1, width - pad - PAD_R);
   const span = view.to - view.from;
-  return marks.flatMap((mark) => {
-    const index = laneList.indexOf(mark.lane);
-    if (index < 0 || span <= 0) return [];
+  if (span <= 0) return [];
+  const laneIndex = new Map(laneList.map((lane, i) => [lane, i]));
+  const placed: Placed[] = [];
+  for (const mark of marks) {
+    const index = laneIndex.get(mark.lane);
+    if (index === undefined) continue;
     const time = query.from + (mark.b + 0.5) * query.bucket;
     const x = pad + ((time - view.from) / span) * plot;
-    if (x < pad - 8 || x > width - PAD_R + 8) return [];
-    return [{ ...mark, x, y: laneY(index), r: 3.5 + Math.min(3, 2 * Math.log10(Math.max(1, mark.n))) }];
-  });
+    if (x < pad - 8 || x > width - PAD_R + 8) continue;
+    placed.push({ ...mark, x, y: laneY(index), r: 3.5 + Math.min(3, 2 * Math.log10(Math.max(1, mark.n))) });
+  }
+  // Paint lower severities first (-1 unknown, then 0..4), tie-breaking by count so higher severity stays on top.
+  placed.sort((a, b) => a.lvl - b.lvl || a.n - b.n);
+  return placed;
 }
 
 export function hit(placed: Placed[], x: number, y: number): Placed | null {
-  let best: Placed | null = null;
-  let distance = HIT_PX;
+  let minDx = Infinity;
+  const near: { mark: Placed; dx: number }[] = [];
   for (const mark of placed) {
     if (Math.abs(mark.y - y) > LANE_H / 2) continue;
     const dx = Math.abs(mark.x - x);
-    if (dx <= distance) {
-      distance = dx;
-      best = mark;
+    if (dx > HIT_PX) continue;
+    near.push({ mark, dx });
+    if (dx < minDx) minDx = dx;
+  }
+  if (near.length === 0) return null;
+  let best: Placed | null = null;
+  let bestDx = Infinity;
+  for (const entry of near) {
+    if (entry.dx - minDx > 2) continue;
+    if (
+      best === null ||
+      entry.mark.lvl > best.lvl ||
+      (entry.mark.lvl === best.lvl && (entry.dx < bestDx || (entry.dx === bestDx && entry.mark.n > best.n)))
+    ) {
+      best = entry.mark;
+      bestDx = entry.dx;
     }
   }
   return best;

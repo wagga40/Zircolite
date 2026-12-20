@@ -6,11 +6,13 @@
   import type { Field, Schema } from '../engine/schema';
   import { holdStop, run, runAgain, stopAll } from '../state/run.svelte';
   import { view } from '../state/view.svelte';
+  import { appendTerm } from '../search/edit';
+  import { copyText } from '../ui/clipboard';
   import { download } from '../ui/download';
   import { formatCount, isoTime, levelName } from '../ui/format';
   import Placeholder from '../ui/Placeholder.svelte';
   import { typing } from '../ui/keys';
-  import { tick, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { pageTopLayer } from '../ui/layers';
   import { ui } from '../ui/ui.svelte';
   import { columnState, withoutColumn } from '../search/filters';
@@ -64,11 +66,74 @@
   // The column whose filter and sort menu is open, and the funnel it opened from. Raw: the field is compared
   // by identity with the shown columns and the sort, and a deep proxy of it would equal neither.
   let columnMenu = $state.raw<{ field: Field; anchor: HTMLElement } | null>(null);
+  let cellMenu = $state<{ x: number; y: number; field: Field | null; value: string } | null>(null);
   let cellProblem = $state<string | null>(null);
+  let narrow = $state(false);
   let menu = $state<HTMLDetailsElement>();
+  let cellMenuEl = $state<HTMLElement>();
   let cancelButton = $state<HTMLButtonElement>();
   let csvButton = $state<HTMLButtonElement>();
   let jsonButton = $state<HTMLButtonElement>();
+
+  onMount(() => {
+    const query = window.matchMedia('(max-width: 720px)');
+    narrow = query.matches;
+    const sync = () => (narrow = query.matches);
+    query.addEventListener('change', sync);
+    return () => query.removeEventListener('change', sync);
+  });
+
+  // Register prev/next stepper for DetailDrawer while Explore is mounted.
+  $effect(() => {
+    const count = total;
+    const at = active;
+    if (count > 0) {
+      ui.stepper = {
+        canPrev: at > 0,
+        canNext: at < count - 1,
+        prev: () => moveTo(active - 1),
+        next: () => moveTo(active + 1),
+      };
+    } else {
+      ui.stepper = null;
+    }
+  });
+
+  onDestroy(() => {
+    ui.stepper = null;
+  });
+
+  function openCellMenu(event: MouseEvent, field: Field | null, value: string): void {
+    event.preventDefault();
+    event.stopPropagation();
+    const x = Math.min(Math.max(8, event.clientX), Math.max(8, window.innerWidth - 200));
+    const y = Math.min(Math.max(8, event.clientY), Math.max(8, window.innerHeight - 160));
+    cellMenu = { x, y, field, value };
+  }
+
+  $effect(() => {
+    if (!cellMenu) return;
+    const outside = (event: PointerEvent) => {
+      if (!cellMenuEl?.contains(event.target as Node)) cellMenu = null;
+    };
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      cellMenu = null;
+    };
+    window.addEventListener('pointerdown', outside, true);
+    window.addEventListener('keydown', onEscape, true);
+    return () => {
+      window.removeEventListener('pointerdown', outside, true);
+      window.removeEventListener('keydown', onEscape, true);
+    };
+  });
+
+  function toggleFields(): void {
+    if (narrow) ui.fieldsOpen = !ui.fieldsOpen;
+    else ui.fieldsCollapsed = !ui.fieldsCollapsed;
+  }
 
   // The menu is a light dismiss: it never stays open beside the sheet or the drawer.
   function closeMenu(): void {
@@ -498,9 +563,9 @@
 
 <svelte:window onkeydown={(event) => { onmenukey(event); onwindowkey(event); }} />
 
-<div class="table">
+<div class="table" class:drawer-open={view.uid !== null}>
   <div class="bar">
-    <button type="button" id="fields-toggle" class="fields-toggle" aria-expanded={ui.fieldsOpen} aria-controls="field-sidebar" onclick={() => (ui.fieldsOpen = !ui.fieldsOpen)}>Fields</button>
+    <button type="button" id="fields-toggle" class="fields-toggle" aria-expanded={narrow ? ui.fieldsOpen : !ui.fieldsCollapsed} aria-controls="field-sidebar" onclick={toggleFields}>Fields</button>
     {#if run.stopped && !busy}
       <p class="note stopped" role="status">The search was stopped. <button type="button" onclick={runAgain}>Run again</button></p>
     {:else}
@@ -549,6 +614,7 @@
     onscroll={() => {
       scrollTop = scroller?.scrollTop ?? 0;
       if (columnMenu) columnMenu = null;
+      if (cellMenu) cellMenu = null;
     }}
     role="grid"
     tabindex="0"
@@ -581,12 +647,14 @@
             onclick={() => open(position)}
           >
             {#if row}
-              <div role="gridcell" class="time">{isoTime(row._zl_t) || 'no time'}</div>
-              <div role="gridcell" class="level">
+              <div role="gridcell" class="time" oncontextmenu={(event) => openCellMenu(event, null, isoTime(row._zl_t) || '')}>{isoTime(row._zl_t) || 'no time'}</div>
+              <div role="gridcell" class="level" oncontextmenu={(event) => openCellMenu(event, null, levelName(row._zl_lvl) ?? '')}>
                 {#if row._zl_lvl !== null}<i style:background={levelInk(row._zl_lvl)}></i>{levelName(row._zl_lvl)}{/if}
               </div>
               {#each columns as field, i (field.key)}
-                <div role="gridcell" class:num={field.type !== 'VARCHAR'} title={row[`_zl_v${i}`] ?? ''}>{row[`_zl_v${i}`] ?? ''}</div>
+                {@const cellVal = row[`_zl_v${i}`]}
+                <div role="gridcell" class:num={field.type !== 'VARCHAR'} class:null-cell={cellVal === null} class:empty-cell={cellVal === ''}
+                  title={cellVal ?? ''} oncontextmenu={(event) => openCellMenu(event, field, cellVal ?? '')}>{cellVal ?? ''}</div>
               {/each}
             {:else}
               <div role="gridcell" class="loading">Loading</div>
@@ -605,20 +673,35 @@
   {#if columnMenu}
     {@const field = columnMenu.field}
     {@const at = columns.indexOf(field)}
-    <ColumnMenu title={field.name} numeric={field.type !== 'VARCHAR'} anchor={columnMenu.anchor} current={columnState(view.q, field.name)}
-      sort={sortKey === field ? (view.desc ? 'descending' : 'ascending') : null}
-      onsort={(desc) => { view.sort = field.name; view.desc = desc; }}
-      onapply={(filter) => applyColumn(field, filter)} onclose={closeColumnMenu}>
-      {#snippet values(apply: (filter: Parameters<typeof applyFilter>[2]) => void)}
-        <ColumnValues {db} {field} where={valuesWhere(field)} current={columnState(view.q, field.name)} onapply={apply} />
-      {/snippet}
-      {#snippet column()}
-        <button type="button" disabled={at <= 0} onclick={() => moveField(field, -1)}>Move left</button>
-        <button type="button" disabled={at < 0 || at >= columns.length - 1} onclick={() => moveField(field, 1)}>Move right</button>
-        <button type="button" onclick={() => { hideField(field); closeColumnMenu(); }}>Hide column</button>
-        {#if widthOf(view.widths, field) !== null}<button type="button" onclick={() => keepWidth(field, null)}>Reset width</button>{/if}
-      {/snippet}
-    </ColumnMenu>
+    {#key field.key}
+      <ColumnMenu title={field.name} numeric={field.type !== 'VARCHAR'} anchor={columnMenu.anchor} current={columnState(view.q, field.name)}
+        sort={sortKey === field ? (view.desc ? 'descending' : 'ascending') : null}
+        onsort={(desc) => { view.sort = field.name; view.desc = desc; }}
+        onapply={(filter) => applyColumn(field, filter)} onclose={closeColumnMenu}>
+        {#snippet values(apply: (filter: Parameters<typeof applyFilter>[2]) => void)}
+          <ColumnValues {db} {field} where={valuesWhere(field)} current={columnState(view.q, field.name)} onapply={apply} />
+        {/snippet}
+        {#snippet column()}
+          <button type="button" disabled={at <= 0} onclick={() => moveField(field, -1)}>Move left</button>
+          <button type="button" disabled={at < 0 || at >= columns.length - 1} onclick={() => moveField(field, 1)}>Move right</button>
+          <button type="button" onclick={() => { hideField(field); closeColumnMenu(); }}>Hide column</button>
+          {#if widthOf(view.widths, field) !== null}<button type="button" onclick={() => keepWidth(field, null)}>Reset width</button>{/if}
+        {/snippet}
+      </ColumnMenu>
+    {/key}
+  {/if}
+  {#if cellMenu}
+    <div class="cell-menu" role="menu" aria-label="Cell actions" data-cell-menu bind:this={cellMenuEl}
+      style:left={`${cellMenu.x}px`} style:top={`${cellMenu.y}px`}>
+      <button type="button" role="menuitem" onclick={() => { const v = cellMenu?.value ?? ''; cellMenu = null; void copyText(v); }}>Copy value</button>
+      {#if cellMenu.field}
+        {@const f = cellMenu.field}
+        {@const v = cellMenu.value}
+        <button type="button" role="menuitem" onclick={() => { view.q = appendTerm(view.q, f.name, v, false); cellMenu = null; }}>Filter for</button>
+        <button type="button" role="menuitem" onclick={() => { view.q = appendTerm(view.q, f.name, v, true); cellMenu = null; }}>Filter out</button>
+        <button type="button" role="menuitem" onclick={() => { hideField(f); cellMenu = null; }}>Hide column</button>
+      {/if}
+    </div>
   {/if}
 </div>
 
@@ -628,7 +711,8 @@
   .bar button { background: none; border: 1px solid var(--rule); border-radius: var(--radius); padding: 3px 10px; min-height: 24px; cursor: pointer; }
   .bar button:disabled { opacity: 0.5; cursor: default; }
   .toggle[aria-pressed='true'] { border-color: var(--signal); color: var(--signal); }
-  .fields-toggle { display: none; }
+  .fields-toggle { display: inline-block; }
+  .fields-toggle[aria-expanded='true'] { border-color: var(--signal); color: var(--signal); }
   output { font-weight: 600; }
   .slow { font-weight: 400; color: var(--ink-2); }
   .grow { flex: 1; }
@@ -643,7 +727,12 @@
   .row .num { text-align: right; }
   .row:hover { background: color-mix(in srgb, var(--signal) 6%, transparent); }
   .row.selected { background: color-mix(in srgb, var(--signal) 15%, transparent); }
-  .scroller:focus-visible .row.active { box-shadow: inset 2px 0 0 var(--signal); }
+  .scroller:focus-visible .row.active, .table.drawer-open .row.active { box-shadow: inset 2px 0 0 var(--signal); }
+  .null-cell::after { content: '—'; color: var(--ink-2); opacity: 0.4; }
+  .empty-cell::after { content: 'empty'; color: var(--ink-2); font-style: italic; font-family: var(--sans); font-size: var(--t-12); opacity: 0.75; }
+  .cell-menu { position: fixed; z-index: 50; display: grid; gap: 2px; min-width: 150px; padding: 4px; background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); box-shadow: 0 6px 24px rgb(0 0 0 / 0.18); }
+  .cell-menu button { text-align: left; background: none; border: 0; border-radius: var(--radius); padding: 4px 10px; font-size: var(--t-13); cursor: pointer; }
+  .cell-menu button:hover { background: color-mix(in srgb, var(--signal) 12%, transparent); }
   .rows-space { position: relative; }
   .rows { position: absolute; inset: 0 0 auto 0; transition: opacity var(--motion); }
   /* Rows of the previous filter stay until the new list is ready. */
@@ -661,6 +750,5 @@
   @media (max-width: 720px) {
     .exports { display: none; }
     .export-menu { display: inline-block; }
-    .fields-toggle { display: inline-block; }
   }
 </style>

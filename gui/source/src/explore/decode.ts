@@ -38,9 +38,16 @@ const POWERSHELL = /(?:^|[\s"'])[-/](?:e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m
 const BASE64 = /[A-Za-z0-9+/]{24,}={0,2}/g;
 const HEX = /(?:0x)?((?:[0-9A-Fa-f]{2}){12,})/g;
 const URL_ESCAPE = /%[0-9A-Fa-f]{2}/;
+const PURE_HEX = /^[0-9a-fA-F]+$/;
+const HASH_HEX = /^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/;
+
+const UTF8 = new TextDecoder('utf-8');
+const UTF16LE = new TextDecoder('utf-16le');
+const fromBase64 = (Uint8Array as unknown as { fromBase64?: (input: string) => Uint8Array }).fromBase64;
 
 /** The parts of a value that may be encoded, in the order they appear, each once. */
 export function encodedParts(whole: string): EncodedPart[] {
+  if (whole.length < 3) return [];
   const value = whole.length > SCANNED_LIMIT ? whole.slice(0, SCANNED_LIMIT) : whole;
   const parts: EncodedPart[] = [];
   const seen = new Set<string>();
@@ -60,8 +67,10 @@ export function encodedParts(whole: string): EncodedPart[] {
 
 function base64Bytes(text: string): Uint8Array | null {
   try {
-    const padded = text.replace(/=+$/, '');
-    const binary = atob(padded + '='.repeat((4 - (padded.length % 4)) % 4));
+    const stripped = text.replace(/=+$/, '');
+    const padded = stripped + '='.repeat((4 - (stripped.length % 4)) % 4);
+    if (typeof fromBase64 === 'function') return fromBase64(padded);
+    const binary = atob(padded);
     return Uint8Array.from(binary, (c) => c.charCodeAt(0));
   } catch {
     return null;
@@ -72,6 +81,15 @@ function hexBytes(text: string): Uint8Array {
   return Uint8Array.from(text.match(/../g) ?? [], (pair) => parseInt(pair, 16));
 }
 
+/** RFC 1951 header pre-check before spinning up DecompressionStream('deflate-raw'). */
+function looksLikeDeflateRaw(bytes: Uint8Array): boolean {
+  if (bytes.length < 2) return false;
+  const btype = bytes[0] & 6;
+  if (btype === 6) return false;
+  if (btype === 0) return bytes.length >= 5 && ((bytes[1] | (bytes[2] << 8)) === (~(bytes[3] | (bytes[4] << 8)) & 0xffff));
+  return true;
+}
+
 /** Whether bytes look like UTF-16LE: every other byte mostly zero, as Windows writes ASCII text. */
 function wide(bytes: Uint8Array): boolean {
   let zeros = 0;
@@ -80,7 +98,7 @@ function wide(bytes: Uint8Array): boolean {
 }
 
 function bytesText(bytes: Uint8Array): string {
-  return new TextDecoder(wide(bytes) ? 'utf-16le' : 'utf-8').decode(bytes);
+  return (wide(bytes) ? UTF16LE : UTF8).decode(bytes);
 }
 
 /** Whether decoded text reads as text: almost no control characters or undecodable bytes. */
@@ -150,12 +168,15 @@ function kept(label: string, text: string): Decoded {
 }
 
 async function decodeBase64(source: string, budget: Budget): Promise<Decoded | null> {
+  if (HASH_HEX.test(source)) return null;
   const bytes = base64Bytes(source);
   if (!bytes) return null;
   if (bytes[0] === 0x1f && bytes[1] === 0x8b) return unpacked('Base64, gzip', await unpack(bytes, 'gzip', budget));
   const text = bytesText(bytes);
   if (readable(text)) return kept('Base64', text);
-  // Raw deflate carries no signature: it is tried only on bytes that are not text themselves.
+  if (PURE_HEX.test(source)) return null;
+  // Raw deflate carries no signature: reject invalid RFC 1951 headers before invoking DecompressionStream.
+  if (!looksLikeDeflateRaw(bytes)) return null;
   return unpacked('Base64, deflate', await unpack(bytes, 'deflate-raw', budget));
 }
 
@@ -182,7 +203,7 @@ async function decode(part: EncodedPart, budget: Budget): Promise<Decoded | null
       // Other tools take -e as well (gpg, mysql, schtasks /ec): almost any token is valid UTF-16LE, so the
       // bytes must look like it before they are read as a command.
       const bytes = base64Bytes(part.source);
-      const text = bytes && wide(bytes) && new TextDecoder('utf-16le').decode(bytes);
+      const text = bytes && wide(bytes) && UTF16LE.decode(bytes);
       return text && readable(text) ? kept('PowerShell -EncodedCommand', text) : null;
     }
     case 'base64':

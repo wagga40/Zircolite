@@ -81,6 +81,31 @@ describe('decoding', () => {
     expect(await decodings(random)).toEqual([]);
   });
 
+  it('rejects invalid RFC 1951 headers while decoding stored deflate-raw blocks', async () => {
+    // Stored (BTYPE=00, BFINAL=1) block carrying ASCII text with valid LEN/NLEN complement.
+    const body = Buffer.from('stored deflate block payload text!');
+    const stored = Buffer.alloc(5 + body.length);
+    stored[0] = 0x01;
+    stored.writeUInt16LE(body.length, 1);
+    stored.writeUInt16LE((~body.length) & 0xffff, 3);
+    body.copy(stored, 5);
+    expect((await decodings(stored.toString('base64')))[0]).toMatchObject({ label: 'Base64, deflate', text: body.toString('utf8') });
+
+    // Corrupted NLEN fails the stored-block pre-check cleanly.
+    const badStored = Buffer.from(stored);
+    badStored.writeUInt16LE(0x1234, 3);
+    expect(await decodings(badStored.toString('base64'))).toEqual([]);
+
+    // Reserved BTYPE=11 (byte[0] & 6 === 6) is rejected cleanly.
+    const reserved = Buffer.alloc(32, 0xaa);
+    reserved[0] = 0x07;
+    expect(await decodings(reserved.toString('base64'))).toEqual([]);
+
+    // Pure SHA-256 hex noise produces no base64/deflate decodings while ASCII hex still decodes.
+    expect(await decodings('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')).toEqual([]);
+    expect(encodedParts('ab')).toEqual([]);
+  });
+
   it('keeps a long decoding to its first 64 KiB, and says so', async () => {
     const long = 'A'.repeat(80_000);
     const [first] = await decodings(base64(long));

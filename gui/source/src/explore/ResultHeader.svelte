@@ -1,9 +1,10 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { Field, Schema } from '../engine/schema';
   import { cellText, type ColumnState, columnState } from '../search/filters';
   import { view } from '../state/view.svelte';
   import FilterCell from '../ui/FilterCell.svelte';
-  import { cellHint } from '../ui/localFilters';
+  import { cellHint, parseTimeRangeInput } from '../ui/localFilters';
   import { isoTime } from '../ui/format';
   import { applyCell, applyFilter, LEVEL_CHOICES, levelChoice, levelFilter, nextSort } from './header';
   import { MAX_WIDTH, MIN_WIDTH } from '../state/hash';
@@ -29,10 +30,52 @@
   const SHIFT_STEP = 50;
 
   let row = $state<HTMLElement>();
+  let timeOpen = $state(false);
+  let timeDraft = $state('');
+  let timeProblem = $state<string | null>(null);
+  let timeInput = $state<HTMLInputElement>();
+  let timePop = $state<HTMLElement>();
+  let timeTrigger = $state<HTMLButtonElement>();
   // The column being dragged to a new place, and where it would land.
   let moving = $state<{ key: string; gap: number; x: number } | null>(null);
   // A drag ends in a click on the label it started from, dispatched right after the release; that click must not sort.
   let dropped = false;
+
+  async function openTimePopover(): Promise<void> {
+    if (timeOpen) {
+      timeOpen = false;
+      return;
+    }
+    timeDraft = view.t ? `${isoTime(view.t[0], false)}..${isoTime(view.t[1], false)}` : '';
+    timeProblem = null;
+    timeOpen = true;
+    await tick();
+    timeInput?.focus();
+    timeInput?.select();
+  }
+
+  function submitTime(event: SubmitEvent): void {
+    event.preventDefault();
+    const parsed = parseTimeRangeInput(timeDraft);
+    if (parsed !== null && !Array.isArray(parsed)) {
+      timeProblem = parsed.problem;
+      return;
+    }
+    timeProblem = null;
+    view.t = parsed;
+    timeOpen = false;
+    timeTrigger?.focus();
+  }
+
+  $effect(() => {
+    if (!timeOpen) return;
+    const outside = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!timePop?.contains(target) && !timeTrigger?.contains(target)) timeOpen = false;
+    };
+    window.addEventListener('pointerdown', outside, true);
+    return () => window.removeEventListener('pointerdown', outside, true);
+  });
 
   function cellOf(element: Element): HTMLElement {
     return element.closest('[role="columnheader"]') as HTMLElement;
@@ -137,12 +180,38 @@
     <div class="name"><button type="button" class="sort" onclick={() => sortBy(null)}>Time (UTC){arrow(null)}</button></div>
     <div class="filter">
       {#if view.t}
-        <span class="range" title={`${isoTime(view.t[0])} to ${isoTime(view.t[1])}, end excluded`}>{isoTime(view.t[0])} →</span>
+        <button type="button" class="time-btn active" bind:this={timeTrigger} aria-haspopup="dialog" aria-expanded={timeOpen}
+          title={`${isoTime(view.t[0])} to ${isoTime(view.t[1])}, end excluded — click to edit`} onclick={openTimePopover}>{isoTime(view.t[0])} →</button>
         <button type="button" class="clear" aria-label="Clear the time range" onclick={() => (view.t = null)}>×</button>
       {:else}
-        <span class="hint">Drag on the strip</span>
+        <button type="button" class="time-btn" bind:this={timeTrigger} aria-haspopup="dialog" aria-expanded={timeOpen}
+          title="Click to enter a UTC time range, or drag on the strip" onclick={openTimePopover}>UTC range…</button>
       {/if}
     </div>
+    {#if timeOpen}
+      <div class="time-pop" role="dialog" aria-label="Filter UTC time range" bind:this={timePop}>
+        <form onsubmit={submitTime}>
+          <label for="header-time-range">UTC range</label>
+          <input id="header-time-range" type="text" bind:this={timeInput} bind:value={timeDraft}
+            placeholder="2026-03-14 14:00..2026-03-14 14:30" spellcheck="false" autocomplete="off"
+            onkeydown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                timeOpen = false;
+                timeTrigger?.focus();
+              }
+            }} />
+          <p class="time-help">Use <code>start..end</code> or <code>&gt;=start &lt;end</code> in UTC.</p>
+          {#if timeProblem}<p class="time-err" role="alert">{timeProblem}</p>{/if}
+          <div class="time-actions">
+            <button type="submit" class="primary">Apply</button>
+            <button type="button" onclick={() => { view.t = null; timeOpen = false; timeTrigger?.focus(); }}>Clear</button>
+            <button type="button" onclick={() => { timeOpen = false; timeTrigger?.focus(); }}>Close</button>
+          </div>
+        </form>
+      </div>
+    {/if}
   </div>
   <div role="columnheader" aria-sort={ariaSort('level')}>
     <div class="name"><button type="button" class="sort" onclick={() => sortBy('level')}>Level{arrow('level')}</button></div>
@@ -203,7 +272,19 @@
   .filter > :global(.cell) { flex: 1; }
   select { width: 100%; min-width: 0; height: 24px; font: 400 var(--t-12) / 1 var(--sans); color: var(--ink); background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius); }
   select.active { border-color: var(--signal); }
-  .range { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); color: var(--ink); }
-  .hint { color: var(--ink-2); opacity: 0.8; }
+  .time-btn { flex: 1; min-width: 0; height: 24px; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left;
+    font: 400 var(--t-12) / 22px var(--sans); color: var(--ink-2); background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius); cursor: pointer; }
+  .time-btn.active { border-color: var(--signal); color: var(--ink); font-family: var(--mono); }
+  .time-pop { position: absolute; top: calc(100% + 2px); left: 0; z-index: 30; width: 22rem; max-width: calc(100vw - 24px); padding: 10px 12px;
+    background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); box-shadow: 0 6px 24px rgb(0 0 0 / 0.18); font: 400 var(--t-12) / 1.4 var(--sans); color: var(--ink); }
+  .time-pop form { display: grid; gap: 6px; }
+  .time-pop label { font-weight: 600; }
+  .time-pop input { width: 100%; height: 28px; padding: 0 6px; font: 400 var(--t-12) / 1 var(--mono); color: var(--ink); background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius); }
+  .time-help { margin: 0; color: var(--ink-2); }
+  .time-help code { font-family: var(--mono); }
+  .time-err { margin: 0; color: var(--danger); }
+  .time-actions { display: flex; gap: 6px; }
+  .time-actions button { min-height: 24px; padding: 2px 10px; background: none; border: 1px solid var(--rule); border-radius: var(--radius); cursor: pointer; }
+  .time-actions .primary { border-color: var(--signal); color: var(--signal); font-weight: 600; }
   .clear { background: none; border: 0; cursor: pointer; color: var(--ink-2); min-width: 20px; min-height: 24px; padding: 0; }
 </style>

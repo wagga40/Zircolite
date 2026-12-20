@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { suggestValuesSql } from '../src/explore/sidebar';
 import { parse } from '../src/search/parse';
 import { formatCount, inputCount, isoTime, levelName, slowSearchNote, timeRange } from '../src/ui/format';
+import { attackState, detectionsState, entitiesState, logonsState, resetViewStates } from '../src/state/views.svelte';
+import { localCsv, parseTimeRangeInput, type TableColumn } from '../src/ui/localFilters';
 import { topLayer } from '../src/ui/layers';
 import { nextTheme } from '../src/ui/theme';
 import { type Fixture, openFixture, schema } from './fixture';
@@ -94,5 +96,60 @@ describe('Escape layers', () => {
 
   it('leaves Escape to the strip only when no layer is open', () => {
     expect(topLayer(none)).toBeNull();
+  });
+});
+
+describe('view state persistence', () => {
+  it('persists and resets UI state for Entities, Logons, Detections and ATT&CK', () => {
+    resetViewStates();
+    entitiesState.kind = 'users';
+    entitiesState.filters = 'events>=10';
+    logonsState.remoteOnly = true;
+    logonsState.collapsed = { sessions: true };
+    detectionsState.localSearch = 'powershell';
+    detectionsState.sortBy = 'events';
+    attackState.mode = 'full';
+    attackState.search = 'T1059';
+
+    expect(entitiesState.kind).toBe('users');
+    expect(logonsState.remoteOnly).toBe(true);
+    expect(detectionsState.localSearch).toBe('powershell');
+    expect(attackState.mode).toBe('full');
+
+    resetViewStates();
+    expect(entitiesState).toEqual({ kind: 'hosts', filters: '', sort: null });
+    expect(logonsState.remoteOnly).toBe(false);
+    expect(logonsState.collapsed).toEqual({});
+    expect(detectionsState).toEqual({ showEmpty: false, expanded: [], localSearch: '', levelFilter: '', sortBy: 'level' });
+    expect(attackState).toEqual({ mode: 'detected', open: [], search: '' });
+  });
+});
+
+describe('time range input and local CSV export', () => {
+  it('parses start..end and >=start <end UTC ranges', () => {
+    const start = Date.UTC(2026, 2, 14, 14, 0);
+    const end = Date.UTC(2026, 2, 14, 14, 30);
+    expect(parseTimeRangeInput('2026-03-14 14:00..2026-03-14 14:30')).toEqual([start, end]);
+    expect(parseTimeRangeInput('>=2026-03-14 14:00 <2026-03-14 14:30')).toEqual([start, end]);
+    expect(parseTimeRangeInput('>=2026-03-14 14:00 <=2026-03-14 14:30')).toEqual([start, end + 1]);
+    expect(parseTimeRangeInput('   ')).toBeNull();
+    expect(parseTimeRangeInput('2026-03-14 14:30..2026-03-14 14:00')).toEqual({ problem: expect.stringMatching(/after the start/) });
+    expect(parseTimeRangeInput('>=2026-03-14')).toEqual({ problem: expect.stringMatching(/start and end/) });
+  });
+
+  it('escapes formula prefixes, quotes and preserves plain numbers in localCsv', () => {
+    type Row = { name: string; count: number; seen: number };
+    const cols: TableColumn<Row>[] = [
+      { column: { name: 'name', type: 'text' }, label: 'Name' },
+      { column: { name: 'count', type: 'number' }, label: 'Count' },
+      { column: { name: 'seen', type: 'time' }, label: 'First seen' },
+    ];
+    const csv = localCsv(cols, [
+      { name: '=cmd|"/c calc"', count: -5, seen: Date.UTC(2026, 2, 14, 14, 0) },
+      { name: 'a, "b"', count: 42, seen: Date.UTC(2026, 2, 14, 15, 0) },
+    ]);
+    expect(csv.startsWith('\uFEFF')).toBe(true);
+    expect(csv).toContain('"\'=cmd|""/c calc""",-5,2026-03-14 14:00:00\r\n');
+    expect(csv).toContain('"a, ""b""",42,2026-03-14 15:00:00\r\n');
   });
 });

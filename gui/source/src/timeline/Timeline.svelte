@@ -5,9 +5,11 @@
   import { LEVELS, levelInk, levelVar } from '../engine/levels';
   import { isSuperseded } from '../engine/queries';
   import type { Schema } from '../engine/schema';
+  import { applyFilter } from '../explore/header';
   import { timelessCount } from '../explore/histogram';
   import { indexCovers } from '../explore/table';
   import { appendRaw } from '../search/edit';
+  import { columnState } from '../search/filters';
   import { TIME_LIMIT } from '../state/hash';
   import type { QueryState } from '../state/query.svelte';
   import { run, runAgain } from '../state/run.svelte';
@@ -18,7 +20,7 @@
   import { pageTopLayer } from '../ui/layers';
   import { ownScope } from '../ui/scope';
   import {
-    bucketMs, extentSql, formatTick, height, hit, LANE_GAP, LANE_H, laneLabel, lanes, type Mark, marksSql, padLeft,
+    bucketMs, clamp, extentSql, formatSpanDuration, formatTick, height, hit, LANE_GAP, LANE_H, laneLabel, lanes, type Mark, marksSql, MIN_SPAN, padLeft,
     PAD_R, PAD_T, pan, type Placed, place, showFilter, type Span, ticks, timelessSql, zoomAt,
   } from './timeline';
 
@@ -27,8 +29,7 @@
   // svelte-ignore state_referenced_locally
   const db = ownScope(page, 'timeline');
 
-  const laneList = $derived(lanes(manifest.tactics));
-  const canvasHeight = $derived(height(laneList.length));
+  const allLanes = $derived(lanes(manifest.tactics));
   const exploreAvailable = $derived(hasExploreTable(manifest));
   const fromExplore = $derived(exploreAvailable && indexCovers(query.compiled.tree, query.onIndex));
   let canvas = $state<HTMLCanvasElement>();
@@ -41,6 +42,11 @@
   let pending = $state(true);
   let failure = $state<string | null>(null);
   let stopped = $state(false);
+  let hideEmpty = $state(false);
+  let mode = $state<'pan' | 'zoom'>('pan');
+  let brush = $state<{ x0: number; x1: number } | null>(null);
+  let panning = $state(false);
+  let hover = $state<{ x: number; y: number; t: number; mark: Placed | null } | null>(null);
   let extentTicket = 0;
   let paint = $state(0);
   let ticket = 0;
@@ -48,6 +54,31 @@
   let sync: ReturnType<typeof setTimeout> | undefined;
   // The range this view last wrote, so its own write does not move the window back.
   let written: string | null = null;
+
+  const laneList = $derived.by(() => {
+    if (!hideEmpty || !marks) return allLanes;
+    const populated = new Set(marks.rows.map((m) => m.lane));
+    return allLanes.filter((lane) => populated.has(lane));
+  });
+  const canvasHeight = $derived(height(laneList.length));
+  const levelFilterState = $derived(columnState(view.q, 'level', { shortcut: true }));
+  const activeLevel = $derived(
+    levelFilterState.kind === 'filter' && levelFilterState.filter.op === 'equals' && !levelFilterState.filter.negate
+      ? levelFilterState.filter.value.toLowerCase()
+      : null,
+  );
+  const chronological = $derived.by(() => {
+    if (!placed.length) return [];
+    return [...placed].sort((a, b) => a.first - b.first || a.lane.localeCompare(b.lane) || a.uid - b.uid);
+  });
+
+  // Plain caches invalidated when theme/paint or lane geometry changes.
+  let cachedPaint = -1;
+  let colorCache: {
+    sans: string; rule: string; ink: string; ink2: string; signal: string; paper: string; levels: Map<number, string>;
+  } | null = null;
+  let labelCacheKey = '';
+  const labelCache = new Map<string, string>();
 
   let listing = $state(false);
   const LIST_CAP = 500;
@@ -211,8 +242,28 @@
 
   $effect(() => {
     void paint;
-    draw(canvas, width, canvasHeight, span, placed, pinned, laneList);
+    draw(canvas, width, canvasHeight, span, placed, pinned, laneList, brush, panning ? null : hover);
   });
+
+  function colors(target: HTMLCanvasElement) {
+    if (colorCache && cachedPaint === paint) return colorCache;
+    const style = getComputedStyle(target);
+    const read = (name: string) => style.getPropertyValue(name).trim();
+    const levels = new Map<number, string>();
+    levels.set(-1, read(levelVar(-1)));
+    for (let rank = 0; rank < LEVELS.length; rank++) levels.set(rank, read(levelVar(rank)));
+    colorCache = {
+      sans: read('--sans') || 'sans-serif',
+      rule: read('--rule'),
+      ink: read('--ink'),
+      ink2: read('--ink-2'),
+      signal: read('--signal'),
+      paper: read('--paper'),
+      levels,
+    };
+    cachedPaint = paint;
+    return colorCache;
+  }
 
   function plotWidth(): number {
     return Math.max(1, width - padLeft(width) - PAD_R);
@@ -221,6 +272,11 @@
   function timeAt(x: number): number {
     const s = span as Span;
     return s.from + ((x - padLeft(width)) / plotWidth()) * (s.to - s.from);
+  }
+
+  function clampPlotX(x: number): number {
+    const pad = padLeft(width);
+    return Math.min(Math.max(pad, width - PAD_R), Math.max(pad, x));
   }
 
   /** Move the window now, and make it the page's time range once the person stops. */
@@ -248,26 +304,116 @@
     if (span && extent) commit(zoomAt(span, (span.from + span.to) / 2, factor, extent));
   }
 
+  function openWindowInExplore(): void {
+    if (!span) return;
+    const t: [number, number] = [Math.floor(span.from), Math.ceil(span.to)];
+    if (Math.abs(t[0]) > TIME_LIMIT || Math.abs(t[1]) > TIME_LIMIT) return;
+    view.t = t;
+    view.route = 'explore';
+  }
+
+  function filterLane(lane: string): void {
+    if (!lane) return;
+    view.q = appendRaw(view.q, `tactic:${lane}`);
+  }
+
+  function toggleLevel(level: string): void {
+    const nextFilter = activeLevel === level.toLowerCase() ? null : { op: 'equals' as const, value: level, negate: false };
+    const result = applyFilter(view.q, 'level', nextFilter, schema, { shortcut: true });
+    if ('query' in result) view.q = result.query;
+  }
+
   function onpointerdown(event: PointerEvent): void {
-    if (!span || !extent || !canvas) return;
+    if (!span || !extent || !canvas || event.button !== 0) return;
     const start = span;
     const bounds = extent;
-    const scale = (start.to - start.from) / plotWidth();
     const target = canvas;
+    const rect = target.getBoundingClientRect();
+    const brushing = event.shiftKey || mode === 'zoom';
+    hover = null;
+    if (brushing) {
+      const startX = clampPlotX(event.clientX - rect.left);
+      brush = { x0: startX, x1: startX };
+      drag(event, target, {
+        move: (_dx, e) => {
+          const curX = clampPlotX(e.clientX - rect.left);
+          brush = { x0: startX, x1: curX };
+        },
+        end: (_dx, e) => {
+          const endX = clampPlotX(e.clientX - rect.left);
+          brush = null;
+          const lo = Math.min(startX, endX);
+          const hi = Math.max(startX, endX);
+          if (hi - lo < 2) return;
+          let t0 = timeAt(lo);
+          let t1 = timeAt(hi);
+          if (t1 - t0 < MIN_SPAN) {
+            const mid = (t0 + t1) / 2;
+            t0 = mid - MIN_SPAN / 2;
+            t1 = mid + MIN_SPAN / 2;
+          }
+          commit(clamp({ from: t0, to: t1 }, bounds));
+        },
+        click: (e) => {
+          brush = null;
+          const mark = hit(placed, e.clientX - rect.left, e.clientY - rect.top);
+          if (mark) pin(mark);
+        },
+        cancel: () => {
+          brush = null;
+        },
+      });
+      return;
+    }
+    const scale = (start.to - start.from) / plotWidth();
+    panning = true;
     drag(event, target, {
       move: (dx) => {
         span = pan(start, -dx * scale, bounds);
       },
-      end: (dx) => commit(pan(start, -dx * scale, bounds)),
+      end: (dx) => {
+        panning = false;
+        commit(pan(start, -dx * scale, bounds));
+      },
       click: (e) => {
-        const rect = target.getBoundingClientRect();
+        panning = false;
         const mark = hit(placed, e.clientX - rect.left, e.clientY - rect.top);
         if (mark) pin(mark);
       },
       cancel: () => {
+        panning = false;
         span = start;
       },
     });
+  }
+
+  function onpointermove(event: PointerEvent): void {
+    if (!span || !canvas || panning || brush) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    const pad = padLeft(width);
+    if (x < pad || x > width - PAD_R) {
+      hover = null;
+      return;
+    }
+    hover = { x, y, t: timeAt(x), mark: hit(placed, x, y) };
+  }
+
+  function ondblclick(event: MouseEvent): void {
+    if (!span || !extent || !canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    if (x < padLeft(width) || x > width - PAD_R) return;
+    commit(zoomAt(span, timeAt(x), 1 / 3, extent));
+  }
+
+  function stepPinned(delta: 1 | -1): void {
+    const list = chronological;
+    if (!list.length) return;
+    const index = pinned ? list.findIndex((m) => m.lane === pinned?.lane && m.uid === pinned?.uid && m.first === pinned?.first) : -1;
+    if (index < 0) pinned = delta === 1 ? list[0] : list[list.length - 1];
+    else pinned = list[(index + delta + list.length) % list.length];
   }
 
   function onkeydown(event: KeyboardEvent): void {
@@ -278,6 +424,9 @@
     else if (event.key === '+' || event.key === '=') zoomBy(1 / 1.5);
     else if (event.key === '-') zoomBy(1.5);
     else if (event.key === '0') everything();
+    else if (event.key === ']') stepPinned(1);
+    else if (event.key === '[') stepPinned(-1);
+    else if (event.key === 'Enter' && pinned) view.uid = pinned.uid;
     else if (event.key === 'Escape' && pinned && !event.defaultPrevented && pageTopLayer() === null) pinned = null;
     else return;
     event.preventDefault();
@@ -312,65 +461,117 @@
     shown: Placed[],
     pin: Mark | null,
     names: string[],
+    selection: { x0: number; x1: number } | null,
+    hovered: { x: number; y: number; t: number; mark: Placed | null } | null,
   ): void {
     if (!target || w <= 0 || !s) return;
     const ratio = window.devicePixelRatio || 1;
-    target.width = Math.round(w * ratio);
-    target.height = Math.round(h * ratio);
+    const pw = Math.round(w * ratio);
+    const ph = Math.round(h * ratio);
+    if (target.width !== pw || target.height !== ph) {
+      target.width = pw;
+      target.height = ph;
+    }
     const ctx = target.getContext('2d');
     if (!ctx) return;
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, w, h);
-    const style = getComputedStyle(target);
-    const ink = (name: string) => style.getPropertyValue(name).trim();
+    const palette = colors(target);
     const pad = padLeft(w);
     const plot = Math.max(1, w - pad - PAD_R);
-    const bottom = PAD_T + names.length * (LANE_H + LANE_GAP);
-    ctx.font = `12px ${ink('--sans') || 'sans-serif'}`;
+    const bottom = PAD_T + Math.max(1, names.length) * (LANE_H + LANE_GAP);
+    ctx.font = `12px ${palette.sans}`;
     ctx.textBaseline = 'middle';
+    const nextLabelKey = `${pad}\u0000${paint}\u0000${names.join('\u0001')}`;
+    if (nextLabelKey !== labelCacheKey) {
+      labelCacheKey = nextLabelKey;
+      labelCache.clear();
+      for (const lane of names) labelCache.set(lane, trim(ctx, laneLabel(lane), pad - 16));
+    }
     names.forEach((lane, i) => {
       const y = PAD_T + i * (LANE_H + LANE_GAP);
       if (i % 2 === 0) {
-        ctx.fillStyle = ink('--rule');
+        ctx.fillStyle = palette.rule;
         ctx.globalAlpha = 0.35;
         ctx.fillRect(pad, y, plot, LANE_H);
         ctx.globalAlpha = 1;
       }
-      ctx.fillStyle = ink('--ink-2');
+      ctx.fillStyle = lane ? palette.ink : palette.ink2;
       ctx.textAlign = 'right';
-      ctx.fillText(trim(ctx, laneLabel(lane), pad - 16), pad - 10, y + LANE_H / 2);
+      ctx.fillText(labelCache.get(lane) ?? laneLabel(lane), pad - 10, y + LANE_H / 2);
     });
-    const width = s.to - s.from;
+    const spanWidth = s.to - s.from;
     ctx.textAlign = 'center';
-    ctx.strokeStyle = ink('--rule');
+    ctx.strokeStyle = palette.rule;
     ctx.lineWidth = 1;
     let labelEnd = -Infinity;
-    for (const t of ticks(s)) {
-      const x = Math.round(pad + ((t - s.from) / width) * plot) + 0.5;
+    const tickList = ticks(s);
+    for (let i = 0; i < tickList.length; i++) {
+      const t = tickList[i];
+      const x = Math.round(pad + ((t - s.from) / spanWidth) * plot) + 0.5;
       ctx.beginPath();
       ctx.moveTo(x, PAD_T);
       ctx.lineTo(x, bottom);
       ctx.stroke();
       // On a narrow canvas the gridlines stay but a label that would touch its neighbour is left out.
-      const label = formatTick(t, width, s);
+      const label = formatTick(t, spanWidth, s, i === 0);
       const half = ctx.measureText(label).width / 2;
       if (x - half < labelEnd + 8 || x + half > w) continue;
       labelEnd = x + half;
-      ctx.fillStyle = ink('--ink-2');
+      ctx.fillStyle = palette.ink2;
       ctx.fillText(label, x, bottom + 13);
     }
-    // Overplotted on purpose: in a busy lane the pile of marks is the signal.
+    if (selection) {
+      const x0 = Math.min(selection.x0, selection.x1);
+      const x1 = Math.max(selection.x0, selection.x1);
+      ctx.fillStyle = palette.signal;
+      ctx.globalAlpha = 0.14;
+      ctx.fillRect(x0, PAD_T, Math.max(1, x1 - x0), bottom - PAD_T);
+      ctx.globalAlpha = 1;
+      ctx.fillRect(x0, PAD_T, 1, bottom - PAD_T);
+      ctx.fillRect(Math.max(x0, x1 - 1), PAD_T, 1, bottom - PAD_T);
+    }
+    // Sorted ascending by severity in place(): in dense bursts Critical/High paint on top.
     for (const mark of shown) {
-      ctx.fillStyle = ink(levelVar(mark.lvl));
+      ctx.fillStyle = palette.levels.get(mark.lvl) ?? palette.levels.get(-1) ?? palette.ink;
       ctx.globalAlpha = 0.85;
       ctx.beginPath();
       ctx.arc(mark.x, mark.y, mark.r, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.globalAlpha = 1;
+    if (hovered && !selection) {
+      const cx = Math.round(hovered.x) + 0.5;
+      ctx.strokeStyle = palette.ink2;
+      ctx.globalAlpha = 0.45;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx, PAD_T);
+      ctx.lineTo(cx, bottom);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      const tag = `${isoTime(hovered.t, false)} UTC`;
+      const tw = ctx.measureText(tag).width + 10;
+      const th = 18;
+      const tx = Math.min(w - PAD_R - tw, Math.max(pad, cx - tw / 2));
+      ctx.fillStyle = palette.paper;
+      ctx.strokeStyle = palette.rule;
+      ctx.fillRect(tx, PAD_T + 2, tw, th);
+      ctx.strokeRect(tx + 0.5, PAD_T + 2.5, tw - 1, th - 1);
+      ctx.fillStyle = palette.ink;
+      ctx.textAlign = 'left';
+      ctx.fillText(tag, tx + 5, PAD_T + 2 + th / 2);
+      if (hovered.mark) {
+        ctx.strokeStyle = palette.ink;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(hovered.mark.x, hovered.mark.y, hovered.mark.r + 3, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
     const ringed = pin ? shown.find((mark) => mark.lane === pin.lane && mark.uid === pin.uid) : undefined;
     if (ringed) {
-      ctx.strokeStyle = ink('--signal');
+      ctx.strokeStyle = palette.signal;
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(ringed.x, ringed.y, ringed.r + 3, 0, Math.PI * 2);
@@ -382,12 +583,21 @@
 <main class="timeline" aria-busy={pending}>
   <header class="bar">
     <h1 tabindex="-1">Timeline</h1>
+    {#if span}
+      <span class="window">{isoTime(span.from, false)} – {isoTime(span.to, false)} UTC ({formatSpanDuration(span.to - span.from)})</span>
+    {/if}
     <div class="controls">
+      <div class="mode-group" role="group" aria-label="Drag mode">
+        <button type="button" aria-pressed={mode === 'pan'} onclick={() => (mode = 'pan')}>Pan</button>
+        <button type="button" aria-pressed={mode === 'zoom'} onclick={() => (mode = 'zoom')}>Zoom</button>
+      </div>
       <button type="button" onclick={() => zoomBy(1 / 1.5)}>Zoom in</button>
       <button type="button" onclick={() => zoomBy(1.5)}>Zoom out</button>
       <button type="button" onclick={everything}>Show everything</button>
+      <button type="button" aria-pressed={hideEmpty} onclick={() => (hideEmpty = !hideEmpty)}>Hide empty lanes</button>
+      <button type="button" disabled={!span} onclick={openWindowInExplore}>Open window in Explore</button>
     </div>
-    <p class="note">Ctrl or ⌘ with the wheel zooms; drag to move. A mark holds the events detected under one tactic within a few pixels of time{filtered ? ', under the current filters' : ''}.</p>
+    <p class="note">Drag to {mode === 'zoom' ? 'brush-zoom' : 'pan'}, Shift+drag to zoom, double-click or Ctrl/⌘+wheel to zoom, [ and ] step marks, Enter opens one{filtered ? ' (filtered)' : ''}.</p>
   </header>
   <output id="timeline-marks" hidden data-count={pending ? '' : placed.length} data-from={pending || !marks ? '' : marks.from} data-to={pending || !marks ? '' : marks.to}></output>
   {#if failure}
@@ -404,18 +614,55 @@
       <canvas
         id="timeline-canvas"
         bind:this={canvas}
+        class:pointer={hover?.mark !== null && hover?.mark !== undefined && !panning && !brush}
+        class:grabbing={panning}
+        class:zoom-mode={mode === 'zoom' || brush !== null}
         role="application"
         aria-roledescription="timeline"
         tabindex="0"
         style:height={`${canvasHeight}px`}
-        aria-label="Detections over time, one lane per ATT&CK tactic. Left and right arrows move, plus and minus zoom, 0 shows everything. Click a mark to open its earliest event."
+        aria-label="Detections over time, one lane per ATT&CK tactic. Left and right arrows move, plus and minus zoom, 0 shows everything, bracket keys step marks, Enter opens the pinned mark."
         {onpointerdown}
+        {onpointermove}
+        onpointerleave={() => (hover = null)}
+        {ondblclick}
         {onkeydown}
       ></canvas>
+      {#if width > 0 && span}
+        {@const gutter = padLeft(width)}
+        {#each laneList as lane, i (lane)}
+          {#if lane}
+            <button type="button" class="lane-hit"
+              style:top={`${12 + PAD_T + i * (LANE_H + LANE_GAP)}px`}
+              style:left="16px"
+              style:width={`${Math.max(1, gutter - 6)}px`}
+              style:height={`${LANE_H}px`}
+              aria-label={`Filter by tactic ${laneLabel(lane)}`}
+              title={`Filter by ${laneLabel(lane)}`}
+              onclick={() => filterLane(lane)}></button>
+          {/if}
+        {/each}
+      {/if}
+      {#if hover?.mark && !panning && !brush}
+        {@const hm = hover.mark}
+        {@const rightSide = hover.x > width / 2}
+        <div class="tip"
+          style:top={`${Math.max(8, Math.min(canvasHeight - 64, hover.y - 12))}px`}
+          style:left={rightSide ? undefined : `${Math.min(width - 20, hover.x + 14)}px`}
+          style:right={rightSide ? `${Math.max(16, width - hover.x + 14)}px` : undefined}>
+          <strong>{laneLabel(hm.lane)}</strong>
+          <span class="tip-sev"><i style:background={levelInk(hm.lvl)}></i>{levelName(hm.lvl) ?? 'unknown'} · {formatCount(hm.n)} {hm.n === 1 ? 'event' : 'events'}</span>
+          <span class="tip-time">{isoTime(hm.first)} – {isoTime(hm.last)} UTC</span>
+        </div>
+      {/if}
     </div>
     <p class="key dims" aria-busy={pending}>
-      Mark colour is the highest detection level:
-      {#each LEVELS as level, rank (level)}<span class="swatch"><i style:background={levelInk(rank)}></i>{level}</span>{/each}
+      Highest detection level (click to filter):
+      {#each LEVELS as level, rank (level)}
+        <button type="button" class="swatch filter-swatch" aria-pressed={activeLevel === level} onclick={() => toggleLevel(level)}>
+          <i style:background={levelInk(rank)}></i>{level}
+        </button>
+      {/each}
       {#if marks?.rows.some((mark) => mark.lvl === -1)}<span class="swatch"><i style:background={levelInk(-1)}></i>unknown</span>{/if}
     </p>
     {#if timeless}
@@ -446,6 +693,7 @@
                   {#each group.marks as mark (`${mark.lane}:${mark.b}`)}
                     <li>
                       <button type="button" class="mark" onclick={() => pin(mark)}>
+                        <span class="list-swatch" aria-hidden="true" style:background={levelInk(mark.lvl)}></span>
                         {isoTime(mark.first)} to {isoTime(mark.last)} UTC, {formatCount(mark.n)} {mark.n === 1 ? 'event' : 'events'}, highest level {levelName(mark.lvl) ?? 'unknown'}
                       </button>
                       {#if mark.n > 1 && mark.lane}<button type="button" class="show" onclick={() => showAll(mark)}>Show in Explore</button>{/if}
@@ -466,12 +714,28 @@
   .timeline { min-height: 0; overflow: auto; background: var(--paper); }
   .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 16px; background: var(--panel); border-bottom: 1px solid var(--rule); }
   h1 { margin: 0; font-size: var(--t-18); }
-  .controls { display: flex; gap: 6px; }
-  .controls button, .pinned button, .again { min-height: 28px; background: none; border: 1px solid var(--rule); border-radius: var(--radius); padding: 3px 10px; cursor: pointer; }
+  .window { font: 400 var(--t-12) / 1.4 var(--mono); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .mode-group { display: inline-flex; }
+  .mode-group button:first-child { border-radius: var(--radius) 0 0 var(--radius); }
+  .mode-group button:last-child { border-radius: 0 var(--radius) var(--radius) 0; margin-left: -1px; }
+  .controls button, .pinned button, .again { min-height: 28px; background: none; border: 1px solid var(--rule); border-radius: var(--radius); padding: 3px 10px; cursor: pointer; font-size: var(--t-13); }
+  .controls button:disabled { opacity: 0.5; cursor: default; }
+  .controls button[aria-pressed='true'] { position: relative; z-index: 1; border-color: var(--signal); color: var(--signal); }
   .plot { position: relative; padding: 12px 16px; }
   /* Over the empty lanes, which keep their height for the marks to come. */
   .waiting { position: absolute; top: 12px; left: 16px; right: 16px; padding: 8px 12px; background: var(--paper); }
   canvas { display: block; width: 100%; cursor: grab; touch-action: pan-y; }
+  canvas.zoom-mode { cursor: crosshair; }
+  canvas.grabbing { cursor: grabbing; }
+  canvas.pointer { cursor: pointer; }
+  .lane-hit { position: absolute; padding: 0; background: transparent; border: 0; border-radius: var(--radius); cursor: pointer; }
+  .lane-hit:hover { background: color-mix(in srgb, var(--signal) 10%, transparent); }
+  .tip { position: absolute; z-index: 5; display: grid; gap: 2px; max-width: 24rem; padding: 6px 10px; background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius); box-shadow: 0 4px 14px rgb(0 0 0 / 0.16); font-size: var(--t-12); pointer-events: none; }
+  .tip strong { font-size: var(--t-13); }
+  .tip-sev { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); }
+  .tip-sev i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
+  .tip-time { font-family: var(--mono); color: var(--ink-2); white-space: nowrap; }
   .stale { opacity: 0.5; transition: opacity var(--motion); }
   .note { margin: 0; color: var(--ink-2); font-size: var(--t-13); }
   .pad { margin: 12px 16px; }
@@ -482,12 +746,16 @@
   .key { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0 16px 8px; font-size: var(--t-12); color: var(--ink-2); }
   .swatch { display: inline-flex; align-items: center; gap: 4px; }
   .swatch i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
+  .filter-swatch { background: none; border: 1px solid transparent; border-radius: var(--radius); padding: 1px 6px; min-height: 22px; cursor: pointer; color: var(--ink-2); font-size: var(--t-12); }
+  .filter-swatch:hover { border-color: var(--rule); color: var(--ink); }
+  .filter-swatch[aria-pressed='true'] { border-color: var(--signal); color: var(--signal); font-weight: 600; }
   .list { margin: 0 16px 12px; font-size: var(--t-13); }
   .toggle { min-height: 28px; background: none; border: 1px solid var(--rule); border-radius: var(--radius); padding: 3px 10px; cursor: pointer; }
   .list h2 { margin: 12px 0 4px; font-size: var(--t-13); font-weight: 600; }
   .list ul { margin: 0; padding: 0; list-style: none; }
   .list li { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--rule); }
-  .mark { flex: 1; min-width: 0; min-height: 28px; text-align: left; background: none; border: 0; padding: 3px 4px; cursor: pointer; font-variant-numeric: tabular-nums; }
+  .mark { display: inline-flex; align-items: center; gap: 8px; flex: 1; min-width: 0; min-height: 28px; text-align: left; background: none; border: 0; padding: 3px 4px; cursor: pointer; font-variant-numeric: tabular-nums; }
+  .list-swatch { flex: none; display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
   .show { flex: none; min-height: 24px; background: none; border: 1px solid var(--rule); border-radius: var(--radius); padding: 1px 8px; font-size: var(--t-12); cursor: pointer; }
   .failure { color: var(--danger); margin: 12px 16px; }
 </style>
