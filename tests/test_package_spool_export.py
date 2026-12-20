@@ -351,21 +351,27 @@ class TestUsableCpus:
         ("unexpected\n", None),
     ])
     def test_a_cgroup_quota_counts_whole_cpus(self, tmp_path, monkeypatch, quota, cpus):
+        from zircolite import utils
+
         path = tmp_path / "cpu.max"
         path.write_text(quota)
-        monkeypatch.setattr(package_spool, "CGROUP_CPU_MAX", path)
+        monkeypatch.setattr(utils, "CGROUP_CPU_MAX", path)
 
-        assert package_spool._cgroup_cpus() == cpus
+        assert utils._cgroup_cpus() == cpus
 
     def test_no_cgroup_file_means_no_quota(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(package_spool, "CGROUP_CPU_MAX", tmp_path / "missing")
+        from zircolite import utils
 
-        assert package_spool._cgroup_cpus() is None
+        monkeypatch.setattr(utils, "CGROUP_CPU_MAX", tmp_path / "missing")
+
+        assert utils._cgroup_cpus() is None
 
     def test_a_quota_caps_the_cpu_count(self, tmp_path, monkeypatch):
+        from zircolite import utils
+
         path = tmp_path / "cpu.max"
         path.write_text("100000 100000\n")
-        monkeypatch.setattr(package_spool, "CGROUP_CPU_MAX", path)
+        monkeypatch.setattr(utils, "CGROUP_CPU_MAX", path)
 
         assert package_spool._usable_cpus() == 1
 
@@ -597,4 +603,74 @@ class TestParallelCopy:
         written = {str(path) for path in Path(spool.directory).iterdir()}
         assert written and set(writer.record.event_files) == written
         writer.discard()
+        assert list(Path(spool.directory).iterdir()) == []
+
+    def test_shutdown_interrupts_parallel_copy(self, spool, parallel, tmp_path):
+        from zircolite import shutdown
+
+        connection = make_logs([{"A": str(n)} for n in range(100)], path=tmp_path / "w.db")
+        writer = spool.open_part(0, ["x"])
+        shutdown.request_shutdown()
+        try:
+            with pytest.raises(PackageError, match="interrupted"):
+                writer.export_events(connection)
+        finally:
+            shutdown.reset_shutdown_state()
+            writer.discard()
+        assert list(Path(spool.directory).iterdir()) == []
+
+
+class TestViewHysteresisAndShutdown:
+    def test_view_grows_monotonically_and_only_shrinks_after_consecutive_unused_batches(self, spool, monkeypatch):
+        monkeypatch.setattr(package_spool, "FETCH_ROWS", 4)
+        built_widths: list[int] = []
+        real_view = package_spool._View
+
+        class RecordingView(real_view):
+            __slots__ = ()
+
+            def __init__(self, layout, indexes=None):
+                super().__init__(layout, indexes)
+                if indexes is not None:
+                    built_widths.append(len(indexes))
+
+        monkeypatch.setattr(package_spool, "_View", RecordingView)
+        columns = ["A", *[f"R{i}" for i in range(40)], "NeverUsed"]
+        # Batch 1 (whole): fills A + R0..R34 (35 cols).
+        # Batch 2 (narrow 35): fills A only (34 unused, stale=1 -> NO shrink).
+        # Batch 3 (narrow 35): fills A + R35 (reread=1 -> grows to 36 cols, stale=0).
+        # Batch 4 (narrow 36): fills A only (35 unused, stale=1 -> NO shrink).
+        # Batch 5 (narrow 36): fills A only (35 unused, stale=2 -> SHRINKS to 1 col!).
+        rows = [
+            {"A": "0", **{f"R{i}": "x" for i in range(35)}},
+            {"A": "1"}, {"A": "2"}, {"A": "3"},
+            *[{"A": str(i)} for i in range(4, 8)],
+            {"A": "8", "R35": "rare"}, {"A": "9"}, {"A": "10"}, {"A": "11"},
+            *[{"A": str(i)} for i in range(12, 16)],
+            *[{"A": str(i)} for i in range(16, 20)],
+            *[{"A": str(i)} for i in range(20, 24)],
+        ]
+        connection = make_logs(rows, columns=columns)
+
+        writer = export(spool, connection)
+
+        assert_same_as_reference(writer.record, connection)
+        assert built_widths == [36, 37, 1]
+
+    def test_shutdown_interrupts_serial_copy_between_batches(self, spool, monkeypatch):
+        from zircolite import shutdown
+
+        monkeypatch.setattr(package_spool, "FETCH_ROWS", 2)
+        connection = make_logs([{"A": str(n)} for n in range(10)])
+        writer = spool.open_part(0, ["x"])
+
+        def stop_after_first(done, total):
+            shutdown.request_shutdown()
+
+        try:
+            with pytest.raises(PackageError, match="interrupted"):
+                writer.export_events(connection, progress=stop_after_first)
+        finally:
+            shutdown.reset_shutdown_state()
+            writer.discard()
         assert list(Path(spool.directory).iterdir()) == []

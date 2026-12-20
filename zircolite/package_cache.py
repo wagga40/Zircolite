@@ -41,6 +41,13 @@ def _write_static(path: Path, entries: dict[str, bytes]) -> None:
             archive.writestr(name, payload)
 
 
+def _mtime_ns(path: Path) -> int:
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
 def _publish(source: Path, target: Path) -> None:
     """Publish a complete ZIP; competing exports can safely replace the same key."""
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -51,7 +58,7 @@ def _publish(source: Path, target: Path) -> None:
             with source.open("rb") as incoming:
                 shutil.copyfileobj(incoming, handle)
         os.replace(staging, target)
-        versions = sorted(target.parent.glob("*.zip"), key=lambda path: path.stat().st_mtime_ns, reverse=True)
+        versions = sorted(target.parent.glob("*.zip"), key=_mtime_ns, reverse=True)
         others = [path for path in versions if path != target]
         for old in others[1:]:
             with suppress(OSError):

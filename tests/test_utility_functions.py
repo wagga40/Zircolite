@@ -1071,3 +1071,34 @@ class TestUsableCpusAndInputSizeCache:
             zf.writestr("events.json", "y" * 8192)
         assert utils.estimate_input_size(archive) >= 8192
         assert calls == 2
+
+
+class TestParseTimestampParity:
+    @pytest.mark.parametrize(("raw", "expected"), [
+        ("2024-06-15T10:30:00.1234567Z", "2024-06-15T10:30:00.123456+00:00"),
+        ("2024-06-15T10:30:00.123456789Z", "2024-06-15T10:30:00.123456+00:00"),
+        ("2024-06-15T10:30:00.Z", "2024-06-15T10:30:00+00:00"),
+        ("2024-06-15T10:30:00z", "2024-06-15T10:30:00+00:00"),
+        ("2024-06-15T10:30:00", "2024-06-15T10:30:00+00:00"),
+        ("2024-06-15T12:30:00+02:00", "2024-06-15T10:30:00+00:00"),
+        ("2024-06-15T10:30:00.1234567+02:00", "2024-06-15T08:30:00.123456+00:00"),
+        ("2024-06-15 10:30:00", "2024-06-15T10:30:00+00:00"),
+        ("2024-06-15 10:30:00.5Z", "2024-06-15T10:30:00.500000+00:00"),
+        (" 2024-06-15T10:30:00Z ", "2024-06-15T10:30:00+00:00"),
+        ("2024-06-15", "2024-06-15T00:00:00+00:00"),
+        ("1970-01-01T00:00:00Z", "1970-01-01T00:00:00+00:00"),
+        ("1969-12-31T23:59:59.999999Z", "1969-12-31T23:59:59.999999+00:00"),
+        ("20240615", None),
+        ("not-a-timestamp", None),
+    ])
+    def test_fast_path_matches_expected_utc_datetime(self, raw, expected):
+        from datetime import UTC, datetime
+
+        from zircolite.utils import parse_timestamp
+
+        parsed = parse_timestamp(raw)
+        if expected is None:
+            assert parsed is None
+        else:
+            assert parsed == datetime.fromisoformat(expected)
+            assert parsed.tzinfo is UTC

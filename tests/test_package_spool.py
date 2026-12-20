@@ -253,6 +253,31 @@ class TestTime:
         with pytest.raises(PackageError):
             time_microseconds("1", "fortnights")
 
+    @pytest.mark.parametrize("value", [
+        "2024-06-15T10:30:00.123456Z",
+        "2024-06-15T10:30:00.1234567Z",
+        "2024-06-15T10:30:00.123456789Z",
+        "2024-06-15T10:30:00.Z",
+        "2024-06-15T10:30:00z",
+        "2024-06-15T10:30:00",
+        "2024-06-15T12:30:00+02:00",
+        "2024-06-15 10:30:00.123Z",
+        "1970-01-01T00:00:00Z",
+        "1969-12-31T23:59:59.999999Z",
+        "1969-12-31T23:59:59.000001Z",
+        "20240615",
+        "2024-06-15T10:30:00.123+02Z",
+        "2024-06-15T10:30:00.123456xZ",
+    ])
+    def test_iso_microseconds_matches_datetime_difference(self, value):
+        from datetime import timedelta
+
+        from zircolite.utils import parse_timestamp
+
+        moment = parse_timestamp(value)
+        expected = None if moment is None else (moment - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(microseconds=1)
+        assert time_microseconds(value, "iso") == expected
+
 
 class TestRefusals:
     def test_a_field_using_the_reserved_prefix_is_refused(self, spool):

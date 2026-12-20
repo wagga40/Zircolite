@@ -140,3 +140,27 @@ def test_concurrent_cache_publication_produces_complete_packages(bundle):
     assert members(outputs[0]) == members(outputs[1])
     assert len(list((cache / "package-assets").glob("*.zip"))) == 1
     assert len(list((cache / "package-assets").iterdir())) == 1
+
+
+def test_publish_survives_concurrent_stat_oserror(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from zircolite import package_cache
+
+    cache_dir = tmp_path / "package-assets"
+    cache_dir.mkdir()
+    stale = cache_dir / "old.zip"
+    stale.write_bytes(b"old")
+    source = tmp_path / "source.zip"
+    source.write_bytes(b"new")
+    target = cache_dir / "new.zip"
+    real_stat = Path.stat
+
+    def vanishing_stat(self, *args, **kwargs):
+        if self == stale:
+            raise FileNotFoundError("removed by another process")
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", vanishing_stat)
+    package_cache._publish(source, target)
+    assert target.read_bytes() == b"new"

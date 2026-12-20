@@ -8,13 +8,18 @@ every browser allows.
 """
 
 import base64
+import contextlib
 import hashlib
 import logging
 import os
 import sys
 import threading
+import time
 import zipfile
+import zlib
+from collections import deque
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -41,7 +46,8 @@ from .package_spool import (
     rule_key,
 )
 from .progress import Reporter
-from .utils import cgroup_memory, random_suffix
+from .shutdown import is_shutdown_requested
+from .utils import cgroup_memory, random_suffix, usable_cpus
 
 PACKAGE_FORMAT = 1
 DATA_TABLES = ("events", "rules", "hits", "alerts", "alert_events")
@@ -223,7 +229,7 @@ def _duckdb_settings() -> dict[str, Any]:
     of 386 columns took 31 s under 3 GB, spilling 5.5 GiB, and 13 s under 12 GB.
     """
     settings = dict(DUCKDB_SETTINGS)
-    cpus = os.cpu_count() or 1
+    cpus = usable_cpus()
     try:
         available: int | None = psutil.virtual_memory().available
     except (OSError, psutil.Error):
@@ -244,30 +250,45 @@ def _watched(connection: duckdb.DuckDBPyConnection, report: Reporter | None, lab
     """Report how far duckdb is through the statements run inside, from a second thread.
 
     ``query_progress`` answers -1 until duckdb has an estimate, so the step
-    shows without a bar until then.
+    shows without a bar until then. Also polls shutdown so Ctrl+C interrupts
+    running DuckDB queries promptly.
     """
-    if report is None:
-        yield
-        return
-    report(label)
+    if is_shutdown_requested():
+        raise PackageError("interrupted")
+    if report is not None:
+        report(label)
     stop = threading.Event()
+    interrupted = False
 
     def poll() -> None:
+        nonlocal interrupted
         while not stop.wait(0.2):
-            try:
-                value = connection.query_progress()
-            except duckdb.Error:
+            if is_shutdown_requested():
+                interrupted = True
+                with contextlib.suppress(duckdb.Error):
+                    connection.interrupt()
                 return
-            if value >= 0:
-                report(label, int(value * 10), 1000)
+            if report is not None:
+                try:
+                    value = connection.query_progress()
+                except duckdb.Error:
+                    return
+                if value >= 0:
+                    report(label, int(value * 10), 1000)
 
     watcher = threading.Thread(target=poll, name="zircolite-package-progress", daemon=True)
     watcher.start()
     try:
         yield
+    except duckdb.InterruptException as exc:
+        if interrupted or is_shutdown_requested():
+            raise PackageError("interrupted") from exc
+        raise
     finally:
         stop.set()
         watcher.join()
+    if interrupted or is_shutdown_requested():
+        raise PackageError("interrupted")
 
 
 def _copy(connection: duckdb.DuckDBPyConnection, query: str, target: Path,
@@ -314,7 +335,12 @@ def write_explore(connection: duckdb.DuckDBPyConnection, work: Path, events: Pat
     fields = ["_zl_uid", "_zl_time", *(sql_identifier(c.name) for c in columns if c.key in pivots)]
     query = (f"SELECT {', '.join(fields)} FROM read_parquet({sql_string(str(events))}) "  # noqa: S608 -- quoted names and path
              "ORDER BY _zl_time ASC NULLS LAST, _zl_uid ASC")
-    return _copy(connection, query, work / "explore.parquet", group_size)
+    connection.execute("SET preserve_insertion_order = false")
+    try:
+        return _copy(connection, query, work / "explore.parquet", group_size)
+    finally:
+        with contextlib.suppress(duckdb.Error):
+            connection.execute("SET preserve_insertion_order = true")
 
 
 def write_text(connection: duckdb.DuckDBPyConnection, work: Path, events: Path, columns: list[Column], *,
@@ -327,7 +353,11 @@ def write_text(connection: duckdb.DuckDBPyConnection, work: Path, events: Path, 
     viewer's own scan does.
     """
     target = work / "text.parquet"
-    values = ", ".join(f"CAST({sql_identifier(column.name)} AS VARCHAR)" for column in columns)
+    values = ", ".join(
+        sql_identifier(column.name) if column.sql_type == "VARCHAR"
+        else f"CAST({sql_identifier(column.name)} AS VARCHAR)"
+        for column in columns
+    )
     text = f"lower(concat_ws(chr(31), {values}))" if values else "''"
     query = f"SELECT _zl_uid, {text} AS _zl_text FROM read_parquet({sql_string(str(events))})"  # noqa: S608 -- names and paths are quoted by sql_identifier/sql_string
     return _copy(connection, query, target, group_size)
@@ -391,7 +421,12 @@ def write_hits(connection: duckdb.DuckDBPyConnection, work: Path, parts: list[Pa
               f"columns = {_struct(HIT_SPOOL_COLUMNS)})")
     # A correlation's evidence and the rule's own match can name one event twice.
     query = f"SELECT DISTINCT rule_idx, CAST(part AS BIGINT) * {UID_FACTOR} + rid AS _zl_uid FROM {source} ORDER BY rule_idx, _zl_uid"  # noqa: S608 -- names and paths are quoted by sql_identifier/sql_string
-    return _copy(connection, query, target, group_size)
+    connection.execute("SET preserve_insertion_order = false")
+    try:
+        return _copy(connection, query, target, group_size)
+    finally:
+        with contextlib.suppress(duckdb.Error):
+            connection.execute("SET preserve_insertion_order = true")
 
 
 def write_alerts(connection: duckdb.DuckDBPyConnection, work: Path, parts: list[PartRecord], *,
@@ -536,10 +571,189 @@ def find_viewer() -> Viewer:
     return Viewer(descriptor.parent, str(meta.get("version", "")), copy, wrap)
 
 
+def _archive_date_time() -> tuple[int, int, int, int, int, int]:
+    source_date_epoch = os.environ.get("SOURCE_DATE_EPOCH")
+    if source_date_epoch:
+        return time.gmtime(int(source_date_epoch))[:6]
+    return time.localtime(time.time())[:6]
+
+
+def _chunk_payload(label: bytes, index: int, block: bytes) -> bytes:
+    return b"".join((b"__zircolite.chunk(", label, b",", str(index).encode(), b',"', base64.b64encode(block), b'");\n'))
+
+
+def _compress_chunk(label: bytes, index: int, block: bytes, level: int) -> tuple[int, int, bytes]:
+    payload = _chunk_payload(label, index, block)
+    compressor = zlib.compressobj(level, zlib.DEFLATED, -zlib.MAX_WBITS)
+    compressed = compressor.compress(payload) + compressor.flush()
+    crc = zlib.crc32(payload) & 0xFFFFFFFF
+    return len(payload), crc, compressed
+
+
+def _zip_info_for_raw(
+    archive: zipfile.ZipFile,
+    entry: str,
+    *,
+    file_size: int,
+    compress_size: int,
+    crc: int,
+    header_offset: int,
+    date_time: tuple[int, int, int, int, int, int] | None = None,
+) -> tuple[zipfile.ZipInfo, bool]:
+    zinfo = zipfile.ZipInfo(entry)._for_archive(archive)  # type: ignore[attr-defined]
+    if date_time is not None:
+        zinfo.date_time = date_time
+    zinfo.flag_bits &= 0x800
+    zinfo.compress_type = zipfile.ZIP_DEFLATED
+    zinfo.compress_level = archive.compresslevel
+    zinfo.file_size = file_size
+    zinfo.compress_size = compress_size
+    zinfo.CRC = crc
+    zinfo.header_offset = header_offset
+    local_zip64 = (
+        file_size >= zipfile.ZIP64_LIMIT
+        or compress_size >= zipfile.ZIP64_LIMIT
+        or header_offset >= zipfile.ZIP64_LIMIT
+    )
+    return zinfo, local_zip64
+
+
+def _write_raw_deflate_entry(
+    archive: zipfile.ZipFile,
+    entry: str,
+    file_size: int,
+    crc: int,
+    compressed: bytes,
+    *,
+    date_time: tuple[int, int, int, int, int, int] | None = None,
+) -> zipfile.ZipInfo:
+    fp = archive.fp
+    if fp is None:
+        raise ValueError("Attempt to write to ZIP archive that was already closed")
+    if archive._writing:  # type: ignore[attr-defined]
+        raise ValueError("Can't write to ZIP archive while an open writing handle exists.")
+    with archive._lock:  # type: ignore[attr-defined]
+        if archive._seekable:  # type: ignore[attr-defined]
+            fp.seek(archive.start_dir)
+        header_offset = fp.tell()
+        zinfo, local_zip64 = _zip_info_for_raw(
+            archive,
+            entry,
+            file_size=file_size,
+            compress_size=len(compressed),
+            crc=crc,
+            header_offset=header_offset,
+            date_time=date_time,
+        )
+        archive._writecheck(zinfo)  # type: ignore[attr-defined]
+        archive._didModify = True  # type: ignore[attr-defined]
+        fp.write(zinfo.FileHeader(local_zip64))
+        fp.write(compressed)
+        archive.start_dir = fp.tell()
+        archive.filelist.append(zinfo)
+        archive.NameToInfo[zinfo.filename] = zinfo
+        return zinfo
+
+
+def _wrap_sequential(
+    archive: zipfile.ZipFile,
+    source: Path,
+    name: str,
+    folder: str,
+    kind: str,
+    level: int,
+    date_time: tuple[int, int, int, int, int, int],
+    wrote: Callable[[int], None] | None,
+) -> dict[str, Any]:
+    digest = hashlib.sha256()
+    chunks: list[str] = []
+    size = 0
+    label = orjson.dumps(name)
+    with open(source, "rb") as handle:
+        while block := handle.read(CHUNK_BYTES):
+            if is_shutdown_requested():
+                raise PackageError("interrupted")
+            index = len(chunks)
+            entry = f"{folder}/{name}.{index:04d}.js"
+            payload_size, crc, compressed = _compress_chunk(label, index, block, level)
+            _write_raw_deflate_entry(archive, entry, payload_size, crc, compressed, date_time=date_time)
+            chunks.append(entry)
+            digest.update(block)
+            size += len(block)
+            if wrote is not None:
+                wrote(len(block))
+    return {"name": name, "kind": kind, "bytes": size, "sha256": digest.hexdigest(), "chunks": chunks}
+
+
+def _wrap_parallel(
+    archive: zipfile.ZipFile,
+    source: Path,
+    name: str,
+    folder: str,
+    kind: str,
+    level: int,
+    max_workers: int,
+    date_time: tuple[int, int, int, int, int, int],
+    wrote: Callable[[int], None] | None,
+) -> dict[str, Any]:
+    digest = hashlib.sha256()
+    chunks: list[str] = []
+    size = 0
+    label = orjson.dumps(name)
+    window = max_workers * 2
+    pending: deque[tuple[str, int, Future[tuple[int, int, bytes]]]] = deque()
+    with open(source, "rb") as handle, ThreadPoolExecutor(max_workers=max_workers) as pool:
+        next_index = 0
+        eof = False
+
+        def submit_until_full() -> None:
+            nonlocal next_index, eof
+            while not eof and len(pending) < window:
+                if is_shutdown_requested():
+                    raise PackageError("interrupted")
+                block = handle.read(CHUNK_BYTES)
+                if not block:
+                    eof = True
+                    return
+                index = next_index
+                next_index += 1
+                entry = f"{folder}/{name}.{index:04d}.js"
+                digest.update(block)
+                pending.append((entry, len(block), pool.submit(_compress_chunk, label, index, block, level)))
+
+        try:
+            submit_until_full()
+            while pending:
+                if is_shutdown_requested():
+                    raise PackageError("interrupted")
+                entry, raw_len, future = pending.popleft()
+                payload_size, crc, compressed = future.result()
+                _write_raw_deflate_entry(archive, entry, payload_size, crc, compressed, date_time=date_time)
+                chunks.append(entry)
+                size += raw_len
+                if wrote is not None:
+                    wrote(raw_len)
+                submit_until_full()
+        except BaseException:
+            for _, _, future in pending:
+                future.cancel()
+            raise
+    return {"name": name, "kind": kind, "bytes": size, "sha256": digest.hexdigest(), "chunks": chunks}
+
+
 def _wrap(archive: zipfile.ZipFile, source: Path, name: str, folder: str, kind: str,
           wrote: Callable[[int], None] | None = None) -> dict[str, Any]:
     """Write ``source`` into the archive as ``__zircolite.chunk`` scripts."""
-    return _write_wrapped(source, name, folder, kind, archive.writestr, wrote)
+    file_size = source.stat().st_size
+    if file_size == 0:
+        return {"name": name, "kind": kind, "bytes": 0, "sha256": hashlib.sha256().hexdigest(), "chunks": []}
+    total_chunks = (file_size + CHUNK_BYTES - 1) // CHUNK_BYTES
+    max_workers = min(4, usable_cpus())
+    level = DATA_ZIP_LEVEL if archive.compresslevel is None else archive.compresslevel
+    date_time = _archive_date_time()
+    if total_chunks <= 1 or max_workers <= 1:
+        return _wrap_sequential(archive, source, name, folder, kind, level, date_time, wrote)
+    return _wrap_parallel(archive, source, name, folder, kind, level, max_workers, date_time, wrote)
 
 
 def _write_wrapped(source: Path, name: str, folder: str, kind: str,
@@ -551,9 +765,11 @@ def _write_wrapped(source: Path, name: str, folder: str, kind: str,
     label = orjson.dumps(name)
     with open(source, "rb") as handle:
         while block := handle.read(CHUNK_BYTES):
-            entry = f"{folder}/{name}.{len(chunks):04d}.js"
-            write(entry, b"__zircolite.chunk(" + label + b"," + str(len(chunks)).encode() + b',"'
-                  + base64.b64encode(block) + b'");\n')
+            if is_shutdown_requested():
+                raise PackageError("interrupted")
+            index = len(chunks)
+            entry = f"{folder}/{name}.{index:04d}.js"
+            write(entry, _chunk_payload(label, index, block))
             chunks.append(entry)
             digest.update(block)
             size += len(block)
@@ -570,7 +786,8 @@ def _fresh_name(directory: Path) -> Path:
 
 
 def write_package(viewer: Viewer, data: PackageData, destination: Path, work: Path, *,
-                  cache_directory: Path | None = None, progress: Reporter | None = None) -> Path:
+                  cache_directory: Path | None = None, progress: Reporter | None = None,
+                  cleanup_spools: bool = False) -> Path:
     """Write the zip beside the spool, then move it into place under a fresh name.
 
     The spool lives in the destination directory, so the move is a rename: a
@@ -603,7 +820,13 @@ def write_package(viewer: Viewer, data: PackageData, destination: Path, work: Pa
 
     with zipfile.ZipFile(temporary, "a", compression=zipfile.ZIP_DEFLATED, compresslevel=DATA_ZIP_LEVEL) as archive:
         for table, kind in wrapped:
-            files.append(_wrap(archive, data.tables[table], f"{table}.parquet", "data", kind, wrote))
+            if is_shutdown_requested():
+                raise PackageError("interrupted")
+            source = data.tables[table]
+            files.append(_wrap(archive, source, f"{table}.parquet", "data", kind, wrote))
+            if cleanup_spools:
+                with contextlib.suppress(OSError):
+                    source.unlink()
         manifest = orjson.dumps({**data.manifest, "viewer": viewer.version, "files": files})
         archive.writestr("data/manifest.js", b"__zircolite.manifest(" + manifest + b");\n")
     target = _fresh_name(destination)
@@ -623,7 +846,8 @@ class PackageBuilder:
         self.work = Path(spool.directory) / "build"
 
     def build_data(self, *, parts: list[PartRecord], rulesets: list[dict[str, Any]], run: RunInfo,
-                   failed_sources: list[str], expected_events: int, progress: Reporter | None = None) -> PackageData:
+                   failed_sources: list[str], expected_events: int, progress: Reporter | None = None,
+                   cleanup_spools: bool = False) -> PackageData:
         """``expected_events`` is what the run ingested: a package holds every event or is not written."""
         parts = sorted(parts, key=lambda record: record.part)
         for previous, record in pairwise(parts):
@@ -643,13 +867,26 @@ class PackageBuilder:
                 connection.execute("SET enable_progress_bar_print = false")
             with _watched(connection, progress, "Writing the events"):
                 events = write_events(connection, self.work, parts, columns, group_size=group_size)
+            if cleanup_spools:
+                for record in parts:
+                    for path in record.event_files:
+                        with contextlib.suppress(OSError):
+                            Path(path).unlink()
             with _watched(connection, progress, "Writing the detections"):
-                tables = {
-                    "events": events,
-                    "rules": write_rules(connection, self.work, rule_rows(parts, rulesets), group_size=group_size),
-                    "hits": write_hits(connection, self.work, parts, group_size=group_size),
-                    **write_alerts(connection, self.work, parts, group_size=group_size),
-                }
+                rules = write_rules(connection, self.work, rule_rows(parts, rulesets), group_size=group_size)
+                hits = write_hits(connection, self.work, parts, group_size=group_size)
+                if cleanup_spools:
+                    for record in parts:
+                        if record.hits_file:
+                            with contextlib.suppress(OSError):
+                                Path(record.hits_file).unlink()
+                alerts = write_alerts(connection, self.work, parts, group_size=group_size)
+                if cleanup_spools:
+                    for record in parts:
+                        if record.alerts_file:
+                            with contextlib.suppress(OSError):
+                                Path(record.alerts_file).unlink()
+                tables = {"events": events, "rules": rules, "hits": hits, **alerts}
             size = tables["events"].stat().st_size
             if size > EVENTS_PARQUET_LIMIT:
                 raise PackageError(
@@ -690,9 +927,9 @@ class PackageBuilder:
 
     def build(self, *, viewer: Viewer, parts: list[PartRecord], rulesets: list[dict[str, Any]], run: RunInfo,
               failed_sources: list[str], expected_events: int, destination: Path,
-              progress: Reporter | None = None) -> Path:
+              progress: Reporter | None = None, cleanup_spools: bool = False) -> Path:
         """``progress`` is told each step: duckdb's estimate while it writes Parquet, then the zip's bytes."""
         data = self.build_data(parts=parts, rulesets=rulesets, run=run, failed_sources=failed_sources,
-                               expected_events=expected_events, progress=progress)
+                               expected_events=expected_events, progress=progress, cleanup_spools=cleanup_spools)
         return write_package(viewer, data, destination, self.work, cache_directory=self.cache_directory,
-                             progress=progress)
+                             progress=progress, cleanup_spools=cleanup_spools)

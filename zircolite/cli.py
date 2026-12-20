@@ -839,7 +839,7 @@ def _write_package(ctx: ProcessingContext, args: argparse.Namespace) -> bool:
                                             explore_index=getattr(args, "package_explore_index", False)).build(
                 viewer=package.find_viewer(), parts=ctx.package_parts, rulesets=ctx.rulesets, run=run,
                 failed_sources=failed, expected_events=ctx.total_events, destination=destination,
-                progress=steps)
+                progress=steps, cleanup_spools=True)
     except (PackageError, OSError) as exc:
         ctx.logger.error(f"[red]    [-] Cannot create the package: {literal(exc)}[/]")
         return False

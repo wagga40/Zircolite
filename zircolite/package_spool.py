@@ -13,12 +13,12 @@ import contextlib
 import glob
 import math
 import multiprocessing
-import os
 import shutil
 import signal
 import sqlite3
 import string
 import sys
+import threading
 import zlib
 from collections.abc import Callable, Generator, Iterable, Iterator
 from concurrent.futures import Future, ProcessPoolExecutor, as_completed
@@ -38,7 +38,8 @@ except ImportError:  # Python before 3.14
     _zstd = None
 
 from .fulltext import FIELD as FULLTEXT_FIELD
-from .utils import parse_timestamp
+from .shutdown import SharedFlag, is_shutdown_requested, set_worker_shutdown_event
+from .utils import parse_timestamp, usable_cpus
 
 RESERVED_PREFIX = "_zl_"
 # Stage two reads several spool files at once, so a part is cut into pieces.
@@ -57,8 +58,6 @@ FETCH_ROWS = 2_000
 # process costs about half a second, and copying a row 15 to 20 µs.
 PARALLEL_MIN_ROWS = 200_000
 PARALLEL_MAX_WORKERS = 8
-# Inside a container, the CPU quota of its cgroup ("max 100000" when unlimited).
-CGROUP_CPU_MAX = Path("/sys/fs/cgroup/cpu.max")
 # Rows differ in cost, so each process takes several ranges, one at a time.
 RANGES_PER_WORKER = 4
 # What a pass remembers of the columns rows fill: guessed patterns, and the
@@ -75,10 +74,16 @@ TYPE_BITS: dict[type, int] = {int: 1, float: 2, str: 4, bytes: 8}
 TIMESTAMP_SCALES = {"unix": 1_000_000, "unix_ms": 1_000, "unix_us": 1}
 
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+_UNIX_EPOCH_ORDINAL = 719163
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MICROSECOND = timedelta(microseconds=1)
 _FIRST_US = (datetime(1, 1, 1, tzinfo=UTC) - _EPOCH) // _MICROSECOND
 _LAST_US = (datetime(9999, 12, 31, 23, 59, 59, 999999, tzinfo=UTC) - _EPOCH) // _MICROSECOND
+_HIT_BATCH_SIZE = 4_096
+_HIT_BUFFER_BYTES = 256 * 1024
+_VIEW_SHRINK_UNUSED = 32
+_VIEW_SHRINK_BATCHES = 2
+_usable_cpus = usable_cpus
 
 
 class PackageError(Exception):
@@ -97,8 +102,31 @@ def time_microseconds(value: Any, timestamp_format: str) -> int | None:
     timeline places an event where the time filter saw it.
     """
     if timestamp_format == "iso":
-        moment = parse_timestamp(value)
-        return None if moment is None else (moment - _EPOCH) // _MICROSECOND
+        moment: datetime | None
+        if (
+            type(value) is str
+            and len(value) in (27, 28)
+            and value[-1] == "Z"
+            and value[10] == "T"
+            and value[19] == "."
+            and (len(value) == 27 or "0" <= value[26] <= "9")
+        ):
+            try:
+                moment = datetime.fromisoformat(value[:26])
+            except ValueError:
+                moment = parse_timestamp(value)
+            else:
+                if moment.tzinfo is not None:
+                    moment = parse_timestamp(value)
+        else:
+            moment = parse_timestamp(value)
+        if moment is None:
+            return None
+        return (
+            ((moment.toordinal() - _UNIX_EPOCH_ORDINAL) * 86_400 + moment.hour * 3600 + moment.minute * 60 + moment.second)
+            * 1_000_000
+            + moment.microsecond
+        )
     scale = TIMESTAMP_SCALES.get(timestamp_format)
     if scale is None:
         raise PackageError(f"unknown timestamp format {timestamp_format!r}")
@@ -278,13 +306,15 @@ class _SpoolFiles:
         if self._handle is None or self._rows == ROWS_PER_SPOOL_FILE or self._bytes + size > SPOOL_FILE_BYTES:
             self._rotate(size)
         buffer = self._buffer
-        buffer += line
-        buffer += b"\n"
+        buffer.extend(line)
+        buffer.append(10)
         if len(buffer) >= SPOOL_WRITE_BYTES:
             self._write_buffer()
         self._rows += 1
         self._bytes += size
-        self.longest = max(self.longest, len(line))
+        n = len(line)
+        if n > self.longest:
+            self.longest = n
 
     def _write_buffer(self) -> None:
         if self._handle is not None and self._buffer:
@@ -475,13 +505,28 @@ class PartWriter:
         results: list[_RangeResult | None] = [None] * len(tasks)
         errors: dict[int, BaseException] = {}
         broken = False
+        interrupted = is_shutdown_requested()
+        if interrupted:
+            raise PackageError("interrupted")
+        mp_context = multiprocessing.get_context("spawn")
+        stop_done = threading.Event()
         try:
-            pool = ProcessPoolExecutor(max_workers=plan.workers, mp_context=multiprocessing.get_context("spawn"),
-                                       initializer=_ignore_sigint)
+            stop_flag = SharedFlag(mp_context)
+            pool = ProcessPoolExecutor(max_workers=plan.workers, mp_context=mp_context,
+                                       initializer=_init_range_worker, initargs=(stop_flag,))
         except (OSError, NotImplementedError):
             # Without named semaphores (no /dev/shm, for one) no process can
             # start; nothing has been written yet.
             return None
+
+        def _forward_stop() -> None:
+            while not stop_done.wait(0.1):
+                if is_shutdown_requested():
+                    stop_flag.set()
+                    return
+
+        forwarder = threading.Thread(target=_forward_stop, name="zircolite-spool-stop", daemon=True)
+        forwarder.start()
         try:
             futures: dict[Future, int] = {}
             try:
@@ -492,6 +537,12 @@ class PartWriter:
                 broken = True
             covered = 0
             for future in [] if broken else as_completed(futures):
+                if is_shutdown_requested():
+                    interrupted = True
+                    stop_flag.set()
+                    for other in futures:
+                        other.cancel()
+                    break
                 index = futures[future]
                 if future.cancelled():
                     continue
@@ -516,10 +567,14 @@ class PartWriter:
                         if position > first_failed:
                             other.cancel()
         finally:
+            stop_done.set()
+            forwarder.join()
             pool.shutdown(wait=True, cancel_futures=True)
             self.record.event_files = [path for index, task in enumerate(tasks)
                                        for path in _range_files(task, results[index])]
             self.record.longest_line = max((result.longest for result in results if result), default=0)
+        if interrupted or is_shutdown_requested():
+            raise PackageError("interrupted")
         if broken:
             # Processes could not start or died: copy here instead, from scratch.
             for path in self.record.event_files:
@@ -593,20 +648,32 @@ class PartWriter:
             for alert in result.get("matches") or ():
                 self._add_alert(rule_idx, alert)
             return
+        row_ids: list[int] = []
         for match in result.get("matches") or ():
             row_id = _row_id(match.get("row_id"))
             if row_id is None:
                 counts["unlinked"] += 1
             else:
-                self._add_hit(rule_idx, row_id)
+                row_ids.append(row_id)
                 counts["linked"] += 1
+                if len(row_ids) >= _HIT_BATCH_SIZE:
+                    self._add_hits(rule_idx, row_ids)
+                    row_ids.clear()
+        if row_ids:
+            self._add_hits(rule_idx, row_ids)
 
-    def _add_hit(self, rule_idx: int, row_id: int) -> None:
+    def _ensure_hits(self) -> BinaryIO:
         if self._hits is None:
             path = f"{self._prefix}.hits.csv"
-            self._hits = open(path, "wb")  # noqa: SIM115 -- closed by finish() or discard()
+            self._hits = open(path, "wb", buffering=_HIT_BUFFER_BYTES)  # noqa: SIM115 -- closed by finish() or discard()
             self.record.hits_file = path
-        self._hits.write(f"{rule_idx},{self.record.part},{row_id}\n".encode())
+        return self._hits
+
+    def _add_hits(self, rule_idx: int, row_ids: list[int]) -> None:
+        if not row_ids:
+            return
+        prefix = f"{rule_idx},{self.record.part},"
+        self._ensure_hits().write("".join(f"{prefix}{row_id}\n" for row_id in row_ids).encode())
 
     def _add_alert(self, rule_idx: int, alert: dict[str, Any]) -> None:
         tables = {item.get("event_id"): item.get("source_table")
@@ -623,7 +690,8 @@ class PartWriter:
                 raise PackageError(
                     f"correlation alert {alert.get('alert_id')!r} cites an unreadable event id {identity!r}")
             row_ids.append(row_id)
-            self._add_hit(rule_idx, row_id)
+        if row_ids:
+            self._add_hits(rule_idx, row_ids)
         line = {
             "rule_idx": rule_idx,
             "part": self.record.part,
@@ -834,15 +902,19 @@ def _copy_rows(connection: sqlite3.Connection, layout: _Layout, spool: _SpoolFil
     full_row = f"SELECT {layout.projection} FROM logs WHERE row_id = ?"  # noqa: S608 -- quoted column names
     spelled = row_spellings(connection, bounds)
     cursor = connection.cursor()
+    reread_cursor = connection.cursor()
     # The last row read, which names where an unreadable batch starts.
     row_id: Any = None if bounds is None else bounds[0] - 1
     window = 0
+    stale_batches = 0
     try:
         pending = next(spelled, None)
         last = connection.execute("SELECT max(row_id) FROM logs").fetchone()[0] if progress else None
         if not windowed:
             cursor.execute(f"SELECT {layout.projection} FROM logs ORDER BY row_id")  # noqa: S608 -- quoted column names
         while True:
+            if is_shutdown_requested():
+                raise PackageError("interrupted")
             try:
                 rows = (cursor.execute(view.statement, (low, high, FETCH_ROWS)).fetchall() if windowed
                         else cursor.fetchmany(FETCH_ROWS))
@@ -865,7 +937,7 @@ def _copy_rows(connection: sqlite3.Connection, layout: _Layout, spool: _SpoolFil
                 if flagged and row[-1]:
                     reread += 1
                     try:
-                        row = connection.execute(full_row, (row[0],)).fetchone()
+                        row = reread_cursor.execute(full_row, (row[0],)).fetchone()
                     except sqlite3.Error as exc:
                         raise _unreadable_row(connection, row_id, exc) from exc
                     through = whole
@@ -923,16 +995,40 @@ def _copy_rows(connection: sqlite3.Connection, layout: _Layout, spool: _SpoolFil
                 events += 1
             if windowed:
                 low = row_id + 1
-                indexes = tuple(sorted(filled))
-                # Many rows read twice cost more than reading every column.
-                wanted = None if reread * 4 > len(rows) or len(indexes) == len(keys) else indexes
-                if wanted != (None if view is whole else view.indexes):
+                if reread * 4 > len(rows):
+                    # Many rows read twice cost more than reading every column.
                     if view is not whole:
                         view.retire(counts)
-                    view = whole if wanted is None else _View(layout, wanted)
+                        view = whole
+                    stale_batches = 0
+                elif view is whole:
+                    indexes = tuple(sorted(filled))
+                    if len(indexes) < len(keys):
+                        view = _View(layout, indexes)
+                    stale_batches = 0
+                else:
+                    current = set(view.indexes)
+                    if reread:
+                        union = current | filled
+                        if len(union) == len(keys):
+                            view.retire(counts)
+                            view = whole
+                        elif len(union) > len(current):
+                            view.retire(counts)
+                            view = _View(layout, tuple(sorted(union)))
+                        stale_batches = 0
+                    elif len(current) - len(filled) >= _VIEW_SHRINK_UNUSED:
+                        stale_batches += 1
+                        if stale_batches >= _VIEW_SHRINK_BATCHES:
+                            view.retire(counts)
+                            view = _View(layout, tuple(sorted(filled)))
+                            stale_batches = 0
+                    else:
+                        stale_batches = 0
     finally:
         census.events += events
         cursor.close()
+        reread_cursor.close()
         spelled.close()
     whole.retire(counts)
     view.retire(counts)
@@ -1033,31 +1129,6 @@ def _range_files(task: _RangeTask, result: _RangeResult | None) -> list[str]:
     return reported + [path for path in found if path not in known]
 
 
-def _usable_cpus() -> int:
-    counter = getattr(os, "process_cpu_count", None)  # Python 3.13 and later
-    if counter is not None:
-        cpus = counter() or 1
-    elif hasattr(os, "sched_getaffinity"):
-        cpus = len(os.sched_getaffinity(0))
-    else:
-        cpus = os.cpu_count() or 1
-    quota = _cgroup_cpus()
-    return min(cpus, quota) if quota is not None else cpus
-
-
-def _cgroup_cpus() -> int | None:
-    """The whole CPUs a cgroup v2 quota allows (``docker run --cpus``), or None without one.
-
-    Neither the CPU count nor the affinity mask reflects the quota, and
-    processes beyond it only wait for their turn while holding memory.
-    """
-    try:
-        quota, period = CGROUP_CPU_MAX.read_text().split()
-        return max(1, math.ceil(int(quota) / int(period)))
-    except (OSError, ValueError, ZeroDivisionError):
-        return None
-
-
 def rowid_keyed(connection: sqlite3.Connection) -> bool:
     """True when main.logs is the table read and row_id is its rowid.
 
@@ -1103,6 +1174,13 @@ def _ignore_sigint() -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     if sys.platform != "win32":
         signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
+
+
+def _init_range_worker(stop_flag: Any = None) -> None:
+    """Configure a range worker to ignore SIGINT and observe the parent stop flag."""
+    _ignore_sigint()
+    if stop_flag is not None:
+        set_worker_shutdown_event(stop_flag)
 
 
 @contextlib.contextmanager

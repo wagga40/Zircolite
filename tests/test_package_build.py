@@ -689,3 +689,216 @@ class TestTextIndex:
 
         with pytest.raises(PackageError, match="the events take"):
             build(spool, [part(spool, 0, [{"Computer": "a"}])])
+
+
+class TestTask2BOptimizations:
+    def test_parallel_raw_deflate_zip_passes_testzip_and_unzip_and_is_deterministic(self, spool, tmp_path, monkeypatch):
+        import shutil
+        import subprocess
+
+        monkeypatch.setattr(package, "CHUNK_BYTES", 96)
+        monkeypatch.setattr(package, "usable_cpus", lambda: 4)
+        monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000000")
+        directory = fake_viewer(tmp_path)
+        viewer = Viewer(directory, "0.0.1", ("index.html", "app.js"), ("engine.wasm.gz",))
+        parts = [part(spool, 0, [{"Computer": f"HOST-{i}", "Message": f"line {i} " * 4} for i in range(40)])]
+        data = build(spool, parts)
+        dest_a = tmp_path / "a"
+        dest_b = tmp_path / "b"
+        dest_a.mkdir()
+        dest_b.mkdir()
+        work_a = tmp_path / "work_a"
+        work_b = tmp_path / "work_b"
+        work_a.mkdir()
+        work_b.mkdir()
+
+        zip_a = write_package(viewer, data, dest_a, work_a)
+        zip_b = write_package(viewer, data, dest_b, work_b)
+
+        with zipfile.ZipFile(zip_a) as archive:
+            assert archive.testzip() is None
+            event_chunks = [name for name in archive.namelist() if name.startswith("data/events.parquet.")]
+            assert len(event_chunks) > 2
+        unzip_bin = shutil.which("unzip")
+        if unzip_bin:
+            result = subprocess.run([unzip_bin, "-t", str(zip_a)], capture_output=True, text=True, check=False)
+            assert result.returncode == 0, result.stdout + result.stderr
+        assert zip_a.read_bytes() == zip_b.read_bytes()
+
+    @pytest.mark.parametrize(("file_size", "compress_size", "header_offset"), [
+        (zipfile.ZIP64_LIMIT, 100, 0),
+        (100, zipfile.ZIP64_LIMIT, 0),
+        (100, 50, zipfile.ZIP64_LIMIT),
+    ])
+    def test_zip64_local_header_emits_extra_field(self, tmp_path, file_size, compress_size, header_offset):
+        import struct
+
+        archive_path = tmp_path / "synthetic.zip"
+        with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            zinfo, local_zip64 = package._zip_info_for_raw(
+                archive,
+                "data/events.parquet.0000.js",
+                file_size=file_size,
+                compress_size=compress_size,
+                crc=0x12345678,
+                header_offset=header_offset,
+            )
+            assert local_zip64 is True
+            header = zinfo.FileHeader(local_zip64)
+            sig, _, _, _, _, _, _, csize, fsize, name_len, extra_len = struct.unpack("<4sHHHHHIIIHH", header[:30])
+            assert sig == b"PK\x03\x04"
+            assert csize == 0xFFFFFFFF and fsize == 0xFFFFFFFF
+            extra = header[30 + name_len : 30 + name_len + extra_len]
+            tag, size, unpacked_fsize, unpacked_csize = struct.unpack("<HHQQ", extra)
+            assert (tag, size, unpacked_fsize, unpacked_csize) == (1, 16, file_size, compress_size)
+
+    def test_cleanup_spools_option_controls_deletion(self, spool, tmp_path):
+        def make_part(target_spool):
+            writer = target_spool.open_part(0, ["input.evtx"])
+            writer.export_events(make_logs([{"Computer": "a", "EventID": "1"}]))
+            writer.sink({"id": "r-0", "title": "Encoded PowerShell", "count": 1, "matches": [{"row_id": 1}]})
+            writer.sink({
+                "id": "r-1", "title": "Brute force", "result_type": "correlation",
+                "count": 1, "alert_count": 1, "event_count": 1,
+                "matches": [{
+                    "alert_id": "a1", "group_keys": {"Host": "a"}, "occurrence_time": 1622700000,
+                    "window_start": 1622699000, "window_end": 1622700000,
+                    "metric_name": "event_count", "metric_value": 1, "event_count": 1,
+                    "event_ids": ["0:1"], "child_alert_ids": [],
+                    "evidence": [{"event_id": "0:1", "source_table": "logs", "event": {}}],
+                }],
+            })
+            return writer.finish()
+
+        # Default (False) keeps spool and parquet files.
+        kept_dir = tmp_path / "kept"
+        kept_dir.mkdir()
+        kept_spool = PackageSpool(directory=str(kept_dir), time_field="SystemTime", rule_keys=spool.rule_keys)
+        kept_record = make_part(kept_spool)
+        dest_kept = tmp_path / "out_kept"
+        dest_kept.mkdir()
+        kept_builder = PackageBuilder(kept_spool)
+        kept_builder.build(viewer=find_viewer(), parts=[kept_record], rulesets=RULES, run=RUN,
+                           failed_sources=[], expected_events=1, destination=dest_kept, cleanup_spools=False)
+        assert all(Path(p).exists() for p in kept_record.event_files)
+        assert kept_record.hits_file and Path(kept_record.hits_file).exists()
+        assert kept_record.alerts_file and Path(kept_record.alerts_file).exists()
+        assert (kept_builder.work / "events.parquet").exists()
+
+        # Opt-in (True) unlinks spent spool files and wrapped parquet files.
+        clean_dir = tmp_path / "clean"
+        clean_dir.mkdir()
+        clean_spool = PackageSpool(directory=str(clean_dir), time_field="SystemTime", rule_keys=spool.rule_keys)
+        clean_record = make_part(clean_spool)
+        dest_clean = tmp_path / "out_clean"
+        dest_clean.mkdir()
+        clean_builder = PackageBuilder(clean_spool)
+        target = clean_builder.build(viewer=find_viewer(), parts=[clean_record], rulesets=RULES, run=RUN,
+                                     failed_sources=[], expected_events=1, destination=dest_clean, cleanup_spools=True)
+        assert all(not Path(p).exists() for p in clean_record.event_files)
+        assert clean_record.hits_file and not Path(clean_record.hits_file).exists()
+        assert clean_record.alerts_file and not Path(clean_record.alerts_file).exists()
+        assert not list(clean_builder.work.glob("*.parquet"))
+        with zipfile.ZipFile(target) as archive:
+            assert archive.testzip() is None
+
+    def test_watched_interrupts_duckdb_on_shutdown(self):
+        import time
+
+        from zircolite import shutdown
+
+        class FakeConnection:
+            def __init__(self):
+                self.interrupted = False
+
+            def interrupt(self):
+                self.interrupted = True
+
+            def query_progress(self):
+                return -1
+
+        conn = FakeConnection()
+        shutdown.reset_shutdown_state()
+        try:
+            with pytest.raises(PackageError, match="interrupted"):
+                with package._watched(conn, None, "Writing"):
+                    shutdown.request_shutdown()
+                    time.sleep(0.35)
+            assert conn.interrupted is True
+        finally:
+            shutdown.reset_shutdown_state()
+
+    def test_wrap_interrupts_between_chunks(self, spool, tmp_path, monkeypatch):
+        from zircolite import shutdown
+
+        monkeypatch.setattr(package, "CHUNK_BYTES", 8)
+        source = tmp_path / "blob.bin"
+        source.write_bytes(b"x" * 64)
+        archive_path = tmp_path / "out.zip"
+        shutdown.reset_shutdown_state()
+        try:
+            with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+                with pytest.raises(PackageError, match="interrupted"):
+                    package._wrap(archive, source, "blob.bin", "data", "data",
+                                  wrote=lambda _: shutdown.request_shutdown())
+        finally:
+            shutdown.reset_shutdown_state()
+
+    def test_write_text_skips_redundant_varchar_cast(self, spool, tmp_path, monkeypatch):
+        queries = []
+        real_copy = package._copy
+
+        def spy_copy(connection, query, target, group_size=package.ROW_GROUP_SIZE):
+            queries.append(query)
+            return real_copy(connection, query, target, group_size)
+
+        monkeypatch.setattr(package, "_copy", spy_copy)
+        conn = duckdb.connect(":memory:")
+        try:
+            columns = [
+                package.Column("computer", "Computer", 4, 1),
+                package.Column("eventid", "EventID", 1, 1),
+            ]
+            events = tmp_path / "events.parquet"
+            conn.execute(f"COPY (SELECT 1::BIGINT AS _zl_uid, 'DC01' AS Computer, 4624::BIGINT AS EventID) TO '{events}' (FORMAT parquet)")
+            package.write_text(conn, tmp_path, events, columns)
+        finally:
+            conn.close()
+        assert queries
+        assert '"Computer"' in queries[0]
+        assert 'CAST("Computer" AS VARCHAR)' not in queries[0]
+        assert 'CAST("EventID" AS VARCHAR)' in queries[0]
+
+    def test_write_hits_and_explore_restore_preserve_insertion_order(self, spool, tmp_path, monkeypatch):
+        statements = []
+        conn = duckdb.connect(":memory:")
+        try:
+            real_copy = package._copy
+
+            def failing_copy(*args, **kwargs):
+                raise RuntimeError("boom")
+
+            real_exec = conn.execute
+
+            class Wrapper:
+                def execute(self, sql, *args):
+                    statements.append(sql)
+                    return real_exec(sql, *args)
+
+            monkeypatch.setattr(package, "_copy", failing_copy)
+            hits_file = tmp_path / "h.csv"
+            hits_file.write_text("0,0,1\n")
+            rec = part(spool, 0, [{"Computer": "a"}])
+            rec.hits_file = str(hits_file)
+
+            with pytest.raises(RuntimeError, match="boom"):
+                package.write_hits(Wrapper(), tmp_path, [rec])
+            assert statements == ["SET preserve_insertion_order = false", "SET preserve_insertion_order = true"]
+
+            statements.clear()
+            with pytest.raises(RuntimeError, match="boom"):
+                package.write_explore(Wrapper(), tmp_path, tmp_path / "events.parquet", [], group_size=2048)
+            assert statements == ["SET preserve_insertion_order = false", "SET preserve_insertion_order = true"]
+            monkeypatch.setattr(package, "_copy", real_copy)
+        finally:
+            conn.close()
