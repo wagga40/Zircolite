@@ -480,7 +480,7 @@ class ConfigLoader:
             elif config.input.path and not Path(config.input.path).exists():
                 issues.append(f"Input path does not exist: {config.input.path}")
 
-        if not is_valid_yaml_format(config.input.format):
+        if not isinstance(config.input.format, str) or not is_valid_yaml_format(config.input.format):
             issues.append(
                 f"Invalid input format: {config.input.format}. "
                 f"Must be one of: {sorted(YAML_INPUT_FORMATS)}"
@@ -515,8 +515,11 @@ class ConfigLoader:
             and len(config.rules.rulesets) > 1
         ):
             issues.append("CSV output is not supported with multiple rulesets")
+        # Only when CSV is actually being written, matching cli.py: an unused
+        # delimiter in a JSON run must not abort it.
         if (
-            "output.csv_delimiter" not in cli_overrides
+            config.output.format == 'csv'
+            and "output.csv_delimiter" not in cli_overrides
             and (not isinstance(config.output.csv_delimiter, str) or len(config.output.csv_delimiter) != 1)
         ):
             issues.append(

@@ -934,7 +934,7 @@ class TestConfigValidationHardening:
                 "all_transforms": True,
                 "transform_categories": ["commandline"],
             },
-            "output": {"csv_delimiter": ";;"},
+            "output": {"format": "csv", "csv_delimiter": ";;"},
             "parallel": {"enabled": True, "min_workers": 4, "max_workers": 2},
         })
         issues = loader.validate_config(cfg)
@@ -944,3 +944,15 @@ class TestConfigValidationHardening:
         assert any("all_transforms" in i and "transform_categories" in i for i in issues)
         assert any("csv_delimiter" in i for i in issues)
         assert any("min_workers" in i and "max_workers" in i for i in issues)
+
+    def test_unused_csv_delimiter_ignored_for_json_output(self, test_logger):
+        loader = ConfigLoader(logger=test_logger)
+        cfg = loader.parse_config({"output": {"format": "json", "csv_delimiter": ";;"}})
+        issues = loader.validate_config(cfg)
+        assert not any("csv_delimiter" in i for i in issues)
+
+    def test_unhashable_input_format_reports_clean_error(self, test_logger):
+        loader = ConfigLoader(logger=test_logger)
+        cfg = loader.parse_config({"input": {"format": ["evtx"]}})
+        issues = loader.validate_config(cfg)
+        assert any("Invalid input format" in i for i in issues)

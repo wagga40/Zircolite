@@ -751,6 +751,8 @@ class MemoryAwareParallelProcessor:
         progress_files = worker_progress(name_width=max(map(cell_len, shown)), disable=disable_progress)
 
         def _rate_text(event_count: int) -> str:
+            if console.width < 95:
+                return ""
             elapsed = time.time() - start_time
             if elapsed >= 0.5 and event_count > 0:
                 return f" • [green]{event_count / elapsed:,.0f}[/] events/s"
