@@ -350,12 +350,72 @@ describe('guards after a cancel', () => {
     const { matches, sent } = matcher();
     const like = (word: string) => textPredicate(`lower('%${word}%')`);
     await matches.prepare(['a', 'b', 'c', 'd'].map(like).join(' AND '), never);
+    sent.length = 0;
     let cancelled = true;
     await expect(matches.prepare(like('e'), stopWhen(() => cancelled))).rejects.toThrow('superseded');
     expect(sent.some((sql) => sql.startsWith('DROP TABLE'))).toBe(false);
     cancelled = false;
     await matches.prepare(like('f'), never);
     expect(sent.filter((sql) => sql.startsWith('DROP TABLE'))).toEqual(['DROP TABLE IF EXISTS _zl_tm_1', 'DROP TABLE IF EXISTS _zl_tm_2']);
+  });
+});
+
+describe('TextMatches dynamic slicing, shared scans, and fast guard', () => {
+  it.each([
+    [4, 1],
+    [16, 1],
+    [17, 2],
+    [100, 7],
+    [192, 12],
+    [400, 12],
+  ])('scales %i MiB _zl_text index to %i slices', async (mib, expectedSlices) => {
+    const sent: string[] = [];
+    const matches = new TextMatches(async (sql) => {
+      sent.push(sql);
+      if (sql.includes('total_uncompressed_size')) return [{ b: mib * 1024 * 1024 }];
+      if (sql.includes('parquet_metadata')) return Array.from({ length: 120 }, (_, i) => ({ first: i * 100 }));
+      return [];
+    });
+    await matches.prepare(compile(parse('powershell'), schema, { textIndex: true }), never);
+    expect(scans(sent)).toHaveLength(expectedSlices);
+  });
+
+  it('scans multiple unbuilt keys sharing the same done offset once per slice and resumes together', async () => {
+    const sent: string[] = [];
+    const query = compile(parse('alpha beta'), schema, { textIndex: true });
+    let createdShared = 0;
+    const stopAfterFirstSlice = stopWhen(() => createdShared >= 2);
+    const wrapped = new TextMatches(async (sql) => {
+      sent.push(sql);
+      if (sql.startsWith('CREATE OR REPLACE TEMP TABLE _zl_sl')) createdShared += 1;
+      if (sql.includes('total_uncompressed_size')) return [{ b: 64 * 1024 * 1024 }];
+      if (sql.includes('parquet_metadata')) return [{ first: 0 }, { first: 100 }, { first: 200 }, { first: 300 }];
+      return [];
+    });
+    await expect(wrapped.prepare(query, stopAfterFirstSlice)).rejects.toThrow('superseded');
+    expect(sent.filter((sql) => sql.startsWith('CREATE OR REPLACE TEMP TABLE _zl_sl'))).toHaveLength(2);
+    expect(sent.filter((sql) => sql === 'DROP TABLE IF EXISTS _zl_sl')).toHaveLength(1);
+    const resumed = await wrapped.prepare(query, never);
+    expect(resumed).toBe('(_zl_uid IN (SELECT _zl_uid FROM _zl_tm_1) AND _zl_uid IN (SELECT _zl_uid FROM _zl_tm_2))');
+    // Only 4 total _zl_sl scans across initial run (slice 0 done, slice 1 cancelled) + resume (slices 1..3).
+    expect(sent.filter((sql) => sql.startsWith('CREATE OR REPLACE TEMP TABLE _zl_sl'))).toHaveLength(5);
+    expect(sent.filter((sql) => sql === 'DROP TABLE IF EXISTS _zl_sl')).toHaveLength(4);
+  });
+
+  it('skips quote scanning when the fast substring marker is absent', async () => {
+    const sent: string[] = [];
+    const text = new TextMatches(async (sql) => {
+      sent.push(sql);
+      return [];
+    });
+    const field = new FieldMatches(async (sql) => {
+      sent.push(sql);
+      return [];
+    });
+    const plainSql = `SELECT * FROM events WHERE "Image" = 'cmd.exe'`;
+    expect(await text.prepare(plainSql, never)).toBe(plainSql);
+    expect(await field.prepare(plainSql, never)).toBe(plainSql);
+    expect(sent).toEqual([]);
   });
 });
 
@@ -387,7 +447,7 @@ describe('FieldMatches', () => {
       ['EventID:*62*', `(lower(CAST("EventID" AS VARCHAR)) LIKE lower('%62%'))`],
       ['CommandLine:*"it\'s"*', `(lower("CommandLine") LIKE lower('%it''s%'))`],
       ['Image:*a*b*', `("Image" ILIKE '%a%b%')`],
-      ['Image:*50_off*', String.raw`("Image" ILIKE '%50\_off%' ESCAPE '\')`],
+      ['Image:*50_off*', `(contains(lower("Image"), lower('50_off')))`],
     ]) {
       const { matches, sent } = fieldMatcher();
       await matches.prepare(compile(parse(query), schema, { matches: true }), never);
@@ -398,7 +458,7 @@ describe('FieldMatches', () => {
   it('answers a match on a small column in place, where a table would cost more than the scans it saves', async () => {
     const { matches, sent } = fieldMatcher(1024);
     const sql = compile(parse('CommandLine:*whoami* OR Image:*\\cmd.exe'), schema, { matches: true });
-    expect(await matches.prepare(sql, never)).toBe(String.raw`(("CommandLine" ILIKE '%whoami%') OR ("Image" ILIKE '%\\cmd.exe' ESCAPE '\'))`);
+    expect(await matches.prepare(sql, never)).toBe(`(("CommandLine" ILIKE '%whoami%') OR (suffix(lower("Image"), lower('\\cmd.exe'))))`);
     expect(scans(sent)).toEqual([]);
     expect(sent.filter((q) => q.includes('total_uncompressed_size'))).toHaveLength(1);
     await matches.prepare(sql, never);

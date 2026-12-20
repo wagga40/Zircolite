@@ -1,7 +1,7 @@
 import { LEVELS } from '../engine/levels';
 import type { Field, Schema } from '../engine/schema';
 import { escapeClause, ident, likeEscape, str } from '../engine/sql';
-import { textPredicate } from '../engine/textMatches';
+import { textContainsPredicate, textPredicate } from '../engine/textMatches';
 import type { Node } from './parse';
 import { findShortcut, SHORTCUTS } from './shortcuts';
 import { SearchError } from './tokens';
@@ -75,6 +75,17 @@ function oneOnly(t: Term, name: string, thing: string): void {
   if (starred(t)) throw new SearchError(`${name}: matches one ${thing} exactly; a * does not apply to it`, t.start, t.end);
 }
 
+function singleSegment(t: Term): { lit: string; before: boolean; after: boolean } | null {
+  if (t.quoted) return { lit: t.value, before: Boolean(t.starBefore), after: Boolean(t.starAfter) };
+  let value = t.value;
+  const before = Boolean(t.starBefore) || value.startsWith('*');
+  if (value.startsWith('*')) value = value.slice(1);
+  const after = Boolean(t.starAfter) || value.endsWith('*');
+  if (value.endsWith('*')) value = value.slice(0, -1);
+  if (value.includes('*')) return null;
+  return { lit: value, before, after };
+}
+
 function fieldMatch(field: Field, t: Term, options: CompileOptions = {}): string {
   const column = ident(field.name);
   const numeric = field.type !== 'VARCHAR';
@@ -86,6 +97,18 @@ function fieldMatch(field: Field, t: Term, options: CompileOptions = {}): string
   }
   if (numeric && NUMBER.test(t.value) && !starred(t)) return `${column} = ${t.value}`;
   const text = numeric ? `CAST(${column} AS VARCHAR)` : column;
+  const seg = singleSegment(t);
+  if (seg && /[\\%_]/.test(seg.lit)) {
+    const rhs = `lower(${str(seg.lit)})`;
+    const predicate = seg.before && seg.after
+      ? `contains(lower(${text}), ${rhs})`
+      : seg.before
+        ? `suffix(lower(${text}), ${rhs})`
+        : seg.after
+          ? `prefix(lower(${text}), ${rhs})`
+          : `lower(${text}) = ${rhs}`;
+    return options.matches && seg.before ? `_zl_uid IN (SELECT _zl_uid FROM events WHERE ${predicate})` : predicate;
+  }
   const literal = pattern(t, false);
   const predicate = `${text} ILIKE ${literal}${escapeClause(literal)}`;
   return options.matches && literal.startsWith("'%") ? `_zl_uid IN (SELECT _zl_uid FROM events WHERE ${predicate})` : predicate;
@@ -96,6 +119,7 @@ function fullText(t: Term, schema: Schema, options: CompileOptions): string {
   if (options.textIndex) {
     // The index holds each event's values lowercased and joined by chr(31), as the scan below joins them,
     // so a pattern matches there exactly when it matches here.
+    if (t.quoted || !t.value.includes('*')) return textContainsPredicate(`lower(${str(t.value)})`);
     return textPredicate(`lower(${pattern(t, true)})`);
   }
   // chr(31) separates the fields, so a quoted phrase cannot match across two of them; an unquoted * still can.

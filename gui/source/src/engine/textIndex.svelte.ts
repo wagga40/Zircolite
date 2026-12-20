@@ -17,8 +17,9 @@ export function textIndexFile(manifest: Pick<Manifest, 'files'>): PackageFile | 
 /** Route bare-word queries onto the package index before the views mount, including a word in the URL. */
 export function configureTextIndex(
   manifest: Pick<Manifest, 'files'>,
-  db: Pick<Db, 'register' | 'useTextIndex'>,
+  db: Pick<Db, 'register' | 'registerHandle' | 'useTextIndex'>,
   read: (file: PackageFile, loaded: () => void) => Promise<Uint8Array>,
+  readBlob?: (file: PackageFile, loaded: () => void) => Promise<Blob>,
 ): void {
   const file = textIndexFile(manifest);
   textIndex.error = null;
@@ -34,10 +35,16 @@ export function configureTextIndex(
   const register = async () => {
     textIndex.status = 'loading';
     try {
-      const bytes = await read(file, () => {
+      const progress = () => {
         textIndex.loaded += 1;
-      });
-      await db.register(file.name, bytes);
+      };
+      if (db.registerHandle && readBlob) {
+        const blob = await readBlob(file, progress);
+        await db.registerHandle(file.name, blob);
+      } else {
+        const bytes = await read(file, progress);
+        await db.register(file.name, bytes);
+      }
       textIndex.status = 'ready';
     } catch (error) {
       failed(error);

@@ -23,9 +23,28 @@ export type Node =
 
 const MAX_DEPTH = 64;
 
+let lastInput: string | null = null;
+let lastTree: Node | null = null;
+
+function freezeTree(tree: Node | null): Node | null {
+  if (tree === null) return null;
+  if (tree.kind === 'and' || tree.kind === 'or') {
+    for (const item of tree.items) freezeTree(item);
+    Object.freeze(tree.items);
+  } else if (tree.kind === 'not') {
+    freezeTree(tree.item);
+  }
+  return Object.freeze(tree);
+}
+
 export function parse(input: string): Node | null {
+  if (input === lastInput) return lastTree;
   const tokens = tokenize(input);
-  if (tokens.length === 0) return null;
+  if (tokens.length === 0) {
+    lastInput = input;
+    lastTree = null;
+    return null;
+  }
   let pos = 0;
   let depth = 0;
   const nest = (token: Token) => {
@@ -113,7 +132,10 @@ export function parse(input: string): Node | null {
   if (extra) {
     throw new SearchError(extra.kind === 'rparen' ? 'This parenthesis has no opening one' : `Unexpected "${extra.text}"`, extra.start, extra.end);
   }
-  return tree;
+  const frozen = freezeTree(tree);
+  lastInput = input;
+  lastTree = frozen;
+  return frozen;
 }
 
 /** Whether any term searches every field, which reads every column of every event. */

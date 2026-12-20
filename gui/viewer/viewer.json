@@ -10,7 +10,7 @@
   ],
   "wrap": [
     "duckdb-eh.wasm.gz",
-    "duckdb-browser-eh.worker.js",
-    "parquet.duckdb_extension.wasm"
+    "duckdb-browser-eh.worker.js.gz",
+    "parquet.duckdb_extension.wasm.gz"
   ]
 }

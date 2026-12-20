@@ -19,11 +19,21 @@ const order = async () => (await db.rows('SELECT _zl_uid FROM view_ids ORDER BY 
 
 describe('result list', () => {
   it('uses the chronological index only when all search terms are covered', () => {
-    for (const q of ['', 'host:DC01', 'EventID:4624 OR Channel:Security', '-Computer:DC02']) {
-      expect(indexCovers(parse(q))).toBe(true);
+    for (const q of [
+      '', 'host:DC01', 'EventID:4624 OR Channel:Security', '-Computer:DC02',
+      'rule:*powershell*', 'rulekey:r-logon', 'level:>=high', 'tactic:execution',
+      'technique:T1059', 'weekday:mon', 'hour:>=22', 'uids:1,2',
+    ]) {
+      expect(indexCovers(parse(q)), q).toBe(true);
     }
-    for (const q of ['powershell', 'host:WS01 AND Image:cmd', 'user:bob']) {
-      expect(indexCovers(parse(q))).toBe(false);
+    for (const q of ['powershell', 'host:WS01 AND Image:cmd', 'user:bob', '"level":error', 'level:>=high powershell']) {
+      expect(indexCovers(parse(q), false), q).toBe(false);
+    }
+    for (const q of ['powershell', 'level:>=high powershell', 'host:DC01 AND (powershell OR rule:r-logon)', '-whoami']) {
+      expect(indexCovers(parse(q), true), q).toBe(true);
+    }
+    for (const q of ['"level":error', 'powershell AND Image:cmd', 'user:bob']) {
+      expect(indexCovers(parse(q), true), q).toBe(false);
     }
   });
 

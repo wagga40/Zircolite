@@ -1,6 +1,6 @@
-import { tableFromArrays } from 'apache-arrow';
+import { Table, tableFromArrays, Utf8, vectorFromArray } from 'apache-arrow';
 import { describe, expect, it } from 'vitest';
-import { type Activity, isSuperseded, plain, QueryScheduler, type Sender } from '../src/engine/queries';
+import { type Activity, CACHE_MAX_BYTES, isSuperseded, plain, QueryScheduler, type Sender } from '../src/engine/queries';
 import { fakeConnection } from './connection';
 
 describe('QueryScheduler', () => {
@@ -229,5 +229,98 @@ describe('plain', () => {
     const table = tableFromArrays({ n: BigInt64Array.from([42n]) });
     const row = table.get(0)?.toJSON() as Record<string, unknown>;
     expect(plain(row.n, 'n')).toBe(42);
+  });
+
+  it('extracts real apache-arrow RecordBatches column-by-column with exact parity to plain()', async () => {
+    const base = tableFromArrays({
+      i32: Int32Array.from([1, -2, 3]),
+      f64: Float64Array.from([1.5, 0, 2.25]),
+      flag: [true, false, true],
+      big: BigInt64Array.from([10n, 42n, 99n]),
+      list: [[1, 2], null, [3]],
+    });
+    const arrow = new Table({
+      text: vectorFromArray(['alpha', null, 'gamma'], new Utf8()),
+      i32: base.getChildAt(0)!,
+      f64: base.getChildAt(1)!,
+      flag: base.getChildAt(2)!,
+      big: base.getChildAt(3)!,
+      list: base.getChildAt(4)!,
+    });
+    const sender: Sender = {
+      async send() {
+        return (async function* () {
+          for (const batch of arrow.batches) yield batch;
+        })();
+      },
+      async cancelSent() {
+        return true;
+      },
+    };
+    const scheduler = new QueryScheduler(sender);
+    const actual = await scheduler.rows('SELECT arrow');
+    const expected = arrow.batches.flatMap((batch) =>
+      batch.toArray().map((row) => {
+        const obj = row.toJSON() as Record<string, unknown>;
+        return Object.fromEntries(Object.keys(obj).map((k) => [k, plain(obj[k], k)]));
+      }),
+    );
+    expect(actual).toEqual(expected);
+  });
+
+  it('stops iterating Arrow batches immediately after cancel', async () => {
+    let yielded = 0;
+    let scheduler: QueryScheduler;
+    const sender: Sender = {
+      async send() {
+        return (async function* () {
+          yielded += 1;
+          scheduler.cancel('stream');
+          yield { toArray: () => [{ toJSON: () => ({ n: 1 }) }] };
+          yielded += 1;
+          yield { toArray: () => [{ toJSON: () => ({ n: 2 }) }] };
+        })();
+      },
+      async cancelSent() {
+        return true;
+      },
+    };
+    scheduler = new QueryScheduler(sender);
+    await expect(scheduler.rows('SELECT stream', { lane: 'stream' })).rejects.toSatisfy(isSuperseded);
+    expect(yielded).toBe(1);
+  });
+
+  it('evicts oldest LRU entries when cached bytes exceed cacheMaxBytes and skips oversized entries', async () => {
+    expect(CACHE_MAX_BYTES).toBe(32 * 1024 * 1024);
+    const c = fakeConnection();
+    // Each 60-char row estimates to ~250 bytes: two fit in 600 bytes, the third evicts the LRU entry.
+    const s = new QueryScheduler(c.sender, { cacheMaxBytes: 600 });
+    const a = s.rows('A');
+    await c.finish([{ v: 'a'.repeat(60) }]);
+    await a;
+    const b = s.rows('B');
+    await c.finish([{ v: 'b'.repeat(60) }]);
+    await b;
+    // Touch A so B becomes oldest LRU entry before C forces eviction.
+    expect(await s.rows('A')).toEqual([{ v: 'a'.repeat(60) }]);
+    const d = s.rows('C');
+    await c.finish([{ v: 'c'.repeat(60) }]);
+    await d;
+    expect(c.sent).toEqual(['A', 'B', 'C']);
+    // A stays cached; B was evicted by byte budget.
+    await s.rows('A');
+    expect(c.sent).toEqual(['A', 'B', 'C']);
+    const bAgain = s.rows('B');
+    await c.finish([{ v: 'b2' }]);
+    await bAgain;
+    expect(c.sent).toEqual(['A', 'B', 'C', 'B']);
+    // Oversized single entry is not cached.
+    const big = s.rows('BIG');
+    await c.finish([{ v: 'x'.repeat(500) }]);
+    await big;
+    const bigAgain = s.rows('BIG');
+    await c.finish([{ v: 'x'.repeat(500) }]);
+    await bigAgain;
+    expect(c.sent.filter((sql) => sql === 'BIG')).toHaveLength(2);
   });
 });

@@ -528,7 +528,7 @@ class TestFindViewer:
         viewer = find_viewer()
 
         assert "index.html" in viewer.copy
-        assert viewer.wrap == ("duckdb-eh.wasm.gz", "duckdb-browser-eh.worker.js", "parquet.duckdb_extension.wasm")
+        assert viewer.wrap == ("duckdb-eh.wasm.gz", "duckdb-browser-eh.worker.js.gz", "parquet.duckdb_extension.wasm.gz")
 
     def test_a_missing_file_is_refused(self, tmp_path, monkeypatch):
         directory = fake_viewer(tmp_path, drop="app.js")
@@ -611,7 +611,7 @@ class TestZip:
                                run=RUN, failed_sources=[], expected_events=1, destination=destination)
 
         manifest, files = read_package(target)
-        assert {"duckdb-eh.wasm.gz", "parquet.duckdb_extension.wasm", "events.parquet"} <= set(files)
+        assert {"duckdb-eh.wasm.gz", "parquet.duckdb_extension.wasm.gz", "events.parquet"} <= set(files)
         assert manifest["totals"]["events"] == 1
         assert manifest["viewer"] == find_viewer().version != ""
 

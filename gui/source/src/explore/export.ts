@@ -9,7 +9,7 @@ import { type PageRow, pageSql } from './table';
 export const EXPORT_LIMIT = 500_000;
 /** JSON carries every field of every event, several times a CSV row's size. */
 export const JSON_EXPORT_LIMIT = 100_000;
-/** The text an export may build, as UTF-16 bytes; past it a tab is likely to run out of memory. */
+/** The text an export may build, as UTF-8 bytes; past it a tab is likely to run out of memory. */
 export const EXPORT_BUDGET = 400_000_000;
 
 export class ExportTooLarge extends Error {
@@ -31,11 +31,12 @@ export function limitNote(kind: 'csv' | 'json', count: number): string | null {
   return null;
 }
 
-/** Counts what a part costs against the budget; a part that would pass it ends the export. */
-function spend(used: number, part: string, budget: number): number {
-  const next = used + part.length * 2;
+/** Encode a batch straight to UTF-8 and enforce the byte budget. */
+function encodePart(encoder: TextEncoder, used: number, part: string, budget: number): { bytes: Uint8Array<ArrayBuffer>; used: number } {
+  const bytes = encoder.encode(part);
+  const next = used + bytes.byteLength;
   if (next > budget) throw new ExportTooLarge();
-  return next;
+  return { bytes, used: next };
 }
 export const SNAPSHOT_SQL = 'CREATE OR REPLACE TEMP TABLE export_ids AS SELECT * FROM view_ids';
 
@@ -91,16 +92,29 @@ export async function csvExport(
   batch = 10_000,
   budget = EXPORT_BUDGET,
 ): Promise<BlobPart[] | null> {
+  const encoder = new TextEncoder();
+  const colCount = columns.length;
+  const colKeys = columns.map((_, i) => `_zl_v${i}` as const);
+  const colNumeric = columns.map((c) => c.type !== 'VARCHAR');
   // The byte order mark makes Excel read the file as UTF-8.
-  const head = `\uFEFF${csvLine(['Time (UTC)', 'Level', ...columns.map((c) => c.name)])}`;
-  let used = spend(0, head, budget);
-  const parts: BlobPart[] = [head];
+  const head = encodePart(encoder, 0, `\uFEFF${csvLine(['Time (UTC)', 'Level', ...columns.map((c) => c.name)])}`, budget);
+  let used = head.used;
+  const parts: Uint8Array<ArrayBuffer>[] = [head.bytes];
   for (let from = 0; from < total; from += batch) {
     if (cancelled()) return null;
     const rows = await db.rows<PageRow>(pageSql(columns, from, from + batch, 'export_ids'), { cache: false, lane: 'export' });
-    const part = rows.map((row) => csvLine([isoTime(row._zl_t), levelName(row._zl_lvl), ...columns.map((_, i) => row[`_zl_v${i}`] ?? null)], [false, false, ...columns.map((c) => c.type !== 'VARCHAR')])).join('');
-    used = spend(used, part, budget);
-    parts.push(part);
+    let part = '';
+    for (let r = 0; r < rows.length; r++) {
+      const row = rows[r];
+      let line = `${csvCell(isoTime(row._zl_t), false)},${csvCell(levelName(row._zl_lvl), false)}`;
+      for (let i = 0; i < colCount; i++) line += `,${csvCell(row[colKeys[i]] ?? null, colNumeric[i])}`;
+      part += `${line}\r\n`;
+    }
+    if (part.length > 0) {
+      const encoded = encodePart(encoder, used, part, budget);
+      used = encoded.used;
+      parts.push(encoded.bytes);
+    }
     progress(Math.min(total, from + batch));
   }
   return parts;
@@ -116,30 +130,44 @@ export async function jsonExport(
   batch = 5_000,
   budget = EXPORT_BUDGET,
 ): Promise<BlobPart[] | null> {
-  const parts: BlobPart[] = [];
+  const encoder = new TextEncoder();
+  const fieldCount = fields.length;
+  const fieldKeys = fields.map((_, i) => `_zl_v${i}` as const);
+  const fieldNumeric = fields.map((f) => f.type !== 'VARCHAR');
+  const parts: Uint8Array<ArrayBuffer>[] = [];
   let used = 0;
-  const resolvers = new Map<string, (field: Field) => string>();
+  const resolvers = new Map<string, string[]>();
   for (let from = 0; from < total; from += batch) {
     if (cancelled()) return null;
     const rows = await db.rows<PageRow>(pageSql(fields, from, from + batch, 'export_ids', true), { cache: false, lane: 'export' });
-    const part = rows
-      .map((row) => {
-        const key = `${row._zl_part}\u0000${row._zl_spelling ?? ''}`;
-        let name = resolvers.get(key);
-        if (!name) {
-          name = nameResolver(manifest, row._zl_part ?? null, row._zl_spelling ?? null);
-          resolvers.set(key, name);
-        }
-        const resolve = name;
-        const entries = fields.flatMap((field, i) => {
-          const text = row[`_zl_v${i}`];
-          return text === null || text === undefined ? [] : [{ name: resolve(field), type: field.type, text }];
-        });
-        return `${eventJson(entries)}\n`;
-      })
-      .join('');
-    used = spend(used, part, budget);
-    parts.push(part);
+    let part = '';
+    for (let r = 0; r < rows.length; r++) {
+      const row = rows[r];
+      const key = `${row._zl_part}\u0000${row._zl_spelling ?? ''}`;
+      let prefixes = resolvers.get(key);
+      if (!prefixes) {
+        const resolve = nameResolver(manifest, row._zl_part ?? null, row._zl_spelling ?? null);
+        prefixes = new Array<string>(fieldCount);
+        for (let i = 0; i < fieldCount; i++) prefixes[i] = `${JSON.stringify(resolve(fields[i]))}:`;
+        resolvers.set(key, prefixes);
+      }
+      let line = '{';
+      let first = true;
+      for (let i = 0; i < fieldCount; i++) {
+        const text = row[fieldKeys[i]];
+        if (text === null || text === undefined) continue;
+        if (!first) line += ',';
+        first = false;
+        const value = fieldNumeric[i] && JSON_NUMBER.test(text) ? text : JSON.stringify(text);
+        line += prefixes[i] + value;
+      }
+      part += `${line}}\n`;
+    }
+    if (part.length > 0) {
+      const encoded = encodePart(encoder, used, part, budget);
+      used = encoded.used;
+      parts.push(encoded.bytes);
+    }
     progress(Math.min(total, from + batch));
   }
   return parts;

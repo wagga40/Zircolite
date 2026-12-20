@@ -22,13 +22,18 @@ export const SORT_PREFIX = 128;
 export type SortKey = Field | 'level';
 
 const pivotFields = new Set(['channel', 'eventid', ...(findShortcut('host')?.fields ?? []).map(asciiLower)]);
+const indexShortcuts = new Set(['rule', 'rulekey', 'level', 'tactic', 'technique', 'weekday', 'hour', 'uids', 'host']);
 
-/** Time and detection filters use _zl_time and _zl_uid, present in either table. */
-export function indexCovers(tree: Node | null): boolean {
+/** Time, detection and indexed full-text filters use _zl_time and _zl_uid, present in either table. */
+export function indexCovers(tree: Node | null, onIndex = false): boolean {
   if (tree === null) return true;
-  if (tree.kind === 'term') return tree.field !== null && pivotFields.has(asciiLower(tree.field));
-  if (tree.kind === 'not') return indexCovers(tree.item);
-  return tree.items.every(indexCovers);
+  if (tree.kind === 'term') {
+    if (tree.field === null) return onIndex;
+    if (!tree.fieldQuoted && indexShortcuts.has(asciiLower(tree.field))) return true;
+    return pivotFields.has(asciiLower(tree.field));
+  }
+  if (tree.kind === 'not') return indexCovers(tree.item, onIndex);
+  return tree.items.every((item) => indexCovers(item, onIndex));
 }
 
 export interface ExploreCounts {

@@ -121,6 +121,17 @@ describe('json', () => {
 describe('limits', () => {
   const tooLarge = 'The export would exceed 400 MB, which the browser may not hold. Narrow the search or the time range first.';
 
+  it('measures the budget in UTF-8 bytes via TextEncoder', async () => {
+    const encoder = new TextEncoder();
+    const utf8 = (s: string) => encoder.encode(s).byteLength;
+    await db.exec(idsSql('TRUE', false));
+    const count = await prepareExport(db);
+    const full = await csvExport(db, [field('Computer')], count, () => {}, () => false, 2);
+    const exactBytes = (full ?? []).reduce((sum, part) => sum + (part instanceof Uint8Array ? part.byteLength : utf8(String(part))), 0);
+    expect(await csvExport(db, [field('Computer')], count, () => {}, () => false, 2, exactBytes)).not.toBeNull();
+    await expect(csvExport(db, [field('Computer')], count, () => {}, () => false, 2, exactBytes - 1)).rejects.toBeInstanceOf(ExportTooLarge);
+  });
+
   it('a CSV export past its byte budget stops with a clear message', async () => {
     await db.exec(idsSql('TRUE', false));
     const count = await prepareExport(db);

@@ -1,7 +1,11 @@
+import type * as duckdb from '@duckdb/duckdb-wasm';
 import type { Engine } from './boot';
 import { type Activity, type QueryOptions, QueryScheduler, type Sender, Superseded } from './queries';
 import { EVENT_LEVELS_SQL } from './sql';
 import type { TextSource } from './textMatches';
+
+// DuckDBDataProtocol.BROWSER_FILEREADER, kept literal so importing db.ts in Node does not pull in Worker globals.
+const BROWSER_FILEREADER = 2 as duckdb.DuckDBDataProtocol;
 
 export interface Db {
   /** Rows as plain objects. Pass cache: false when the text stays the same but the data changed (pages of view_ids). */
@@ -11,6 +15,8 @@ export interface Db {
   cancel(lane?: string): void;
   /** Make bytes readable to the engine under a file name, as the boot does for the tables. */
   register(name: string, bytes: Uint8Array): Promise<void>;
+  /** Make a Blob readable to the engine under a file name without copying it into the WASM heap. */
+  registerHandle?(name: string, blob: Blob): Promise<void>;
   /** The first bare-word query loads the full-text index and opens its view. */
   useTextIndex(source: TextSource): void;
   /**
@@ -31,7 +37,13 @@ function segment(name: string): string {
   return name.replace(/[%:#]/g, (c) => encodeURIComponent(c));
 }
 
-function over(scheduler: QueryScheduler, register: Db['register'], prefix: string, alive: () => boolean): ScopedDb {
+function over(
+  scheduler: QueryScheduler,
+  register: Db['register'],
+  registerHandle: Db['registerHandle'],
+  prefix: string,
+  alive: () => boolean,
+): ScopedDb {
   let disposed = false;
   let unnamed = 0;
   const live = () => !disposed && alive();
@@ -43,8 +55,9 @@ function over(scheduler: QueryScheduler, register: Db['register'], prefix: strin
     exec: (sql, options = {}) => (live() ? scheduler.exec(sql, { lane: lane(options.lane) }) : Promise.reject(new Superseded())),
     cancel: (name) => (name === undefined ? scheduler.cancel() : scheduler.cancel(prefix + segment(name))),
     register,
+    ...(registerHandle ? { registerHandle } : {}),
     useTextIndex: (source) => scheduler.useTextIndex(source),
-    scope: (name) => over(scheduler, register, `${prefix}${segment(name)}:`, live),
+    scope: (name) => over(scheduler, register, registerHandle, `${prefix}${segment(name)}:`, live),
     dispose: () => {
       disposed = true;
       if (prefix) scheduler.cancelPrefix(prefix);
@@ -56,7 +69,14 @@ function over(scheduler: QueryScheduler, register: Db['register'], prefix: strin
 export async function openDb(engine: Engine, options: { onActivity?: (activity: Activity) => void } = {}): Promise<Db> {
   // DuckDB-WASM's reader is typed against its own Arrow classes; the scheduler needs only toArray and toJSON.
   const scheduler = new QueryScheduler(engine.conn as unknown as Sender, { onActivity: options.onActivity });
-  const { dispose: _, ...db } = over(scheduler, (name, bytes) => engine.db.registerFileBuffer(name, bytes), '', () => true);
+  const registerHandle: Db['registerHandle'] = async (name, blob) => {
+    if (typeof engine.db.registerFileHandle === 'function') {
+      await engine.db.registerFileHandle(name, blob, BROWSER_FILEREADER, true);
+    } else {
+      await engine.db.registerFileBuffer(name, new Uint8Array(await blob.arrayBuffer()));
+    }
+  };
+  const { dispose: _, ...db } = over(scheduler, (name, bytes) => engine.db.registerFileBuffer(name, bytes), registerHandle, '', () => true);
   await db.exec(EVENT_LEVELS_SQL);
   return db;
 }

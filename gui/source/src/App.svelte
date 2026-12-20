@@ -53,8 +53,9 @@
     const opened = await openDb(engine, { onActivity: (next) => Object.assign(activity, next) });
     phase = 'Checking the package';
     const exploreCount = hasExploreTable(m) ? ', (SELECT count(*) FROM explore)::DOUBLE AS explore' : '';
-    const [counts] = await opened.rows<{ events: number; hits: number; explore?: number }>(
-      `SELECT (SELECT count(*) FROM events)::DOUBLE AS events, (SELECT count(*) FROM hits)::DOUBLE AS hits${exploreCount}`,
+    const [counts] = await opened.rows<{ events: number; hits: number; detected: number; explore?: number }>(
+      `SELECT (SELECT count(*) FROM events)::DOUBLE AS events, (SELECT count(*) FROM hits)::DOUBLE AS hits, ` +
+        `(SELECT count(*) FROM event_levels)::DOUBLE AS detected${exploreCount}`,
       { cache: false },
     );
     engineEvents = counts.events;
@@ -66,11 +67,15 @@
     if (counts.explore !== undefined && counts.explore !== counts.events) {
       throw new Error(`The Explore index holds ${counts.explore} rows for ${counts.events} events. Extract the whole archive again, or re-create the package.`);
     }
-    const [withHits] = await opened.rows<{ n: number }>('SELECT count(*)::DOUBLE AS n FROM event_levels', { cache: false });
-    detected = withHits.n;
+    detected = counts.detected;
     schema = Schema.fromManifest(m);
     bindHash(view);
-    configureTextIndex(m, opened, (file, progress) => store.readBytes(file, progress));
+    configureTextIndex(
+      m,
+      opened,
+      (file, progress) => store.readBytes(file, progress),
+      (file, progress) => store.loadBlob(file, progress),
+    );
     db = opened;
     document.title = 'Zircolite — ready';
   }

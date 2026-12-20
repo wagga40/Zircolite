@@ -83,6 +83,15 @@ describe('parse', () => {
   it('accepts reasonable nesting', () => {
     expect(parse(`${'('.repeat(60)}a${')'.repeat(60)}`)).not.toBeNull();
   });
+
+  it('memoizes the last parsed input and freezes the returned tree', () => {
+    const first = parse('host:DC01 EventID:4624');
+    expect(parse('host:DC01 EventID:4624')).toBe(first);
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(parse('host:WS02')).not.toBe(first);
+    expect(() => parse('(')).toThrowError(SearchError);
+    expect(parse('host:WS02')).toEqual(parse('host:WS02'));
+  });
 });
 
 describe('compile against DuckDB', () => {
@@ -195,14 +204,43 @@ describe('the full-text index', () => {
     expect(compile(parse('powershell'), schema, { textIndex: true })).toContain('FROM fulltext');
   });
 
-  it('adds ESCAPE to a LIKE only when its pattern holds a backslash', () => {
-    for (const options of [{ textIndex: true }, {}]) {
-      expect(compile(parse('powershell'), schema, options)).not.toContain('ESCAPE');
-      expect(compile(parse('50_off'), schema, options)).toContain("ESCAPE '\\'");
-      expect(compile(parse('"C:\\Tools"'), schema, options)).toContain("ESCAPE '\\'");
-    }
+  it('uses contains() for literal indexed bare words and avoids ESCAPE on single-segment field patterns', () => {
+    expect(compile(parse('powershell'), schema, { textIndex: true })).toBe(
+      `_zl_uid IN (SELECT _zl_uid FROM fulltext WHERE contains(_zl_text, lower('powershell')))`,
+    );
+    expect(compile(parse('50_off'), schema, { textIndex: true })).toBe(
+      `_zl_uid IN (SELECT _zl_uid FROM fulltext WHERE contains(_zl_text, lower('50_off')))`,
+    );
+    expect(compile(parse('"C:\\Tools"'), schema, { textIndex: true })).toBe(
+      `_zl_uid IN (SELECT _zl_uid FROM fulltext WHERE contains(_zl_text, lower('C:\\Tools')))`,
+    );
+    expect(compile(parse('50_off*'), schema, { textIndex: true })).toContain("LIKE lower('%50\\_off%%')");
+    expect(compile(parse('50_off'), schema, {})).toContain("ESCAPE '\\'");
+    expect(compile(parse('"C:\\Tools"'), schema, {})).toContain("ESCAPE '\\'");
     expect(compile(parse('Image:*cmd.exe'), schema)).not.toContain('ESCAPE');
-    expect(compile(parse('Image:*50_off*'), schema)).toContain('ESCAPE');
+    expect(compile(parse('Image:*50_off*'), schema)).toBe(`contains(lower("Image"), lower('50_off'))`);
+    expect(compile(parse('Image:"C:\\\\Tools\\\\"*'), schema)).toBe(`prefix(lower("Image"), lower('C:\\Tools\\'))`);
+    expect(compile(parse('Image:"C:\\\\Windows\\\\System32\\\\cmd.exe"'), schema)).toBe(
+      `lower("Image") = lower('C:\\Windows\\System32\\cmd.exe')`,
+    );
+    expect(compile(parse('Image:*50_off*a'), schema)).toContain('ESCAPE');
+  });
+
+  it.each([
+    'Image:"C:\\\\Windows\\\\System32\\\\cmd.exe"',
+    'Image:"C:\\\\Windows\\\\"*',
+    'Image:*\\cmd.exe',
+    'Image:*50_off*',
+    'Image:*5_off*',
+    'CommandLine:*100%*',
+    'CommandLine:*"it\'s"*',
+    'CommandLine:*a%b*',
+    '50_off',
+    '"C:\\Tools"',
+    '"100% it\'s"',
+  ])('matches DuckDB semantics identically for %s', async (query) => {
+    const tree = parse(query);
+    expect(await db.uids(compile(tree, schema, { textIndex: true }))).toEqual(await db.uids(compile(tree, schema)));
   });
 });
 
@@ -262,7 +300,9 @@ describe('field contains', () => {
     expect(compile(parse('CommandLine:*whoami*'), schema)).toBe(`"CommandLine" ILIKE '%whoami%'`);
     expect(compile(parse('CommandLine:*whoami*'), schema, matches)).toBe(`_zl_uid IN (SELECT _zl_uid FROM events WHERE "CommandLine" ILIKE '%whoami%')`);
     expect(compile(parse('EventID:*62*'), schema, matches)).toBe(`_zl_uid IN (SELECT _zl_uid FROM events WHERE CAST("EventID" AS VARCHAR) ILIKE '%62%')`);
-    expect(compile(parse('Image:*\\cmd.exe'), schema, matches)).toBe(`_zl_uid IN (SELECT _zl_uid FROM events WHERE "Image" ILIKE '%\\\\cmd.exe' ESCAPE '\\')`);
+    expect(compile(parse('Image:*\\cmd.exe'), schema, matches)).toBe(
+      `_zl_uid IN (SELECT _zl_uid FROM events WHERE suffix(lower("Image"), lower('\\cmd.exe')))`,
+    );
     expect(compile(parse('Image:C:*'), schema, matches)).toBe(`"Image" ILIKE 'C:%'`);
     expect(compile(parse('EventID:4624'), schema, matches)).toBe('"EventID" = 4624');
   });

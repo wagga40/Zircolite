@@ -12,7 +12,18 @@ export function isSuperseded(error: unknown): boolean {
   return error instanceof Superseded;
 }
 
-type Batch = { toArray(): { toJSON(): Record<string, unknown> }[] };
+interface ArrowColumn {
+  type?: { typeId?: number; bitWidth?: number };
+  get(index: number): unknown;
+}
+
+interface ColumnarBatch {
+  schema?: { fields: { name: string }[] };
+  numRows?: number;
+  getChildAt?(index: number): ArrowColumn | null;
+}
+
+type Batch = { toArray(): { toJSON(): Record<string, unknown> }[] } & ColumnarBatch;
 
 /** What the scheduler needs from a DuckDB-WASM connection. */
 export interface Sender {
@@ -50,6 +61,42 @@ interface Job {
 }
 
 const CACHE_ENTRIES = 256;
+export const CACHE_MAX_BYTES = 32 * 1024 * 1024;
+const CACHE_ENTRY_MAX_BYTES = 16 * 1024 * 1024;
+
+// Arrow Type IDs for primitives whose get() values never need plain() conversion.
+// Int (2) includes Int64/Uint64, so only widths <= 32 skip plain().
+function isRawArrowType(col: ArrowColumn | null): boolean {
+  const id = col?.type?.typeId;
+  if (id === 5 || id === 20 || id === 3 || id === 6) return true;
+  return id === 2 && col?.type?.bitWidth !== undefined && col.type.bitWidth <= 32;
+}
+
+function estimateValueBytes(value: unknown, depth = 0): number {
+  if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean') return 8;
+  if (typeof value === 'string') return value.length * 2 + 16;
+  if (typeof value === 'bigint') return 16;
+  if (depth >= 4) return 32;
+  if (Array.isArray(value)) {
+    let total = 32;
+    for (let i = 0; i < value.length; i++) total += estimateValueBytes(value[i], depth + 1);
+    return total;
+  }
+  if (typeof value === 'object') {
+    let total = 64;
+    for (const key of Object.keys(value)) {
+      total += key.length * 2 + 16 + estimateValueBytes((value as Record<string, unknown>)[key], depth + 1);
+    }
+    return total;
+  }
+  return 8;
+}
+
+function estimateRowsBytes(rows: Record<string, unknown>[]): number {
+  let total = 32;
+  for (let r = 0; r < rows.length; r++) total += estimateValueBytes(rows[r], 0);
+  return total;
+}
 
 /** A value as the views use it: exact 64-bit integers as numbers, lists as arrays. */
 export function plain(value: unknown, column: string): unknown {
@@ -76,7 +123,9 @@ export class QueryScheduler {
   private readonly conn: Sender;
   private readonly queue: Job[] = [];
   private running: Job | null = null;
-  private readonly cache = new Map<string, Record<string, unknown>[]>();
+  private readonly cache = new Map<string, { rows: Record<string, unknown>[]; bytes: number }>();
+  private cacheBytes = 0;
+  private readonly cacheMaxBytes: number;
   private readonly matches: TextMatches;
   private readonly fields: FieldMatches;
   private readonly onActivity: (activity: Activity) => void;
@@ -87,15 +136,20 @@ export class QueryScheduler {
    * largeColumn: the column size from which a field match gets a table; sliceBytes: how much each slice of its scan reads. Tests lower both.
    * onActivity: told whenever what the page waits for changes.
    */
-  constructor(conn: Sender, options: { largeColumn?: number; sliceBytes?: number; onActivity?: (activity: Activity) => void } = {}) {
+  constructor(
+    conn: Sender,
+    options: { largeColumn?: number; sliceBytes?: number; cacheMaxBytes?: number; onActivity?: (activity: Activity) => void } = {},
+  ) {
     this.conn = conn;
+    this.cacheMaxBytes = options.cacheMaxBytes ?? CACHE_MAX_BYTES;
     this.onActivity = options.onActivity ?? (() => {});
     const progress = (scan: Scan) => {
       this.scan = scan;
       this.report();
     };
-    this.matches = new TextMatches((sql) => this.collect(sql), progress);
-    this.fields = new FieldMatches((sql) => this.collect(sql), options.largeColumn, options.sliceBytes, progress);
+    const runMeta = (sql: string) => this.collect(sql, true, () => this.running?.cancelled ?? false);
+    this.matches = new TextMatches(runMeta, progress, options.sliceBytes);
+    this.fields = new FieldMatches(runMeta, options.largeColumn, options.sliceBytes, progress);
   }
 
   rows<T = Record<string, unknown>>(sql: string, options: QueryOptions = {}): Promise<T[]> {
@@ -106,7 +160,7 @@ export class QueryScheduler {
     if (hit) {
       this.cache.delete(sql);
       this.cache.set(sql, hit);
-      return Promise.resolve(hit as T[]);
+      return Promise.resolve(hit.rows as T[]);
     }
     return this.enqueue(sql, lane, true, cache) as Promise<T[]>;
   }
@@ -178,7 +232,7 @@ export class QueryScheduler {
       }
       // A cancel that came before the statement was sent had nothing in the engine to stop.
       if (job.cancelled) throw new Superseded();
-      const out = await this.collect(sql, job.rows);
+      const out = await this.collect(sql, job.rows, () => job.cancelled);
       if (job.cancelled) throw new Superseded();
       if (job.cache) this.remember(job.sql, out);
       job.resolve(out);
@@ -232,27 +286,61 @@ export class QueryScheduler {
     };
   }
 
-  private async collect(sql: string, keep = true): Promise<Record<string, unknown>[]> {
+  private async collect(sql: string, keep = true, cancelled: () => boolean = () => false): Promise<Record<string, unknown>[]> {
     const reader = await this.conn.send(sql);
     const out: Record<string, unknown>[] = [];
     for await (const batch of reader) {
+      if (cancelled()) break;
       if (!keep) continue;
-      for (const row of batch.toArray()) {
-        const object = row.toJSON();
-        const clean: Record<string, unknown> = {};
-        for (const key of Object.keys(object)) clean[key] = plain(object[key], key);
-        out.push(clean);
+      if (batch.schema?.fields && typeof batch.getChildAt === 'function' && typeof batch.numRows === 'number') {
+        const fields = batch.schema.fields;
+        const count = fields.length;
+        const names = new Array<string>(count);
+        const cols = new Array<ArrowColumn | null>(count);
+        const raw = new Array<boolean>(count);
+        for (let c = 0; c < count; c++) {
+          const col = batch.getChildAt(c);
+          names[c] = fields[c].name;
+          cols[c] = col;
+          raw[c] = isRawArrowType(col);
+        }
+        const rows = batch.numRows;
+        for (let r = 0; r < rows; r++) {
+          const clean: Record<string, unknown> = {};
+          for (let c = 0; c < count; c++) {
+            const col = cols[c];
+            const value = col ? col.get(r) : null;
+            clean[names[c]] = raw[c] ? value : plain(value, names[c]);
+          }
+          out.push(clean);
+        }
+      } else {
+        for (const row of batch.toArray()) {
+          const object = row.toJSON();
+          const clean: Record<string, unknown> = {};
+          for (const key of Object.keys(object)) clean[key] = plain(object[key], key);
+          out.push(clean);
+        }
       }
     }
     return out;
   }
 
   private remember(sql: string, rows: Record<string, unknown>[]): void {
-    this.cache.set(sql, rows);
-    while (this.cache.size > CACHE_ENTRIES) {
-      const oldest = this.cache.keys().next().value;
+    const existing = this.cache.get(sql);
+    if (existing) {
+      this.cacheBytes -= existing.bytes;
+      this.cache.delete(sql);
+    }
+    const bytes = estimateRowsBytes(rows);
+    if (bytes > Math.min(CACHE_ENTRY_MAX_BYTES, this.cacheMaxBytes)) return;
+    this.cache.set(sql, { rows, bytes });
+    this.cacheBytes += bytes;
+    while (this.cache.size > CACHE_ENTRIES || this.cacheBytes > this.cacheMaxBytes) {
+      const oldest = this.cache.entries().next().value;
       if (oldest === undefined) break;
-      this.cache.delete(oldest);
+      this.cache.delete(oldest[0]);
+      this.cacheBytes -= oldest[1].bytes;
     }
   }
 }

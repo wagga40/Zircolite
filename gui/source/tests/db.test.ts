@@ -46,6 +46,45 @@ describe('openDb', () => {
     await db.register('text.parquet', new Uint8Array([1]));
     expect(registered).toEqual(['text.parquet']);
   });
+
+  it('registers Blob handles via BROWSER_FILEREADER when available, or falls back to buffer registration', async () => {
+    const handles: [string, Blob, number, boolean][] = [];
+    const buffers: [string, Uint8Array][] = [];
+    const conn = {
+      async send() {
+        return (async function* () {})();
+      },
+      async cancelSent() {
+        return false;
+      },
+    };
+    const withHandle = {
+      db: {
+        async registerFileBuffer(name: string, bytes: Uint8Array) { buffers.push([name, bytes]); },
+        async registerFileHandle(name: string, handle: Blob, protocol: number, directIO: boolean) {
+          handles.push([name, handle, protocol, directIO]);
+        },
+      },
+      conn,
+    } as unknown as Engine;
+    const db1 = await openDb(withHandle);
+    const blob = new Blob(['parquet']);
+    await db1.registerHandle?.('text.parquet', blob);
+    expect(handles).toEqual([['text.parquet', blob, 2, true]]);
+    expect(buffers).toEqual([]);
+
+    const withoutHandle = {
+      db: {
+        async registerFileBuffer(name: string, bytes: Uint8Array) { buffers.push([name, bytes]); },
+      },
+      conn,
+    } as unknown as Engine;
+    const db2 = await openDb(withoutHandle);
+    await db2.registerHandle?.('text.parquet', blob);
+    expect(buffers).toHaveLength(1);
+    expect(buffers[0][0]).toBe('text.parquet');
+    expect(new TextDecoder().decode(buffers[0][1])).toBe('parquet');
+  });
 });
 
 /** A Db over a connection whose queries finish when the test says so. */

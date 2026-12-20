@@ -63,17 +63,18 @@ function notices() {
 }
 
 fs.copyFileSync(path.join(root, 'index.html'), path.join(out, 'index.html'));
-fs.copyFileSync(path.join(dist, 'duckdb-browser-eh.worker.js'), path.join(out, 'duckdb-browser-eh.worker.js'));
 // pako, not node:zlib: zlib's output differs across Node builds and CPUs, and CI
 // must rebuild these bytes exactly. A fixed time and OS keep the header the same too.
-fs.writeFileSync(path.join(out, 'duckdb-eh.wasm.gz'), gzip(fs.readFileSync(path.join(dist, 'duckdb-eh.wasm')), { level: 9, header: { time: 0, os: 255 } }));
-fs.writeFileSync(path.join(out, 'parquet.duckdb_extension.wasm'), await parquetExtension());
+const gzipOptions = { level: 9, header: { time: 0, os: 255 } };
+fs.writeFileSync(path.join(out, 'duckdb-eh.wasm.gz'), gzip(fs.readFileSync(path.join(dist, 'duckdb-eh.wasm')), gzipOptions));
+fs.writeFileSync(path.join(out, 'duckdb-browser-eh.worker.js.gz'), gzip(fs.readFileSync(path.join(dist, 'duckdb-browser-eh.worker.js')), gzipOptions));
+fs.writeFileSync(path.join(out, 'parquet.duckdb_extension.wasm.gz'), gzip(await parquetExtension(), gzipOptions));
 fs.writeFileSync(path.join(out, 'THIRD_PARTY_NOTICES.txt'), notices());
 fs.writeFileSync(path.join(out, 'viewer.json'), JSON.stringify({
   data_format: 1,
   version: pkg.version,
   duckdb_wasm: pkg.dependencies['@duckdb/duckdb-wasm'],
   copy: ['index.html', 'app.js', 'app.css', 'THIRD_PARTY_NOTICES.txt'],
-  wrap: ['duckdb-eh.wasm.gz', 'duckdb-browser-eh.worker.js', 'parquet.duckdb_extension.wasm'],
+  wrap: ['duckdb-eh.wasm.gz', 'duckdb-browser-eh.worker.js.gz', 'parquet.duckdb_extension.wasm.gz'],
 }, null, 2) + '\n');
 console.log(`viewer written to ${out}`);

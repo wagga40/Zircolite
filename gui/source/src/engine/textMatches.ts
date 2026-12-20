@@ -53,32 +53,74 @@ export interface TextSource {
   failed(error: unknown): void;
 }
 
-/** The predicate compile() writes for a bare word; `like` is the lowercased pattern literal. */
+/** The predicate compile() writes for a bare word with an unquoted wildcard; `like` is the lowercased pattern literal. */
 export function textPredicate(like: string): string {
   return `_zl_uid IN (SELECT _zl_uid FROM fulltext WHERE _zl_text LIKE ${like}${escapeClause(like)})`;
 }
 
-// A bare word's pattern always opens and closes with %. Only a match that starts outside every
-// literal and quoted name is a predicate: a value, or a field name taken from the logs, may spell one.
-const PREDICATE = /_zl_uid IN \(SELECT _zl_uid FROM fulltext WHERE _zl_text LIKE (lower\('%(?:[^']|'')*%'\))(?: ESCAPE '\\')?\)/g;
+/** The predicate compile() writes for a bare word without an unquoted wildcard. */
+export function textContainsPredicate(needle: string): string {
+  return `_zl_uid IN (SELECT _zl_uid FROM fulltext WHERE contains(_zl_text, ${needle}))`;
+}
+
+// A bare word's pattern always opens and closes with % when using LIKE; literal bare words use contains().
+// Only a match that starts outside every literal and quoted name is a predicate: a value, or a field name
+// taken from the logs, may spell one.
+const TEXT_LIKE = String.raw`_zl_text LIKE lower\('%(?:[^']|'')*%'\)(?: ESCAPE '\\')?`;
+const TEXT_CONTAINS = String.raw`contains\(_zl_text, lower\('(?:[^']|'')*'\)\)`;
+const PREDICATE = new RegExp(String.raw`_zl_uid IN \(SELECT _zl_uid FROM fulltext WHERE (${TEXT_LIKE}|${TEXT_CONTAINS})\)`, 'g');
 
 // A field match compile() writes for a pattern that opens with %. A name's own quotes are doubled, so a
 // match that starts outside every literal and quoted name reads the name and the pattern as compile wrote them.
 const COLUMN = String.raw`(?:"(?:[^"]|"")+"|CAST\("(?:[^"]|"")+" AS VARCHAR\))`;
 const OPEN_LITERAL = String.raw`'%(?:[^']|'')*'`;
-const FIELD_PREDICATE = new RegExp(String.raw`_zl_uid IN \(SELECT _zl_uid FROM events WHERE (${COLUMN} ILIKE ${OPEN_LITERAL}(?: ESCAPE '\\')?)\)`, 'g');
+const LITERAL = String.raw`'(?:[^']|'')*'`;
+const FIELD_PREDICATE = new RegExp(
+  String.raw`_zl_uid IN \(SELECT _zl_uid FROM events WHERE (${COLUMN} ILIKE ${OPEN_LITERAL}(?: ESCAPE '\\')?|(?:contains|suffix)\(lower\(${COLUMN}\), lower\(${LITERAL}\)\))\)`,
+  'g',
+);
 // One run of text between two wildcards, with nothing escaped: a plain contains.
 const PLAIN_CONTAINS = new RegExp(String.raw`^(${COLUMN}) ILIKE ('%(?:[^%_'\\]|'')*%')$`);
+// An escaped ILIKE pattern opening with %, so single-segment patterns can avoid ESCAPE '\'.
+const ESCAPED_OPEN_ILIKE = new RegExp(String.raw`^(${COLUMN}) ILIKE ('%(?:[^']|'')*') ESCAPE '\\'$`);
+
+function unescapeSingleSegmentLike(rawLiteral: string): { lit: string; hasAfter: boolean } | null {
+  const inner = rawLiteral.slice(2, -1).replaceAll("''", "'");
+  let lit = '';
+  let hasAfter = false;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (ch === '\\') {
+      const next = inner[++i];
+      if (next === undefined) return null;
+      lit += next;
+    } else if (ch === '%') {
+      if (i === inner.length - 1) hasAfter = true;
+      else return null;
+    } else if (ch === '_') {
+      return null;
+    } else {
+      lit += ch;
+    }
+  }
+  return { lit, hasAfter };
+}
 
 /**
  * A field predicate as a large column's scan runs it. lower() on both sides
  * is what ILIKE does, and the engine answers LIKE '%x%' with its contains(),
- * twice as fast over 3 GiB of messages; on short values, which ILIKE rejects
- * from their first characters, lowering every value costs more than it saves.
+ * twice as fast over 3 GiB of messages; single-segment escaped patterns use
+ * contains()/suffix() directly to avoid ESCAPE '\'.
  */
 export function largeScan(predicate: string): string {
   const plain = PLAIN_CONTAINS.exec(predicate);
-  return plain ? `lower(${plain[1]}) LIKE lower(${plain[2]})` : predicate;
+  if (plain) return `lower(${plain[1]}) LIKE lower(${plain[2]})`;
+  const escaped = ESCAPED_OPEN_ILIKE.exec(predicate);
+  if (escaped) {
+    const decoded = unescapeSingleSegmentLike(escaped[2]);
+    if (decoded) return `${decoded.hasAfter ? 'contains' : 'suffix'}(lower(${escaped[1]}), lower(${str(decoded.lit)}))`;
+  }
+  return predicate;
 }
 
 /** The registered name of the events file, whose row groups a field scan is sliced along. */
@@ -124,6 +166,8 @@ export function sliceBounds(firstUids: number[], slices = SLICES): number[] {
 }
 
 interface Kind {
+  /** Cheap substring required before scanning quotes and running pattern. */
+  marker: string;
   /** Finds each predicate; its first group tells two predicates apart. */
   pattern: RegExp;
   /** The prefix of the tables that hold the matches. */
@@ -148,23 +192,31 @@ class Matches {
   constructor(
     protected readonly run: RunSql,
     private readonly kind: Kind,
-    private readonly progress: Progress = () => {},
+    protected readonly progress: Progress = () => {},
   ) {}
 
   /** The query with each predicate answered from its table of matches, built first when it is missing. */
   async prepare(sql: string, stop: Stop): Promise<string> {
+    if (!sql.includes(this.kind.marker)) return sql;
     const pattern = this.kind.pattern;
     const free = outsideQuotes(sql);
     const keys = [...new Set([...sql.matchAll(pattern)].filter((m) => free(m.index)).map((m) => m[1]))];
     if (keys.length === 0) return sql;
     const tabled = new Set<string>();
     for (const key of keys) if (await this.worth(key, stop)) tabled.add(key);
-    if (tabled.size > 0) await this.ready(stop);
-    for (const key of tabled) await this.build(key, tabled, stop);
+    if (tabled.size > 0) {
+      await this.ready(stop);
+      await this.buildAll(tabled, stop);
+    }
     return sql.replace(pattern, (whole: string, key: string, at: number) => {
       if (!free(at)) return whole;
       return tabled.has(key) ? `_zl_uid IN (SELECT _zl_uid FROM ${(this.entries.get(key) as Entry).table})` : `(${key})`;
     });
+  }
+
+  /** Build all tabled predicates needed by the query. */
+  protected async buildAll(tabled: Set<string>, stop: Stop): Promise<void> {
+    for (const key of tabled) await this.build(key, tabled, stop);
   }
 
   /** Whether a predicate is worth a table; one that is not is answered in place, as the same predicate. */
@@ -183,18 +235,27 @@ class Matches {
   /** A scan failed for a reason of its own, not a Stop. */
   protected broken(_error: unknown): void {}
 
-  private async build(key: string, wanted: Set<string>, stop: Stop): Promise<void> {
-    let entry = this.entries.get(key);
-    if (entry) {
+  protected touchEntry(key: string): { entry: Entry; isNew: boolean } {
+    const existing = this.entries.get(key);
+    if (existing) {
       // Most recently used last, so the oldest is the one dropped.
       this.entries.delete(key);
-      this.entries.set(key, entry);
-      if (entry.ready) return;
-    } else {
-      entry = { table: `${this.kind.table}${++this.counter}`, done: 0, ready: false };
-      this.entries.set(key, entry);
-      await this.evict(wanted, stop);
+      this.entries.set(key, existing);
+      return { entry: existing, isNew: false };
     }
+    const entry: Entry = { table: `${this.kind.table}${++this.counter}`, done: 0, ready: false };
+    this.entries.set(key, entry);
+    return { entry, isNew: true };
+  }
+
+  private async build(key: string, wanted: Set<string>, stop: Stop): Promise<void> {
+    const { entry, isNew } = this.touchEntry(key);
+    if (!isNew && entry.ready) return;
+    if (isNew) await this.evict(wanted, stop);
+    await this.buildEntry(key, entry, stop);
+  }
+
+  protected async buildEntry(key: string, entry: Entry, stop: Stop): Promise<void> {
     const bounds = sliceBounds(await this.rowGroups(stop), this.slices(key));
     const scan = (done: number) => this.progress({ label: this.kind.label(key), done, total: bounds.length + 1 });
     while (entry.done <= bounds.length) {
@@ -216,7 +277,7 @@ class Matches {
     entry.ready = true;
   }
 
-  private async rowGroups(stop: Stop): Promise<number[]> {
+  protected async rowGroups(stop: Stop): Promise<number[]> {
     if (this.firsts) return this.firsts;
     if (stop.cancelled()) throw stop.superseded();
     let firsts: number[] = [];
@@ -235,7 +296,7 @@ class Matches {
     return firsts;
   }
 
-  private async evict(wanted: Set<string>, stop: Stop): Promise<void> {
+  protected async evict(wanted: Set<string>, stop: Stop): Promise<void> {
     for (const [key, entry] of [...this.entries]) {
       if (this.entries.size <= KEPT) break;
       if (wanted.has(key)) continue;
@@ -254,17 +315,21 @@ class Matches {
   }
 }
 
+const TEXT_SLICE_BYTES = 16 * 1024 * 1024;
+
 export class TextMatches extends Matches {
   /** Without a source the view is taken to exist already; a query over a missing view fails on its own. */
   private source: TextSource | null = null;
   private opened = false;
+  private textBytes: number | null | undefined = undefined;
 
-  constructor(run: RunSql, progress?: Progress) {
+  constructor(run: RunSql, progress?: Progress, private readonly sliceBytes = TEXT_SLICE_BYTES) {
     super(run, {
+      marker: 'fulltext',
       pattern: PREDICATE,
       table: '_zl_tm_',
       file: TEXT_FILE,
-      scan: (like) => `SELECT _zl_uid FROM fulltext WHERE _zl_text LIKE ${like}${escapeClause(like)}`,
+      scan: (condition) => `SELECT _zl_uid FROM fulltext WHERE ${condition}`,
       label: () => 'Searching every field',
     }, progress);
   }
@@ -272,24 +337,109 @@ export class TextMatches extends Matches {
   use(source: TextSource): void {
     this.source = source;
     this.opened = false;
+    this.textBytes = undefined;
+  }
+
+  protected override slices(): number {
+    if (this.textBytes === null || this.textBytes === undefined) return SLICES;
+    return Math.min(SLICES, Math.max(1, Math.ceil(this.textBytes / this.sliceBytes)));
   }
 
   protected override async ready(stop: Stop): Promise<void> {
     const source = this.source;
-    if (this.opened || source === null) return;
-    if (stop.cancelled()) throw stop.superseded();
-    await stop.until(source.load());
-    // Given up while the file was on its way: the view can be opened by whoever asks next.
+    if (!this.opened && source !== null) {
+      if (stop.cancelled()) throw stop.superseded();
+      await stop.until(source.load());
+      // Given up while the file was on its way: the view can be opened by whoever asks next.
+      if (stop.cancelled()) throw stop.superseded();
+      try {
+        await this.run(TEXT_VIEW_SQL);
+      } catch (error) {
+        // A Stop that interrupted the statement says nothing about the file.
+        if (stop.cancelled()) throw stop.superseded();
+        source.failed(error);
+        throw error;
+      }
+      if (this.source === source) this.opened = true;
+    }
+    await this.loadTextBytes(stop);
+  }
+
+  protected override async buildAll(tabled: Set<string>, stop: Stop): Promise<void> {
+    const pending: { key: string; entry: Entry }[] = [];
+    let added = false;
+    for (const key of tabled) {
+      const { entry, isNew } = this.touchEntry(key);
+      if (isNew) added = true;
+      if (!entry.ready) pending.push({ key, entry });
+    }
+    if (added) await this.evict(tabled, stop);
+    if (pending.length === 0) return;
+    if (pending.length === 1) {
+      await this.buildEntry(pending[0].key, pending[0].entry, stop);
+      return;
+    }
+    const groups = new Map<number, { key: string; entry: Entry }[]>();
+    for (const item of pending) {
+      const list = groups.get(item.entry.done);
+      if (list) list.push(item);
+      else groups.set(item.entry.done, [item]);
+    }
+    for (const group of groups.values()) {
+      if (group.length === 1) await this.buildEntry(group[0].key, group[0].entry, stop);
+      else await this.buildShared(group, stop);
+    }
+  }
+
+  private async buildShared(group: { key: string; entry: Entry }[], stop: Stop): Promise<void> {
+    const bounds = sliceBounds(await this.rowGroups(stop), this.slices());
+    const start = group[0].entry.done;
+    const scan = (done: number) => this.progress({ label: 'Searching every field', done, total: bounds.length + 1 });
+    const cols = group.map(({ key }, i) => `(${key}) AS m${i}`).join(', ');
+    const any = group.map(({ key }) => `(${key})`).join(' OR ');
+    for (let s = start; s <= bounds.length; s++) {
+      if (stop.cancelled()) throw stop.superseded();
+      scan(s);
+      const low = s > 0 ? ` AND _zl_uid >= ${bounds[s - 1]}` : '';
+      const high = s < bounds.length ? ` AND _zl_uid < ${bounds[s]}` : '';
+      try {
+        await this.run(`CREATE OR REPLACE TEMP TABLE _zl_sl AS SELECT _zl_uid, ${cols} FROM fulltext WHERE (${any})${low}${high}`);
+        for (let i = 0; i < group.length; i++) {
+          if (stop.cancelled()) throw stop.superseded();
+          const table = group[i].entry.table;
+          await this.run(
+            s === 0
+              ? `CREATE OR REPLACE TEMP TABLE ${table} AS SELECT _zl_uid FROM _zl_sl WHERE m${i}`
+              : `INSERT INTO ${table} SELECT _zl_uid FROM _zl_sl WHERE m${i}`,
+          );
+        }
+        if (stop.cancelled()) throw stop.superseded();
+        await this.run('DROP TABLE IF EXISTS _zl_sl');
+      } catch (error) {
+        if (stop.cancelled()) throw stop.superseded();
+        await this.run('DROP TABLE IF EXISTS _zl_sl').catch(() => {});
+        this.broken(error);
+        throw error;
+      }
+      for (const item of group) item.entry.done = s + 1;
+    }
+    scan(bounds.length + 1);
+    for (const item of group) item.entry.ready = true;
+  }
+
+  private async loadTextBytes(stop: Stop): Promise<void> {
+    if (this.textBytes !== undefined) return;
     if (stop.cancelled()) throw stop.superseded();
     try {
-      await this.run(TEXT_VIEW_SQL);
-    } catch (error) {
-      // A Stop that interrupted the statement says nothing about the file.
+      const [row] = await this.run(
+        `SELECT sum(total_uncompressed_size)::DOUBLE AS b FROM parquet_metadata(${str(TEXT_FILE)}) WHERE path_in_schema = '_zl_text'`,
+      );
+      const bytes = Number(row?.b);
+      this.textBytes = Number.isFinite(bytes) && bytes > 0 ? bytes : null;
+    } catch {
       if (stop.cancelled()) throw stop.superseded();
-      source.failed(error);
-      throw error;
+      this.textBytes = null;
     }
-    if (this.source === source) this.opened = true;
   }
 
   protected override broken(error: unknown): void {
@@ -329,6 +479,7 @@ export class FieldMatches extends Matches {
     progress?: Progress,
   ) {
     super(run, {
+      marker: 'FROM events WHERE',
       pattern: FIELD_PREDICATE,
       table: '_zl_fm_',
       file: EVENTS_FILE,

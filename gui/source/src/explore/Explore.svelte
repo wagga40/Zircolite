@@ -31,7 +31,7 @@
   <div class="body">
     <FieldSidebar {db} {schema} {manifest} where={query.where} {columns} />
     <section class="results" aria-label="Events">
-      <ResultTable {db} exportDb={page} {schema} {manifest} index={index && indexCovers(query.compiled.tree) ? index : undefined}
+      <ResultTable {db} exportDb={page} {schema} {manifest} index={index && indexCovers(query.compiled.tree, query.onIndex) ? index : undefined}
         where={query.where} whereFor={(q) => query.whereFor(q)} {columns} slow={query.slow} />
     </section>
   </div>

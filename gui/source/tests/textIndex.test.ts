@@ -67,4 +67,32 @@ describe('configureTextIndex', () => {
     expect(textIndex.status).toBe('failed');
     expect(textIndex.error).toBe('No magic bytes found at end of file');
   });
+
+  it('registers the index as a Blob handle when both registerHandle and readBlob are provided', async () => {
+    const handles: [string, Blob][] = [];
+    const bytesReads: string[] = [];
+    const sources: TextSource[] = [];
+    const db = {
+      async register() { throw new Error('should not register bytes'); },
+      async registerHandle(name: string, blob: Blob) { handles.push([name, blob]); },
+      useTextIndex(source: TextSource) { sources.push(source); },
+    };
+    const blob = new Blob(['idx']);
+    configureTextIndex(
+      { files: [FILE] },
+      db,
+      async (file) => {
+        bytesReads.push(file.name);
+        return new Uint8Array();
+      },
+      async (_file, progress) => {
+        progress();
+        return blob;
+      },
+    );
+    await sources[0].load();
+    expect(bytesReads).toEqual([]);
+    expect(handles).toEqual([['text.parquet', blob]]);
+    expect(textIndex).toMatchObject({ status: 'ready', loaded: 1, total: 1 });
+  });
 });

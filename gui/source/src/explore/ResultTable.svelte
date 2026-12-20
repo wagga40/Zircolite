@@ -434,14 +434,21 @@
 
   async function runExport(kind: 'csv' | 'json'): Promise<void> {
     if (exporting) return;
+    const refusedBefore = limitNote(kind, total);
+    if (refusedBefore) {
+      exportNote = refusedBefore;
+      return;
+    }
     // Set before the first await, so a second click cannot start another export.
     exporting = { done: 0, total: 0 };
     exportNote = null;
     cancel = false;
+    let prepared = false;
     // The button or menu item just used is replaced by "Cancel export"; keep the keyboard on the page.
     await tick();
     cancelButton?.focus();
     try {
+      prepared = true;
       const count = await prepareExport(exportDb);
       const refused = limitNote(kind, count);
       if (refused) {
@@ -461,6 +468,7 @@
       if (isSuperseded(error)) exportNote = 'Export stopped.';
       else exportNote = error instanceof ExportTooLarge ? error.message : `The export failed: ${message(error)}`;
     } finally {
+      if (prepared) await exportDb.exec('DROP TABLE IF EXISTS export_ids').catch(() => {});
       exporting = null;
       await tick();
       const active = document.activeElement;

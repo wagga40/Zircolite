@@ -1,6 +1,7 @@
 """The viewer's source and build: what Python packages, and what the page may do."""
 
 import ast
+import gzip
 import hashlib
 import json
 import re
@@ -16,7 +17,7 @@ BUILD = ROOT / "gui" / "viewer"
 CSP = ("default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src blob:; "
        "connect-src blob: data:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
        "font-src data:; base-uri 'none'; form-action 'none'")
-ENGINE = ["duckdb-eh.wasm.gz", "duckdb-browser-eh.worker.js", "parquet.duckdb_extension.wasm"]
+ENGINE = ["duckdb-eh.wasm.gz", "duckdb-browser-eh.worker.js.gz", "parquet.duckdb_extension.wasm.gz"]
 # Log text reaches the page; none of these may ever turn it into markup or code.
 SINKS = re.compile(
     r"\{@html|\.innerHTML|\.outerHTML|\[\s*['\"`](?:inner|outer)HTML['\"`]\s*\]|insertAdjacentHTML"
@@ -84,7 +85,7 @@ def test_bundled_parquet_extension_is_the_pinned_one():
     pinned = re.search(r"EXTENSION_SHA256 = '([0-9a-f]{64})'",
                        (SOURCE / "scripts" / "finalize.mjs").read_text(encoding="utf-8")).group(1)
 
-    assert hashlib.sha256((BUILD / "parquet.duckdb_extension.wasm").read_bytes()).hexdigest() == pinned
+    assert hashlib.sha256(gzip.decompress((BUILD / "parquet.duckdb_extension.wasm.gz").read_bytes())).hexdigest() == pinned
 
 
 def test_attack_catalogue_follows_zircolites_tactics():
