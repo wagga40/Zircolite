@@ -133,3 +133,28 @@ def test_long_name_leaves_room_for_rule_count(monkeypatch):
     line = output.get().strip()
     assert len(line.splitlines()) == 1
     assert "100/1,000 rules" in line and "10%" in line and ".evtx" in line
+
+
+def test_timeline_phase_labels_and_row_counts():
+    board = WorkerBoard(1)
+    progress = worker_progress(disable=True)
+    tasks: dict = {}
+    board.slot(0, 0)("timeline", 5, 10)
+    show_board(progress, tasks, board, ["a.evtx"], set())
+    assert progress.tasks[0].fields["phase"] == "timeline"
+    assert progress.tasks[0].fields["detail"] == "5/10 rows"
+
+    display = Console(width=80, color_system=None)
+    with Steps(disable=False) as steps:
+        steps("timeline", 4, 8)
+        with display.capture() as output:
+            display.print(steps._progress.get_renderable())
+        assert "Spooling timeline" in output.get() and "4/8 rows" in output.get()
+        steps("Writing the timeline", 3, 6, events=3)
+        with display.capture() as output:
+            display.print(steps._progress.get_renderable())
+        assert "Writing the timeline" in output.get() and "3/6 rows" in output.get()
+        steps("Merging timeline runs", 1, 2)
+        with display.capture() as output:
+            display.print(steps._progress.get_renderable())
+        assert "Merging timeline runs" in output.get() and "1/2 batches" in output.get()

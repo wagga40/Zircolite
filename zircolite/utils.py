@@ -584,7 +584,7 @@ def sniff_csv_delimiter(sample: str, *, default: str = ",") -> str:
 
 # Spreadsheets treat a value starting with one of these as a formula, so an
 # attacker-controlled command line or filename becomes code in the report.
-_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_CSV_FORMULA_PREFIXES = frozenset(("=", "+", "-", "@", "\t", "\r"))
 
 
 def sanitize_value_for_csv(value: Any) -> str:
@@ -596,18 +596,21 @@ def sanitize_value_for_csv(value: Any) -> str:
     """
     if value is None:
         return ""
-    if isinstance(value, (dict, list)):
+    if value.__class__ is str:
+        text = value
+    elif isinstance(value, (dict, list)):
         # A correlation alert's group keys and evidence: JSON keeps them readable
         # by a program, where str() would write Python's repr.
-        value = orjson.dumps(value).decode()
-    text = str(value)
+        text = orjson.dumps(value).decode()
+    else:
+        text = str(value)
     # Once "\r\n" is one space, a "\r" or "\n" left stands alone, so each kind
     # is replaced only when present: long script blocks mostly carry one.
     if "\r" in text:
         text = text.replace("\r\n", " ").replace("\r", " ")
     if "\n" in text:
         text = text.replace("\n", " ")
-    if text[:1] in _CSV_FORMULA_PREFIXES:
+    if text and text[0] in _CSV_FORMULA_PREFIXES:
         text = "'" + text
     return text
 

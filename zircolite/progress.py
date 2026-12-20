@@ -31,12 +31,14 @@ PHASE_LABELS = {
     "package": "Spooling events for the package",
     "prefilter": "Building the literal index",
     "rules": "Executing rules",
+    "timeline": "Spooling timeline",
     "slicing": "Planning EVTX slices",
 }
 # The same steps in a worker's row, where the file name says the rest.
 _ROW_LABELS = {
     "reading": "reading", "indexing": "indexing", "saving": "saving", "loading": "loading",
     "package": "package spool", "prefilter": "literal index", "rules": "rules",
+    "timeline": "timeline",
 }
 _ROW_LABEL_WIDTH = max(map(len, _ROW_LABELS.values()))
 # Board codes: 0 is a free slot or a worker between steps.
@@ -115,6 +117,10 @@ class Steps:
         detail = "" if events is None else f"{events:,} events"
         if phase == "rules" and total:
             detail = f"{done:,}/{total:,} rules"
+        elif phase in ("timeline", "Writing the timeline"):
+            detail = f"{done:,}/{total:,} rows" if total else ("" if events is None else f"{events:,} rows")
+        elif phase == "Merging timeline runs" and total:
+            detail = f"{done:,}/{total:,} batches"
         if item:
             # Leave room for the spinner, percent, elapsed time and column gaps.
             width = max(8, console.width - cell_len(description) - len(detail) - 19)
@@ -242,6 +248,10 @@ def show_board(progress: Progress, tasks: dict[int, Any], board: WorkerBoard, na
         detail = f"[magenta]{events:,}[/] events" if events else ""
         if phase == "rules" and total:
             detail = f"{done:,}/{total:,} rules"
+        elif phase == "timeline" and total:
+            detail = f"{done:,}/{total:,} rows"
+        elif phase == "timeline" and events:
+            detail = f"[magenta]{events:,}[/] rows"
         if file not in tasks:
             tasks[file] = progress.add_task(names[file], total=total or None, completed=done, phase=label,
                                             detail=detail)

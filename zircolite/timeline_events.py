@@ -7,6 +7,7 @@ import tempfile
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing
 from functools import lru_cache
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from .package_spool import (
     rowid_keyed,
     rule_position,
 )
+from .progress import Reporter
 from .timeline import (
     Renderer,
     SortedRuns,
@@ -32,6 +34,10 @@ from .timeline import (
 )
 
 _PART_ERRORS = (OSError, sqlite3.Error, ValueError, TypeError, OverflowError, TimelineError)
+_MEMORY_HIT_LIMIT = 50_000
+_EMPTY_RULES: list[dict] = []
+_PROGRESS_EVENTS = 4096
+_EVIDENCE_BATCH = 900
 
 
 def _event_key(event: dict) -> int | None:
@@ -51,6 +57,12 @@ def _renames(text: str) -> dict[str, str]:
     return {ascii_lower(name): name for name in orjson.loads(text)}
 
 
+@lru_cache(maxsize=256)
+def _renamed_names(text: str, names: tuple[str, ...], time_field: str) -> tuple[str, ...]:
+    renamed = _renames(text)
+    return tuple(renamed.get(ascii_lower(name), name) if name != time_field else name for name in names)
+
+
 class AllEventsPart:
     """Keep annotations on disk while rules run, then render the logs table in one pass."""
 
@@ -68,6 +80,10 @@ class AllEventsPart:
         self._error: Exception | None = None
         self._path: Path | None = None
         self._index: sqlite3.Connection | None = None
+        self._hits: dict[int, set[int]] | None = {}
+        self._dup_counts: dict[tuple[int, int], int] = {}
+        self._hit_count = 0
+        self._hit_limit = _MEMORY_HIT_LIMIT
         try:
             self._render = Renderer(spool)
             columns = [row[1] for row in connection.execute("PRAGMA table_info(logs)")]
@@ -83,16 +99,42 @@ class AllEventsPart:
             if not self._keyed and connection.execute("SELECT 1 FROM logs LIMIT 1").fetchone():
                 logging.getLogger(__name__).warning("%s: logs has no unique integer row_id. "
                                                      "Timeline event linkage is unavailable.", self._source)
-            fd, path = tempfile.mkstemp(dir=spool.directory, prefix="timeline-hits-", suffix=".sqlite")
-            self._path = Path(path)
-            os.close(fd)
-            self._index = sqlite3.connect(path)
-            # The index is disposable and private to this part's single writer.
-            self._index.execute("PRAGMA journal_mode=OFF")
-            self._index.execute("CREATE TABLE hits (row_id INTEGER, rule INTEGER, occurrences INTEGER, "
-                                "PRIMARY KEY(row_id, rule)) WITHOUT ROWID")
+            # Fail early into _error rather than waiting until flush when the spool directory is missing.
+            if not os.path.isdir(spool.directory):
+                raise FileNotFoundError(f"timeline spool directory does not exist: {spool.directory}")
+            if not os.access(spool.directory, os.W_OK):
+                raise PermissionError(f"timeline spool directory is not writable: {spool.directory}")
         except _PART_ERRORS as exc:
             self._error = exc
+
+    def _open_index(self) -> sqlite3.Connection:
+        fd, path = tempfile.mkstemp(dir=self._spool.directory, prefix="timeline-hits-", suffix=".sqlite")
+        self._path = Path(path)
+        os.close(fd)
+        index = sqlite3.connect(path)
+        # The index is disposable and private to this part's single writer.
+        index.execute("PRAGMA journal_mode=OFF")
+        index.execute("PRAGMA synchronous=OFF")
+        index.execute("PRAGMA locking_mode=EXCLUSIVE")
+        index.execute("PRAGMA temp_store=MEMORY")
+        index.execute("PRAGMA cache_size=-16384")
+        index.execute("CREATE TABLE hits (row_id INTEGER, rule INTEGER, occurrences INTEGER, "
+                      "PRIMARY KEY(row_id, rule)) WITHOUT ROWID")
+        self._index = index
+        return index
+
+    def _spill_hits(self) -> sqlite3.Connection:
+        index = self._open_index()
+        if self._hits:
+            dup_counts = self._dup_counts
+            index.executemany(
+                "INSERT INTO hits VALUES (?, ?, ?)",
+                ((key, pos, dup_counts.get((key, pos), 1))
+                 for key, positions in self._hits.items() for pos in positions),
+            )
+            self._hits = None
+            dup_counts.clear()
+        return index
 
     def _location(self, key: int) -> tuple[str, int]:
         return self._locate(key) if self._locate is not None else (self._source, key)
@@ -110,13 +152,40 @@ class AllEventsPart:
             if result.get("result_type") == "correlation":
                 for alert in matches:
                     self._alert(alert, rule)
-            else:
-                if self._index is None:
-                    raise TimelineError("timeline part is closed")
+            elif self._index is not None:
                 self._index.executemany(
                     "INSERT INTO hits VALUES (?, ?, 1) ON CONFLICT(row_id, rule) DO UPDATE "
                     "SET occurrences = occurrences + 1",
                     self._hit_pairs(position, matches))
+            elif self._hits is None:
+                raise TimelineError("timeline part is closed")
+            else:
+                hits = self._hits
+                dup_counts = self._dup_counts
+                hit_count = self._hit_count
+                limit = self._hit_limit
+                pair_iter = self._hit_pairs(position, matches)
+                for key, pos in pair_iter:
+                    bucket = hits.get(key)
+                    if bucket is None:
+                        hits[key] = {pos}
+                        hit_count += 1
+                    elif pos not in bucket:
+                        bucket.add(pos)
+                        hit_count += 1
+                    else:
+                        dup_key = (key, pos)
+                        dup_counts[dup_key] = dup_counts.get(dup_key, 1) + 1
+                    if hit_count > limit:
+                        self._hit_count = hit_count
+                        index = self._spill_hits()
+                        index.executemany(
+                            "INSERT INTO hits VALUES (?, ?, 1) ON CONFLICT(row_id, rule) DO UPDATE "
+                            "SET occurrences = occurrences + 1",
+                            pair_iter)
+                        break
+                else:
+                    self._hit_count = hit_count
         except _PART_ERRORS as exc:
             # A timeline write failure must reach finish() without stopping the rule loop.
             self._error = exc
@@ -133,14 +202,31 @@ class AllEventsPart:
         evidence = {e["event_id"]: e.get("event") for e in json_value(alert.get("evidence")) or ()
                     if isinstance(e, dict) and isinstance(e.get("event_id"), str)
                     and ascii_lower(str(e.get("source_table"))) == "logs"}
-        refs: list[str | None] = []
-        first_source = None
+        candidates: list[int | None] = []
+        lookup_keys: list[int] = []
         for identity in json_value(alert.get("event_ids")) or ():
             # The plan's identity may be any event field. Only the physical row ID
             # in the reported logs evidence identifies the row in this database.
             event = evidence.get(identity) if isinstance(identity, str) else None
             key = _event_key(event) if self._keyed and isinstance(event, dict) else None
-            if key is None or not self._db.execute("SELECT 1 FROM logs WHERE row_id = ?", (key,)).fetchone():
+            candidates.append(key)
+            if key is not None:
+                lookup_keys.append(key)
+        existing: set[int] = set()
+        if lookup_keys:
+            unique_keys = list(dict.fromkeys(lookup_keys))
+            for offset in range(0, len(unique_keys), _EVIDENCE_BATCH):
+                chunk = unique_keys[offset:offset + _EVIDENCE_BATCH]
+                placeholders = ",".join("?" * len(chunk))
+                existing.update(
+                    row[0] for row in self._db.execute(
+                        f"SELECT row_id FROM logs WHERE row_id IN ({placeholders})", chunk  # noqa: S608
+                    )
+                )
+        refs: list[str | None] = []
+        first_source = None
+        for key in candidates:
+            if key is None or key not in existing:
                 self._record.unresolved += 1
                 refs.append(None)
             else:
@@ -162,7 +248,7 @@ class AllEventsPart:
         statement = f"SELECT {', '.join(columns)} FROM logs {ordering}"  # noqa: S608 -- identifiers quoted above
         time_field = self._spool.time_field
         time_key = ascii_lower(time_field) if time_field else None
-        names = [time_field if ascii_lower(name) == time_key else name for name in self._columns]
+        names = tuple(time_field if ascii_lower(name) == time_key else name for name in self._columns)
         # The spelling side table is ordered on row_id too. Advance both cursors
         # together instead of loading every row which needs a spelling override.
         with closing(row_spellings(self._db)) as spelled, closing(self._db.execute(statement)) as rows:
@@ -171,45 +257,92 @@ class AllEventsPart:
                 key = values[0] if self._keyed else number
                 while pending is not None and pending[0] < key:
                     pending = next(spelled, None)
-                row = {name: value.hex() if isinstance(value, bytes) else value
-                       for name, value in zip(names, values[1:], strict=True) if value is not None}
-                if pending is not None and pending[0] == key:
-                    renamed = _renames(pending[1])
-                    row = {renamed.get(ascii_lower(name), name) if name != time_field else name: value
-                           for name, value in row.items()}
+                row_names = _renamed_names(pending[1], names, time_field) if (pending is not None and pending[0] == key) else names
+                row = {name: value.hex() if value.__class__ is bytes else value
+                       for name, value in zip(row_names, islice(values, 1, None), strict=True) if value is not None}
                 yield key, row
 
-    def _render_events(self) -> None:
-        if self._index is None:
+    def _render_events(self, report: Reporter | None = None) -> None:
+        if self._index is None and self._hits is None:
             raise TimelineError("timeline part is closed")
         record = self._record
+        wants_event_ref = "EventRef" in self._spool.columns
         priority = {pos: (LEVEL_PRIORITY.get(str(rule["Level"]).lower(), 5), pos)
                     for pos, rule in self._rules.items()}
-        with closing(self._index.execute("SELECT row_id, rule, occurrences FROM hits ORDER BY row_id, rule")) as hits:
-            pending = next(hits, None)
-            for key, row in self._events():
-                matches = []
-                while pending is not None and pending[0] <= key:
-                    if pending[0] == key:
-                        matches.append(pending[1])
+        total = self._db.execute("SELECT COUNT(*) FROM logs").fetchone()[0] if report is not None else 0
+        if report is not None:
+            report("timeline", 0, total)
+        if self._index is not None:
+            with closing(self._index.execute("SELECT row_id, rule, occurrences FROM hits ORDER BY row_id, rule")) as hits:
+                pending = next(hits, None)
+                for key, row in self._events():
+                    matches: list[int] = []
+                    while pending is not None and pending[0] <= key:
+                        if pending[0] == key:
+                            matches.append(pending[1])
+                        else:
+                            record.unlinked += pending[2]
+                        pending = next(hits, None)
+                    if not matches:
+                        rules = _EMPTY_RULES
+                    elif len(matches) == 1:
+                        rules = [self._rules[matches[0]]]
                     else:
-                        record.unlinked += pending[2]
-                    pending = next(hits, None)
-                rules = [self._rules[pos] for pos in sorted(matches, key=priority.__getitem__)]
+                        rules = [self._rules[pos] for pos in sorted(matches, key=priority.__getitem__)]
+                    source, ordinal = self._location(key)
+                    event_ref = f"{source}#{ordinal}" if wants_event_ref else ""
+                    self._runs.add(self._render.all_event(row, rules, source, event_ref, ordinal))
+                    record.events += 1
+                    if rules:
+                        record.matched_events += 1
+                        record.direct_matches += len(rules)
+                    if report is not None and not record.events % _PROGRESS_EVENTS:
+                        report("timeline", record.events, total)
+                if pending is not None:
+                    record.unlinked += pending[2] + sum(row[2] for row in hits)
+        else:
+            hits_map = self._hits or {}
+            dup_counts = self._dup_counts
+            ordered_keys = sorted(hits_map)
+            hit_idx = 0
+            hit_len = len(ordered_keys)
+            pending_key = ordered_keys[0] if hit_len else None
+            for key, row in self._events():
+                while pending_key is not None and pending_key < key:
+                    record.unlinked += sum(dup_counts.get((pending_key, pos), 1) for pos in hits_map[pending_key])
+                    hit_idx += 1
+                    pending_key = ordered_keys[hit_idx] if hit_idx < hit_len else None
+                if pending_key == key:
+                    matched_set = hits_map[pending_key]
+                    if len(matched_set) == 1:
+                        rules = [self._rules[next(iter(matched_set))]]
+                    else:
+                        rules = [self._rules[pos] for pos in sorted(matched_set, key=priority.__getitem__)]
+                    hit_idx += 1
+                    pending_key = ordered_keys[hit_idx] if hit_idx < hit_len else None
+                else:
+                    rules = _EMPTY_RULES
                 source, ordinal = self._location(key)
-                self._runs.add(self._render.all_event(row, rules, source, f"{source}#{ordinal}", ordinal))
+                event_ref = f"{source}#{ordinal}" if wants_event_ref else ""
+                self._runs.add(self._render.all_event(row, rules, source, event_ref, ordinal))
                 record.events += 1
                 if rules:
                     record.matched_events += 1
                     record.direct_matches += len(rules)
-            if pending is not None:
-                record.unlinked += pending[2] + sum(row[2] for row in hits)
+                if report is not None and not record.events % _PROGRESS_EVENTS:
+                    report("timeline", record.events, total)
+            while hit_idx < hit_len:
+                unvisited = ordered_keys[hit_idx]
+                record.unlinked += sum(dup_counts.get((unvisited, pos), 1) for pos in hits_map[unvisited])
+                hit_idx += 1
+        if report is not None:
+            report("timeline", record.events, total)
 
-    def finish(self) -> TimelinePartRecord:
+    def finish(self, report: Reporter | None = None) -> TimelinePartRecord:
         try:
             if self._error is not None:
                 raise TimelineError(str(self._error)) from self._error
-            self._render_events()
+            self._render_events(report=report)
             self._runs.flush()
             self._close_index()
             record = self._record
@@ -221,6 +354,8 @@ class AllEventsPart:
             raise TimelineError(str(exc)) from exc
 
     def _close_index(self) -> None:
+        self._hits = None
+        self._dup_counts.clear()
         if self._index is not None:
             self._index.close()
             self._index = None

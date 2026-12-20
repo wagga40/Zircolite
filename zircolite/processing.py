@@ -469,12 +469,15 @@ def _start_timeline_part(spool: TimelineSpool | None, core: ZircoliteCore, sourc
 
 
 def _finish_timeline_part(part: "TimelinePart | AllEventsPart | None", sources: list[str],
-                          metrics: FileMetrics) -> tuple[TimelinePartRecord | None, str | None]:
+                          metrics: FileMetrics, *,
+                          report: Reporter | None = None) -> tuple[TimelinePartRecord | None, str | None]:
     if part is None:
         return None, None
     try:
         with metrics.stage("output"):
-            return part.finish(), None
+            if isinstance(part, TimelinePart):
+                return part.finish(), None
+            return part.finish(report=report), None
     except TimelineError as exc:
         return None, f"{', '.join(sources)}: {exc}"
 
@@ -514,7 +517,8 @@ def _export_spool_for(ctx: "ProcessingContext") -> ExportSpool | None:
 
 def _execute_with_parts(ctx: "ProcessingContext", core: ZircoliteCore, sources: list[str],
                         sinks: tuple[Callable[[dict[str, Any]], None] | None, ...],
-                        *, ranges: _SourceRanges | None = None, **options: Any) -> None:
+                        *, ranges: _SourceRanges | None = None,
+                        report: Reporter | None = None, **options: Any) -> None:
     """``core.execute_ruleset`` with the run's timeline and row-export parts, if any, as more sinks."""
     timeline_spool = _timeline_spool_for(ctx)
     timeline_part, error = _start_timeline_part(timeline_spool, core, sources, ranges)
@@ -531,7 +535,7 @@ def _execute_with_parts(ctx: "ProcessingContext", core: ZircoliteCore, sources: 
         raise
     if core.output_failed:
         ctx.detections_failed = True
-    _collect_timeline_part(ctx, *_finish_timeline_part(timeline_part, sources, core.metrics))
+    _collect_timeline_part(ctx, *_finish_timeline_part(timeline_part, sources, core.metrics, report=report))
     _collect_export_part(ctx, *_finish_export_part(export_part, sources))
 
 
@@ -734,6 +738,7 @@ def process_unified_streaming(
             (_summary_sink(summaries) if not ctx.retain_results else None,
              package_part.sink if package_part else None),
             ranges=ranges,
+            report=steps,
             out_file=ctx.outfile,
             write_mode="w",
             keep_results=ctx.retain_results,
@@ -922,6 +927,7 @@ def process_perfile_streaming(
                     stream_results=not ctx.retain_results,
                     last_ruleset=False,
                     source_label=file_name,
+                    report=steps,
                     disable_progress=is_quiet(),
                 )
                 _collect_package_part(ctx, *_finish_package_part(package_part))
@@ -1155,6 +1161,7 @@ def process_db_input(
                 stream_results=not ctx.retain_results,
                 last_ruleset=False,
                 source_label=file_name if len(db_files) > 1 else None,
+                report=steps,
                 disable_progress=is_quiet(),
             )
             _collect_package_part(ctx, *_finish_package_part(package_part))
@@ -1444,7 +1451,8 @@ def process_single_file_worker(
             file_results = list(core.full_results)
         package_record, finish_error = _finish_package_part(package_part)
         # The timeline counts duplicates per source file, so a slice reports its file.
-        timeline_record, timeline_finish_error = _finish_timeline_part(timeline_part, [os.fspath(log_file)], metrics)
+        timeline_record, timeline_finish_error = _finish_timeline_part(
+            timeline_part, [os.fspath(log_file)], metrics, report=slot)
         timeline_part = None
         export_record, export_finish_error = _finish_export_part(export_part, [os.fspath(log_file)])
         export_part = None

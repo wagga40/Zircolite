@@ -88,6 +88,18 @@ class TestConfiguration:
 
         assert {"minimal", "standard", "full"} <= set(presentation.profiles)
 
+    def test_every_shipped_layout_has_a_nonempty_title(self):
+        presentation = load_presentation(SHIPPED)
+
+        assert presentation.layouts
+        assert all(isinstance(layout.title, str) and layout.title.strip() for layout in presentation.layouts)
+
+    def test_parse_presentation_suggests_close_column_and_setting_names(self):
+        with pytest.raises(TimelineConfigError, match=r"Did you mean 'Timestamp'\?"):
+            parse_presentation(presentation_with(profiles={"p": ["Timestmap"]}), "t.yaml")
+        with pytest.raises(TimelineConfigError, match=r"Did you mean 'details'\?"):
+            parse_presentation(presentation_with(detials={}), "t.yaml")
+
     @pytest.mark.parametrize("document,named", [
         ({"columns": {}, "profiles": {}}, "details is missing"),
         (presentation_with(extra=1), "extra is not a timeline setting"),
@@ -221,7 +233,8 @@ class TestRows:
 
     @pytest.mark.parametrize("raw", ["2017-06-09T19:21:26.968669Z", "2017-06-09T19:21:26.9686691Z",
                                      "1969-12-31T23:59:59.000001Z", "0001-01-01T00:00:00.000000Z",
-                                     "2017-06-09 19:21:26.968669Z", "2017-06-09T19:21:26+02:00"])
+                                     "2017-06-09 19:21:26.968669Z", "2017-06-09T19:21:26+02:00",
+                                     "2024-01-01T00:00:00Z", "2024-01-01T00:00:00.123456+00:00"])
     def test_a_windows_time_is_cut_to_the_formatted_instant(self, raw):
         from zircolite.package_spool import time_microseconds
         from zircolite.timeline import _timestamp_text, format_instant
@@ -386,6 +399,12 @@ class TestTimezones:
 
         assert orders == [[1, 2, 3, 4, 5]] * 3
 
+    @pytest.mark.parametrize("zone", ["UTC", "Z", "+00:00", "-00:00", "+0000", "-0000"])
+    def test_zero_offsets_take_the_utc_fast_path(self, zone):
+        from zircolite.timeline import resolve_timezone
+
+        assert resolve_timezone(zone) is None
+
     @pytest.mark.parametrize("zone,named", [("Mars/Olympus", "no such time zone"), ("+24:00", "-23:59 to +23:59"),
                                             ("+05:75", "-23:59 to +23:59")])
     def test_an_unknown_zone_is_refused(self, zone, named):
@@ -484,8 +503,11 @@ class TestSorting:
         runs.flush()
         assert len(runs.paths) > 3
 
+        seen = []
         # Three at a time: the merge has to go through longer runs first
-        assert list(merge_runs(runs.paths, str(tmp_path), fan_in=3)) == sorted(lines)
+        assert list(merge_runs(runs.paths, str(tmp_path), fan_in=3,
+                               progress=lambda done, total: seen.append((done, total)))) == sorted(lines)
+        assert seen[0][0] == 0 and seen[-1][0] == seen[-1][1] and seen[-1][1] >= 1
         assert not list(tmp_path.iterdir())
 
 
@@ -709,3 +731,76 @@ class TestAllEvents:
         doc = presentation_with(details={"layouts": [{"when": {"type": "foo"}, "show": ["Foo"], "title": 2}]})
         with pytest.raises(TimelineConfigError, match="title must be non-empty text"):
             parse_presentation(doc, "custom")
+
+    def test_source_ranks_match_hex_locator_order_across_utf8_paths(self, tmp_path):
+        sources = ["", "a", "a1", "a/b.evtx", "b-é.evtx", "b-z.evtx", "logs/日本語.evtx", "z.evtx"]
+        ranks = timeline.rank_sources(sources)
+        assert ranks[""] == 0
+        outputs = {}
+        for mode, mapping in (("hex", {}), ("ranked", ranks)):
+            run_dir = tmp_path / mode
+            spool = make_spool(run_dir, "standard", scope="all", fmt="jsonl", source_ranks=mapping)
+            spool.columns = timeline.all_scope_columns(spool.columns, "standard", "jsonl")
+            renderer = timeline.Renderer(spool)
+            runs = SortedRuns(spool.directory, budget=1)
+            for idx, src in enumerate(reversed(sources)):
+                row = event(1, time="2024-01-01T00:00:00Z", EventID=4624, TargetUserName=f"u{idx}")
+                runs.add(renderer.all_event(row, [], src, f"{src}#1", 1))
+                runs.add(renderer.all_alert({"occurrence_time": 1704067200.0}, HIGH_ANNOTATION, src, [], 1))
+            runs.flush()
+            out = run_dir / "out.jsonl"
+            build_timeline(spool, [timeline.TimelinePartRecord(runs.paths, rows=len(sources) * 2)], str(out))
+            outputs[mode] = out.read_bytes()
+        assert outputs["ranked"] == outputs["hex"]
+
+    def test_plans_cache_evicts_oldest_instead_of_freezing(self, tmp_path, monkeypatch):
+        spool = make_spool(tmp_path, "minimal")
+        renderer = timeline.Renderer(spool)
+        monkeypatch.setattr(renderer, "PLANS", 2)
+        for i in range(3):
+            renderer._plan(("SystemTime", f"f{i}"))
+        assert len(renderer._plans) == 2
+        assert ("SystemTime", "f0") not in renderer._plans
+        assert ("SystemTime", "f1") in renderer._plans
+        assert ("SystemTime", "f2") in renderer._plans
+
+    def test_stats_capture_chronological_span_ignoring_unparsed_rows(self, tmp_path):
+        from zircolite.package_spool import time_microseconds
+
+        for keep in (False, True):
+            run_dir = tmp_path / f"keep-{keep}"
+            spool = make_spool(run_dir, "minimal")
+            stats, _ = write(
+                run_dir, spool,
+                result(WHOAMI,
+                       event(1, time="not a time"),
+                       event(2, time="2024-06-15T14:32:10Z"),
+                       event(3, time="2024-06-15T10:00:00Z")),
+                keep_duplicates=keep,
+            )
+            assert stats.first_instant == time_microseconds("2024-06-15T10:00:00Z", "iso")
+            assert stats.last_instant == time_microseconds("2024-06-15T14:32:10Z", "iso")
+            assert stats.unparsed == 1
+
+        only_bad = tmp_path / "only-bad"
+        spool = make_spool(only_bad, "minimal")
+        stats, _ = write(only_bad, spool, result(WHOAMI, event(1, time="bad")))
+        assert stats.first_instant is None and stats.last_instant is None
+
+    def test_provider_fallback_skips_none_values_and_csv_fast_paths(self, tmp_path):
+        from zircolite.timeline import _csv_cell
+
+        assert _csv_cell(0) == "0"
+        assert _csv_cell(4688) == "4688"
+        assert _csv_cell(-5) == "'-5"
+        assert _csv_cell(True) == "True"
+        assert _csv_cell("") == ""
+        assert _csv_cell('=a,"b"\r\nc') == '"\'=a,""b"" c"'
+
+        spool = make_spool(tmp_path, "standard", scope="all", fmt="csv")
+        spool.columns = timeline.all_scope_columns(spool.columns, "standard", "csv")
+        renderer = timeline.Renderer(spool)
+        row = {"SystemTime": "2024-01-01T00:00:00Z", "Provider_Name": None, "ProviderName": "Acme",
+               "Channel": "Other", "EventID": 99}
+        line = renderer.all_event(row, [], "s,1.evtx", "s,1.evtx#1", 1)
+        assert b"Acme 99" in line and b'"s,1.evtx"' in line

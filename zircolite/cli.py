@@ -9,6 +9,7 @@ shim that calls :func:`main`, as is ``python -m zircolite``.
 
 # Standard libs
 import argparse
+import difflib
 import logging
 import os
 import random
@@ -134,7 +135,9 @@ from zircolite.timeline import (
     TimezoneError,
     all_scope_columns,
     build_timeline,
+    format_instant,
     load_presentation,
+    rank_sources,
     resolve_timezone,
     timeline_format,
 )
@@ -856,7 +859,8 @@ def _named_paths(args: argparse.Namespace) -> dict[str, list[str]]:
     """The paths this run was told to read or write, by the option that names them."""
     named = {
         "evtx": [args.evtx],
-        "ruleset": list(args.ruleset or ()),
+        "ruleset": [item for entry in args.ruleset or ()
+                    for item in (entry if isinstance(entry, list) else [entry])],
         "config": [args.config],
         "yaml_config": [args.yaml_config],
         "timeline_config": [args.timeline_config],
@@ -918,7 +922,7 @@ def _check_named_output(label: str, dest: str, args: argparse.Namespace) -> None
         elif target.is_dir() or not target.parent.is_dir():
             problem = "must name a file in an existing directory"
             hint = "Create the directory, or name a file in one."
-        elif (source := Path(args.evtx).resolve()).is_dir() and target.is_relative_to(source):
+        elif args.evtx and (source := Path(args.evtx).resolve()).is_dir() and target.is_relative_to(source):
             problem = "is inside the input directory, where a later run would read it as events"
             hint = "Write it outside the logs."
         else:
@@ -972,9 +976,11 @@ def _check_timeline_options(args: argparse.Namespace, flags_given: list[str],
     """
     if not args.timeline:
         if flags_given:
+            listed = (" and ".join(flags_given) if len(flags_given) <= 2
+                      else f"{', '.join(flags_given[:-1])} and {flags_given[-1]}")
             print_error_panel(
                 "Invalid Configuration",
-                f"{' and '.join(flags_given)} only apply to a timeline.",
+                f"{listed} only apply to a timeline.",
                 "Add --timeline, or drop them.",
             )
             sys.exit(2)
@@ -991,25 +997,19 @@ def _check_timeline_options(args: argparse.Namespace, flags_given: list[str],
         print_error_panel("Invalid Timeline", f"{literal(args.timeline)} is neither CSV nor JSONL.", hint)
         sys.exit(2)
     if args.timeline != "-":
-        target = Path(args.timeline).resolve()
-        others = [args.outfile if not args.nolog else None, args.dbfile, args.logfile,
-                  args.performance_json, args.config, args.yaml_config, args.timeline_config,
-                  *_template_outputs(args)]
-        if any(other and Path(other).resolve() == target for other in others):
-            print_error_panel("Invalid Output Path", f"The timeline {literal(args.timeline)} is also another "
-                              "input or output of this run.", "Write the timeline to a separate file.")
-            sys.exit(2)
-        if target.is_dir() or not target.parent.is_dir():
-            print_error_panel("Invalid Output Path", f"The timeline {literal(args.timeline)} must name a file "
-                              "in an existing directory.", "Create the directory, or name a file in one.")
-            sys.exit(2)
+        _check_named_output("timeline", "timeline", args)
 
     args.timeline_config = _resolve_config_path(args.timeline_config, _is_explicit(args, "timeline_config"),
                                                 "pass --timeline-config", logger)
     try:
         presentation = load_presentation(args.timeline_config)
     except TimelineConfigError as exc:
-        quit_on_error(f"[red]    [-] Invalid timeline configuration: {literal(exc)}[/]", logger)
+        print_error_panel(
+            "Invalid Timeline Configuration",
+            literal(exc),
+            "Fix the configuration file or omit --timeline-config to use the default.",
+        )
+        sys.exit(1)
     try:
         resolve_timezone(args.timezone)
     except TimezoneError as exc:
@@ -1017,10 +1017,14 @@ def _check_timeline_options(args: argparse.Namespace, flags_given: list[str],
         sys.exit(2)
     columns = presentation.profiles.get(args.timeline_profile)
     if columns is None:
+        close = difflib.get_close_matches(args.timeline_profile, presentation.profiles, n=1)
+        hint = f"Profiles in {literal(args.timeline_config)}: {literal(', '.join(presentation.profiles))}"
+        if close:
+            hint = f"Did you mean '{literal(close[0])}'? {hint}"
         print_error_panel(
             "Invalid Timeline",
             f"There is no timeline profile {literal(args.timeline_profile)}.",
-            f"Profiles in {literal(args.timeline_config)}: {literal(', '.join(presentation.profiles))}",
+            hint,
         )
         sys.exit(2)
     return presentation, columns
@@ -1117,9 +1121,14 @@ def _write_timeline(ctx: ProcessingContext, args: argparse.Namespace) -> Timelin
             ctx.logger.error(f"[red]    [-] Cannot write the timeline: {literal(error)}[/]")
         return None
     try:
+        total = sum(part.rows for part in ctx.timeline_parts)
         with Steps() as steps:
-            stats = build_timeline(spool, ctx.timeline_parts, args.timeline, keep_duplicates=args.keep_duplicates,
-                                   progress=lambda done, total: steps("Writing the timeline", done, total))
+            steps("Writing the timeline", 0, total, events=0)
+            stats = build_timeline(
+                spool, ctx.timeline_parts, args.timeline, keep_duplicates=args.keep_duplicates,
+                progress=lambda done, total: steps("Writing the timeline", done, total, events=done),
+                merge_progress=lambda done, total: steps("Merging timeline runs", done, total),
+            )
     except (TimelineError, OSError, ValueError) as exc:
         ctx.logger.error(f"[red]    [-] Cannot write the timeline: {literal(exc)}[/]")
         return None
@@ -1294,6 +1303,12 @@ def _report_rows(reports: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
     return rows
 
 
+def _format_timeline_bound(microseconds: int, zone: Any) -> str:
+    text = format_instant(microseconds, zone)
+    head, offset = text[:19].replace("T", " "), text[26:]
+    return f"{head}{'Z' if offset == '+00:00' else offset}"
+
+
 def print_stats(
     memory_tracker: MemoryTracker,
     start_time: float,
@@ -1310,6 +1325,7 @@ def print_stats(
     timeline: tuple[str, TimelineStats, bool] | None = None,
     timeline_scope: str = DEFAULTS["timeline_scope"],
     timeline_incomplete_sources: list[str] | None = None,
+    timeline_timezone: str = DEFAULTS["timezone"],
     reports: list[tuple[str, str]] | None = None,
     ruleset_load_failed: bool = False,
 ) -> None:
@@ -1386,8 +1402,18 @@ def print_stats(
         destination, written, kept = timeline
         where = "[file]stdout[/]" if destination == "-" else make_file_link(destination)
         timeline_rows = f"{_summary_count(written.rows)} rows → {where}"
+        span = None
+        if written.first_instant is not None and written.last_instant is not None:
+            try:
+                zone = resolve_timezone(timeline_timezone)
+            except TimezoneError:
+                zone = None
+            span = (f"{_format_timeline_bound(written.first_instant, zone)} → "
+                    f"{_format_timeline_bound(written.last_instant, zone)}")
         if timeline_scope == "all":
             summary_table.add_row("◷ Timeline", timeline_rows)
+            if span is not None:
+                summary_table.add_row("  Timeline span", f"[time]{span}[/]")
             summary_table.add_row("  Timeline events",
                                   f"{_summary_count(written.events)} source rows, "
                                   f"{_summary_count(written.matched_events)} with direct matches")
@@ -1415,6 +1441,8 @@ def print_stats(
             if written.unparsed:
                 notes.append(f"{_summary_count(written.unparsed)} without a parseable time, listed last")
             summary_table.add_row("◷ Timeline", f"{timeline_rows} ({'; '.join(notes)})")
+            if span is not None:
+                summary_table.add_row("  Timeline span", f"[time]{span}[/]")
 
     print_section("Results")
     console.print(Panel(summary_table, title="[bold cyan]Summary[/]", border_style="dim cyan", padding=(0, 1)))
@@ -1564,6 +1592,8 @@ def _run_processing(
         db_files = expand_db_path(Path(args.evtx), args, logger)
         check_output_paths(_template_outputs(args), db_files, "Template output")
         check_output_paths(_timeline_outputs(args), db_files, "Timeline")
+        if ctx.timeline_spool is not None and ctx.timeline_spool.scope == "all":
+            ctx.timeline_spool.source_ranks = rank_sources(str(f) for f in db_files)
         _warn_correlations_across_databases(correlations, len(db_files), logger)
         ctx.parent_metrics.data["seconds"]["setup"] += time.perf_counter() - phase_setup_end
         zircolite_core, all_results = process_db_input(ctx, args, file_list=db_files)
@@ -1610,6 +1640,8 @@ def _run_processing(
 
     check_output_paths(_template_outputs(args), file_list, "Template output")
     check_output_paths(_timeline_outputs(args), file_list, "Timeline")
+    if ctx.timeline_spool is not None and ctx.timeline_spool.scope == "all":
+        ctx.timeline_spool.source_ranks = rank_sources(str(f) for f in file_list)
     ctx.time_field = args.timefield
     # Auto-detection may have chosen the time field after the spools were opened.
     for spool in (ctx.package_spool, ctx.timeline_spool, ctx.export_spool):
@@ -2444,6 +2476,7 @@ def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
         performance=performance, reports=ctx.written_reports, ruleset_load_failed=rulesets_manager.ruleset_load_failed,
         timeline=(args.timeline, timeline_stats, args.keep_duplicates) if timeline_stats is not None else None,
         timeline_scope=args.timeline_scope,
+        timeline_timezone=args.timezone,
         timeline_incomplete_sources=(
             _timeline_incomplete_sources(ctx.performance_files, log_list or [], interrupted)
             if all_timeline and timeline_stats is not None and status in ("partial", "interrupted") else None

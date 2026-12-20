@@ -78,118 +78,118 @@ details:
     - {when: {Channel: *sysmon, EventID: 3}, title: Network connection,
        show: [Image, User, Protocol, Initiated, SourceIp, SourcePort, SourceHostname, DestinationIp,
               DestinationPort, DestinationHostname, ProcessId]}
-    - {when: {Channel: *sysmon, EventID: 4}, show: [State, Version, SchemaVersion]}
+    - {when: {Channel: *sysmon, EventID: 4}, title: Sysmon service state changed, show: [State, Version, SchemaVersion]}
     - {when: {Channel: *sysmon, EventID: 5}, title: Process termination, show: [Image, User, ProcessId]}
-    - {when: {Channel: *sysmon, EventID: 6}, show: [ImageLoaded, Signed, Signature, SignatureStatus, Hashes]}
-    - {when: {Channel: *sysmon, EventID: 7},
+    - {when: {Channel: *sysmon, EventID: 6}, title: Driver loaded, show: [ImageLoaded, Signed, Signature, SignatureStatus, Hashes]}
+    - {when: {Channel: *sysmon, EventID: 7}, title: Image loaded,
        show: [ImageLoaded, Image, OriginalFileName, Signed, Signature, SignatureStatus, User, ProcessId]}
-    - {when: {Channel: *sysmon, EventID: 8},
+    - {when: {Channel: *sysmon, EventID: 8}, title: CreateRemoteThread detected,
        show: [SourceImage, TargetImage, StartAddress, StartModule, StartFunction, SourceUser, TargetUser,
               SourceProcessId, TargetProcessId]}
-    - {when: {Channel: *sysmon, EventID: 9}, show: [Device, Image, User, ProcessId]}
-    - {when: {Channel: *sysmon, EventID: 10},
+    - {when: {Channel: *sysmon, EventID: 9}, title: RawAccessRead detected, show: [Device, Image, User, ProcessId]}
+    - {when: {Channel: *sysmon, EventID: 10}, title: Process accessed,
        show: [SourceImage, TargetImage, GrantedAccess, SourceUser, TargetUser, SourceProcessId, TargetProcessId]}
     - {when: {Channel: *sysmon, EventID: 11}, title: File creation, show: [TargetFilename, Image, User, ProcessId]}
-    - {when: {Channel: *sysmon, EventID: [12, 13, 14]},
+    - {when: {Channel: *sysmon, EventID: [12, 13, 14]}, title: Registry event,
        show: [EventType, TargetObject, Details, NewName, Image, User, ProcessId]}
     - {when: {Channel: *sysmon, EventID: 15}, title: File stream creation, show: [TargetFilename, Image, Hash, Contents, User, ProcessId]}
-    - {when: {Channel: *sysmon, EventID: 16}, show: [Configuration, ConfigurationFileHash]}
-    - {when: {Channel: *sysmon, EventID: [17, 18]}, show: [EventType, PipeName, Image, User, ProcessId]}
-    - {when: {Channel: *sysmon, EventID: 19}, show: [Operation, User, EventNamespace, Name, Query]}
-    - {when: {Channel: *sysmon, EventID: 20}, show: [Operation, User, Name, Type, Destination]}
-    - {when: {Channel: *sysmon, EventID: 21}, show: [Operation, User, Consumer, Filter]}
+    - {when: {Channel: *sysmon, EventID: 16}, title: Sysmon configuration changed, show: [Configuration, ConfigurationFileHash]}
+    - {when: {Channel: *sysmon, EventID: [17, 18]}, title: Named pipe event, show: [EventType, PipeName, Image, User, ProcessId]}
+    - {when: {Channel: *sysmon, EventID: 19}, title: WMI event filter activity, show: [Operation, User, EventNamespace, Name, Query]}
+    - {when: {Channel: *sysmon, EventID: 20}, title: WMI event consumer activity, show: [Operation, User, Name, Type, Destination]}
+    - {when: {Channel: *sysmon, EventID: 21}, title: WMI event consumer binding, show: [Operation, User, Consumer, Filter]}
     - {when: {Channel: *sysmon, EventID: 22}, title: DNS query, show: [QueryName, QueryResults, QueryStatus, Image, User, ProcessId]}
     - {when: {Channel: *sysmon, EventID: [23, 26]}, title: File deletion,
        show: [TargetFilename, Image, User, IsExecutable, Archived, Hashes, ProcessId]}
-    - {when: {Channel: *sysmon, EventID: 24}, show: [Image, User, Session, ClientInfo, Archived, Hashes, ProcessId]}
-    - {when: {Channel: *sysmon, EventID: 25}, show: [Type, Image, User, ProcessId]}
-    - {when: {Channel: *sysmon, EventID: [27, 28, 29]}, show: [TargetFilename, Image, User, Hashes, ProcessId]}
-    - {when: {Channel: *sysmon, EventID: 255}, show: [ID, Description]}
+    - {when: {Channel: *sysmon, EventID: 24}, title: Clipboard change detected, show: [Image, User, Session, ClientInfo, Archived, Hashes, ProcessId]}
+    - {when: {Channel: *sysmon, EventID: 25}, title: Process tampering, show: [Type, Image, User, ProcessId]}
+    - {when: {Channel: *sysmon, EventID: [27, 28, 29]}, title: File blocked or detected, show: [TargetFilename, Image, User, Hashes, ProcessId]}
+    - {when: {Channel: *sysmon, EventID: 255}, title: Sysmon error, show: [ID, Description]}
 
     # Security
-    - {when: {Channel: Security, EventID: 1102}, show: [SubjectUserName, SubjectDomainName, SubjectLogonId]}
+    - {when: {Channel: Security, EventID: 1102}, title: Audit log cleared, show: [SubjectUserName, SubjectDomainName, SubjectLogonId]}
     - {when: {Channel: Security, EventID: 4624}, title: Successful logon,
        show: [TargetUserName, TargetDomainName, LogonType, IpAddress, IpPort, WorkstationName,
               LogonProcessName, AuthenticationPackageName, ElevatedToken, ImpersonationLevel, TargetLogonId]}
     - {when: {Channel: Security, EventID: 4625}, title: Failed logon,
        show: [TargetUserName, TargetDomainName, LogonType, Status, SubStatus, IpAddress, IpPort,
               WorkstationName, LogonProcessName, AuthenticationPackageName]}
-    - {when: {Channel: Security, EventID: 4634}, show: [TargetUserName, TargetDomainName, LogonType, TargetLogonId]}
-    - {when: {Channel: Security, EventID: 4647}, show: [TargetUserName, TargetDomainName, TargetLogonId]}
-    - {when: {Channel: Security, EventID: 4648},
+    - {when: {Channel: Security, EventID: 4634}, title: Logoff, show: [TargetUserName, TargetDomainName, LogonType, TargetLogonId]}
+    - {when: {Channel: Security, EventID: 4647}, title: User-initiated logoff, show: [TargetUserName, TargetDomainName, TargetLogonId]}
+    - {when: {Channel: Security, EventID: 4648}, title: Explicit credential logon,
        show: [SubjectUserName, TargetUserName, TargetDomainName, TargetServerName, TargetInfo, ProcessName,
               IpAddress, IpPort]}
-    - {when: {Channel: Security, EventID: 4672}, show: [SubjectUserName, SubjectDomainName, PrivilegeList, SubjectLogonId]}
+    - {when: {Channel: Security, EventID: 4672}, title: Special privileges assigned, show: [SubjectUserName, SubjectDomainName, PrivilegeList, SubjectLogonId]}
     - {when: {Channel: Security, EventID: 4688}, title: Process creation,
        show: [CommandLine, NewProcessName, SubjectUserName, SubjectDomainName, TokenElevationType,
               MandatoryLabel, ParentProcessName, NewProcessId, ProcessId, SubjectLogonId]}
     - {when: {Channel: Security, EventID: 4697}, title: Service installation,
        show: [ServiceName, ServiceFileName, ServiceType, ServiceStartType, ServiceAccount, SubjectUserName]}
-    - {when: {Channel: Security, EventID: [4698, 4699, 4700, 4701, 4702]},
+    - {when: {Channel: Security, EventID: [4698, 4699, 4700, 4701, 4702]}, title: Scheduled task activity,
        show: [TaskName, SubjectUserName, SubjectDomainName, TaskContent, TaskContentNew]}
-    - {when: {Channel: Security, EventID: 4719},
+    - {when: {Channel: Security, EventID: 4719}, title: System audit policy changed,
        show: [SubjectUserName, CategoryId, SubcategoryGuid, AuditPolicyChanges]}
-    - {when: {Channel: Security, EventID: [4720, 4722, 4723, 4724, 4725, 4726, 4738, 4740, 4767, 4781]},
+    - {when: {Channel: Security, EventID: [4720, 4722, 4723, 4724, 4725, 4726, 4738, 4740, 4767, 4781]}, title: User account management,
        show: [TargetUserName, TargetDomainName, SubjectUserName, SubjectDomainName, OldTargetUserName,
               NewTargetUserName, SamAccountName, UserAccountControl]}
-    - {when: {Channel: Security, EventID: [4727, 4730, 4731, 4734, 4754, 4758]},
+    - {when: {Channel: Security, EventID: [4727, 4730, 4731, 4734, 4754, 4758]}, title: Group management,
        show: [TargetUserName, TargetDomainName, SubjectUserName, SubjectDomainName]}
-    - {when: {Channel: Security, EventID: [4728, 4729, 4732, 4733, 4756, 4757]},
+    - {when: {Channel: Security, EventID: [4728, 4729, 4732, 4733, 4756, 4757]}, title: Group membership changed,
        show: [MemberName, MemberSid, TargetUserName, TargetDomainName, SubjectUserName]}
-    - {when: {Channel: Security, EventID: 4742},
+    - {when: {Channel: Security, EventID: 4742}, title: Computer account changed,
        show: [TargetUserName, TargetDomainName, SubjectUserName, UserAccountControl, ServicePrincipalNames,
               AllowedToDelegateTo]}
-    - {when: {Channel: Security, EventID: [4661, 4662, 4663]},
+    - {when: {Channel: Security, EventID: [4661, 4662, 4663]}, title: Object access,
        show: [ObjectName, ObjectType, OperationType, ProcessName, AccessMask, SubjectUserName,
               SubjectDomainName, SubjectLogonId]}
-    - {when: {Channel: Security, EventID: [4765, 4766]},
+    - {when: {Channel: Security, EventID: [4765, 4766]}, title: SID history added,
        show: [TargetUserName, SourceUserName, SourceSid, SubjectUserName]}
-    - {when: {Channel: Security, EventID: 4768},
+    - {when: {Channel: Security, EventID: 4768}, title: Kerberos TGT requested,
        show: [TargetUserName, TargetDomainName, IpAddress, Status, TicketEncryptionType, PreAuthType, ServiceName]}
-    - {when: {Channel: Security, EventID: 4769},
+    - {when: {Channel: Security, EventID: 4769}, title: Kerberos service ticket requested,
        show: [TargetUserName, ServiceName, IpAddress, Status, TicketEncryptionType, TicketOptions]}
-    - {when: {Channel: Security, EventID: 4771}, show: [TargetUserName, IpAddress, Status, PreAuthType]}
-    - {when: {Channel: Security, EventID: 4776}, show: [TargetUserName, Workstation, Status, PackageName]}
-    - {when: {Channel: Security, EventID: [4778, 4779]},
+    - {when: {Channel: Security, EventID: 4771}, title: Kerberos pre-authentication failed, show: [TargetUserName, IpAddress, Status, PreAuthType]}
+    - {when: {Channel: Security, EventID: 4776}, title: NTLM credential validation, show: [TargetUserName, Workstation, Status, PackageName]}
+    - {when: {Channel: Security, EventID: [4778, 4779]}, title: Session reconnected or disconnected,
        show: [AccountName, AccountDomain, ClientName, ClientAddress, SessionName, LogonID]}
-    - {when: {Channel: Security, EventID: 4794}, show: [SubjectUserName, Workstation, Status]}
-    - {when: {Channel: Security, EventID: 5136},
+    - {when: {Channel: Security, EventID: 4794}, title: DSRM password set attempt, show: [SubjectUserName, Workstation, Status]}
+    - {when: {Channel: Security, EventID: 5136}, title: Directory service object modified,
        show: [ObjectDN, AttributeLDAPDisplayName, AttributeValue, OperationType, SubjectUserName]}
-    - {when: {Channel: Security, EventID: 5140},
+    - {when: {Channel: Security, EventID: 5140}, title: Network share accessed,
        show: [ShareName, ShareLocalPath, IpAddress, SubjectUserName, SubjectDomainName, SubjectLogonId]}
-    - {when: {Channel: Security, EventID: 5145},
+    - {when: {Channel: Security, EventID: 5145}, title: Network share object checked,
        show: [ShareName, ShareLocalPath, RelativeTargetName, IpAddress, SubjectUserName, SubjectDomainName,
               SubjectLogonId]}
-    - {when: {Channel: Security, EventID: [5156, 5157, 5158]},
+    - {when: {Channel: Security, EventID: [5156, 5157, 5158]}, title: Windows Filtering Platform event,
        show: [Application, Direction, SourceAddress, SourcePort, DestAddress, DestPort, Protocol, ProcessId]}
 
     # System
     - {when: {Channel: System, EventID: 7045}, title: Service installation, show: [ServiceName, ImagePath, ServiceType, StartType, AccountName]}
-    - {when: {Channel: System, EventID: [104, 6005, 6006]}, show: [SubjectUserName, SubjectDomainName, BackupPath]}
-    - {when: {Channel: System, EventID: [7036, 7040]}, show: [param1, param2, param3, param4]}
+    - {when: {Channel: System, EventID: [104, 6005, 6006]}, title: Event log service activity, show: [SubjectUserName, SubjectDomainName, BackupPath]}
+    - {when: {Channel: System, EventID: [7036, 7040]}, title: Service state or start type changed, show: [param1, param2, param3, param4]}
 
     # PowerShell
     - {when: {Channel: Microsoft-Windows-PowerShell/Operational, EventID: 4104}, title: PowerShell script block,
        show: [ScriptBlockText, Path, ScriptBlockId, MessageNumber, MessageTotal]}
-    - {when: {Channel: Microsoft-Windows-PowerShell/Operational, EventID: 4103}, show: [Payload, ContextInfo]}
+    - {when: {Channel: Microsoft-Windows-PowerShell/Operational, EventID: 4103}, title: PowerShell module logging, show: [Payload, ContextInfo]}
 
     # Defender, BITS, remote desktop
-    - {when: {Channel: Microsoft-Windows-Windows Defender/Operational, EventID: [1116, 1117]},
+    - {when: {Channel: Microsoft-Windows-Windows Defender/Operational, EventID: [1116, 1117]}, title: Defender malware detection or action,
        show: [ThreatName, SeverityName, CategoryName, Path, ProcessName, DetectionUser, ActionName]}
-    - {when: {Channel: Microsoft-Windows-Bits-Client/Operational, EventID: 3},
+    - {when: {Channel: Microsoft-Windows-Bits-Client/Operational, EventID: 3}, title: BITS transfer job created,
        show: [jobTitle, jobOwner, processPath, ProcessId]}
-    - {when: {Channel: Microsoft-Windows-Bits-Client/Operational, EventID: [59, 60]}, show: [name, url, transferId]}
-    - {when: {Channel: Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational, EventID: 1149},
+    - {when: {Channel: Microsoft-Windows-Bits-Client/Operational, EventID: [59, 60]}, title: BITS transfer activity, show: [name, url, transferId]}
+    - {when: {Channel: Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational, EventID: 1149}, title: RDP authentication succeeded,
        show: [Param1, Param2, Param3]}
-    - {when: {Channel: Microsoft-Windows-TerminalServices-LocalSessionManager/Operational, EventID: [21, 22, 24, 25]},
+    - {when: {Channel: Microsoft-Windows-TerminalServices-LocalSessionManager/Operational, EventID: [21, 22, 24, 25]}, title: RDP session activity,
        show: [User, Address, SessionID]}
 
     # auditd
     - {when: {type: SYSCALL}, title: System call, show: [syscall, success, exe, comm, key, auid, uid, euid, pid, ppid, tty]}
     - {when: {type: EXECVE}, title: Command execution, show: [argc, a0, a1, a2, a3, a4, a5, a6, a7]}
-    - {when: {type: [USER_LOGIN, USER_AUTH, USER_ACCT, USER_START, USER_END, CRED_ACQ, CRED_DISP]},
+    - {when: {type: [USER_LOGIN, USER_AUTH, USER_ACCT, USER_START, USER_END, CRED_ACQ, CRED_DISP]}, title: Auditd user authentication or session,
        show: [acct, res, exe, addr, hostname, terminal, auid, pid]}
-    - {when: {type: [ADD_USER, DEL_USER, ADD_GROUP, DEL_GROUP]}, show: [acct, id, res, exe, auid]}
+    - {when: {type: [ADD_USER, DEL_USER, ADD_GROUP, DEL_GROUP]}, title: Auditd user or group management, show: [acct, id, res, exe, auid]}
 
 # Shown after a value in Details and ExtraFields, in brackets: "3 (Network)".
 # The value itself is never changed; rules always see it as logged. Quote a

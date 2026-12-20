@@ -1140,10 +1140,69 @@ class TestTimelineOptions:
 
         assert self._exit_code(["zircolite.py", "--pipeline-list", "-Y", str(settings)]) == 0
 
-    def test_an_unknown_profile_is_refused(self, tmp_path):
-        argv = self._argv(tmp_path, "--timeline", str(tmp_path / "t.csv"), "--timeline-profile", "verbose")
+    def test_an_unknown_profile_is_refused(self, tmp_path, capsys):
+        argv = self._argv(tmp_path, "--timeline", str(tmp_path / "t.csv"), "--timeline-profile", "standrd")
 
         assert self._exit_code(argv) == 2
+        assert "Did you mean 'standard'?" in capsys.readouterr().out
+
+    def test_multiple_orphan_timeline_flags_use_clean_grammar(self, tmp_path, capsys):
+        argv = self._argv(tmp_path, "--timeline-scope", "all", "--timeline-profile", "minimal",
+                          "--timezone", "UTC")
+
+        assert self._exit_code(argv) == 2
+        out = " ".join(capsys.readouterr().out.replace("│", " ").split())
+        assert "--timeline-scope, --timeline-profile and --timezone only apply to a timeline." in out
+
+    def test_the_timeline_cannot_collide_with_keepflat_ruleset_or_input_dir(self, tmp_path):
+        keepflat_dir = tmp_path / "k"
+        keepflat_dir.mkdir()
+        keepflat = keepflat_dir / "flat.jsonl"
+        assert self._exit_code(self._argv(keepflat_dir, "--keepflat", str(keepflat), "--timeline", str(keepflat))) == 2
+
+        ruleset_dir = tmp_path / "r"
+        ruleset_dir.mkdir()
+        argv = self._argv(ruleset_dir)
+        ruleset = Path(argv[argv.index("-r") + 1])
+        renamed_ruleset = ruleset_dir / "rules.jsonl"
+        ruleset.rename(renamed_ruleset)
+        argv[argv.index("-r") + 1] = str(renamed_ruleset)
+        assert self._exit_code([*argv, "--timeline", str(renamed_ruleset)]) == 2
+
+        input_dir = tmp_path / "d"
+        input_dir.mkdir()
+        inside = input_dir / "events" / "timeline.csv"
+        assert self._exit_code(self._argv(input_dir, "--timeline", str(inside))) == 2
+
+        link_dir = tmp_path / "l"
+        link_dir.mkdir()
+        argv = self._argv(link_dir)
+        source = link_dir / "events" / "events0.json"
+        linked = link_dir / "alias.jsonl"
+        os.link(source, linked)
+        assert self._exit_code([*argv, "--timeline", str(linked)]) == 2
+
+    def test_timeline_span_is_shown_in_summary(self, capsys):
+        from zircolite.package_spool import time_microseconds
+        from zircolite.timeline import TimelineStats
+        from zircolite.utils import MemoryTracker
+
+        stats = TimelineStats(
+            rows=4, events=4, matched_events=2, direct_matches=2,
+            first_instant=time_microseconds("2024-06-15T10:00:00Z", "iso"),
+            last_instant=time_microseconds("2024-06-15T14:32:10Z", "iso"),
+        )
+        for scope in ("detections", "all"):
+            zircolite_script.print_stats(
+                MemoryTracker(logger=logging.getLogger("test")), time.time(),
+                files_processed=1, total_events=4,
+                timeline=("timeline.jsonl", stats, False),
+                timeline_scope=scope,
+                timeline_timezone="+02:00",
+            )
+            out = capsys.readouterr().out
+            assert "Timeline span" in out
+            assert "2024-06-15 12:00:00+02:00 → 2024-06-15 16:32:10+02:00" in out
 
     def test_an_unknown_timezone_is_refused(self, tmp_path):
         argv = self._argv(tmp_path, "--timeline", str(tmp_path / "t.csv"), "--timezone", "Mars/Olympus")
@@ -1158,12 +1217,13 @@ class TestTimelineOptions:
 
         assert json.loads(timeline.read_text().splitlines()[0])["Timestamp"] == "2024-01-01T05:30:00.000000+05:30"
 
-    def test_a_broken_timeline_configuration_fails_the_run(self, tmp_path):
+    def test_a_broken_timeline_configuration_fails_the_run(self, tmp_path, capsys):
         broken = tmp_path / "timeline.yaml"
         broken.write_text("columns: {}\nprofiles: {}\n")
         argv = self._argv(tmp_path, "--timeline", str(tmp_path / "t.csv"), "--timeline-config", str(broken))
 
         assert self._exit_code(argv) == 1
+        assert "Invalid Timeline Configuration" in capsys.readouterr().out
 
     def test_the_timeline_cannot_replace_another_output(self, tmp_path):
         target = tmp_path / "detected.csv"

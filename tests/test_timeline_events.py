@@ -233,3 +233,84 @@ def test_executing_rule_position_distinguishes_rules_with_identical_display_meta
     event, = write_timeline(spool, [record], tmp_path / "timeline.jsonl")
     assert event["MatchCount"] == record.direct_matches == 2
     assert [m["Techniques"] for m in event["Matches"]] == [["T1059"], ["T1057"]]
+
+
+def test_lazy_hit_buffer_avoids_scratch_db_below_threshold_and_spills_identically(tmp_path, monkeypatch):
+    import zircolite.timeline_events as te
+
+    outputs = {}
+    records = {}
+    for label, limit in (("memory", 100), ("spill", 2)):
+        run_dir = tmp_path / label
+        run_dir.mkdir()
+        spool = spool_at(run_dir)
+        monkeypatch.setattr(te, "_MEMORY_HIT_LIMIT", limit)
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE TABLE logs(row_id INTEGER PRIMARY KEY, Data TEXT)")
+            db.executemany("INSERT INTO logs VALUES (?, ?)", [(i, f"v{i}") for i in range(1, 6)])
+            part = te.AllEventsPart(spool, db, ["/a/log"])
+            part.sink(result(0, [{"row_id": 1}, {"row_id": 1}, {"row_id": 2}, {"row_id": 9}, {"row_id": 9}]))
+            part.sink(result(1, [{"row_id": 1}, {"row_id": 3}, {"row_id": 4}]))
+            assert bool(list(run_dir.glob("timeline-hits-*.sqlite"))) is (label == "spill")
+            if label == "memory":
+                assert part._index is None
+            else:
+                assert part._index is not None
+            records[label] = part.finish()
+        assert list(run_dir.glob("timeline-hits-*.sqlite")) == []
+        out = run_dir / "timeline.jsonl"
+        build_timeline(spool, [records[label]], str(out))
+        outputs[label] = out.read_bytes()
+
+    assert outputs["memory"] == outputs["spill"]
+    assert records["memory"].unlinked == records["spill"].unlinked == 2
+    assert records["memory"].direct_matches == records["spill"].direct_matches == 5
+
+
+def test_alert_batches_evidence_lookups_over_sqlite_variable_limit(tmp_path):
+    from zircolite.timeline_events import AllEventsPart
+
+    spool = spool_at(tmp_path)
+    present_ids = list(range(1, 1201, 2))
+    requested_ids = list(range(1, 1251))
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE logs(row_id INTEGER PRIMARY KEY, Data TEXT)")
+        db.executemany("INSERT INTO logs VALUES (?, 'ok')", [(i,) for i in present_ids])
+        part = AllEventsPart(spool, db, ["/a/log"])
+        evidence = [
+            {"event_id": f"0:{i}", "source_table": "logs", "event": {"row_id": i}}
+            for i in requested_ids
+        ]
+        part.sink(result(2, [{"event_ids": [f"0:{i}" for i in requested_ids], "evidence": evidence}],
+                         result_type="correlation"))
+        record = part.finish()
+
+    rows = write_timeline(spool, [record], tmp_path / "timeline.jsonl")
+    alert = next(r for r in rows if r["RowType"] == "correlation")
+    expected_refs = [f"/a/log#{i}" if i in present_ids else None for i in requested_ids]
+    assert alert["EvidenceRefs"] == expected_refs
+    assert record.unresolved == len(requested_ids) - len(present_ids)
+
+
+def test_finish_reports_timeline_progress_for_memory_and_spill(tmp_path, monkeypatch):
+    import zircolite.timeline_events as te
+
+    monkeypatch.setattr(te, "_PROGRESS_EVENTS", 2)
+    for label, limit in (("memory", 100), ("spill", 0)):
+        run_dir = tmp_path / label
+        run_dir.mkdir()
+        spool = spool_at(run_dir)
+        monkeypatch.setattr(te, "_MEMORY_HIT_LIMIT", limit)
+        seen = []
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE TABLE logs(row_id INTEGER PRIMARY KEY, Data TEXT)")
+            db.executemany("INSERT INTO logs VALUES (?, ?)", [(i, f"v{i}") for i in range(1, 6)])
+            part = te.AllEventsPart(spool, db, ["/a/log"])
+            part.sink(result(0, [{"row_id": 1}, {"row_id": 2}]))
+            part.finish(report=lambda phase, done=0, total=0, seen=seen, **kw: seen.append((phase, done, total)))
+        assert seen == [
+            ("timeline", 0, 5),
+            ("timeline", 2, 5),
+            ("timeline", 4, 5),
+            ("timeline", 5, 5),
+        ]

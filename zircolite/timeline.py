@@ -19,6 +19,7 @@ rules matching one instant; the identity tells events apart and finds the copies
 of one event.
 """
 
+import difflib
 import hashlib
 import heapq
 import itertools
@@ -44,7 +45,7 @@ from .package_spool import (
     rule_position,
     time_microseconds,
 )
-from .utils import safe_load, sanitize_value_for_csv
+from .utils import _CSV_FORMULA_PREFIXES, safe_load, sanitize_value_for_csv
 
 TIMELINE_FORMATS = {".csv": "csv", ".jsonl": "jsonl", ".ndjson": "jsonl"}
 DEFAULT_TIMELINE = "timeline.csv"
@@ -68,7 +69,11 @@ _NO_POSITION = 0xFFFFFFFF
 _KEY_LENGTH = 1 + 16 + 8 + 1 + 32
 _KIND_AT = 1 + 16 + 8
 _RECORD, _CONTENT = "r", "c"
+_RECORD_BYTE = ord(_RECORD)
 _FIELD_COLUMN = re.compile(r"%([^%]+)%")
+_LAYOUT_CACHE_LIMIT = 2048
+_PROVIDER_CANDIDATES = ("Provider_Name", "ProviderName", "Provider", "EventSourceName")
+_EVENT_TYPE_CANDIDATES = ("type", "event_type", "EventType")
 # The primary key of a working database: it differs between layouts.
 _INTERNAL = "row_id"
 # Whole events and row IDs: what an alert is about, not what tells it apart.
@@ -107,6 +112,8 @@ def resolve_timezone(name: str) -> tzinfo | str | None:
         delta = timedelta(hours=int(hours), minutes=int(minutes))
         if delta >= timedelta(hours=24) or int(minutes) >= 60:
             raise TimezoneError(f"{name}: an offset runs from -23:59 to +23:59")
+        if delta == timedelta(0):
+            return None
         return timezone(-delta if sign == "-" else delta)
     import zoneinfo
 
@@ -165,7 +172,9 @@ def parse_presentation(raw: Any, source: str) -> Presentation:
         if known is not None:
             for name in value:
                 if name not in known:
-                    raise fail(f"{key}.{name}" if key else str(name), "is not a timeline setting")
+                    close = difflib.get_close_matches(str(name), [str(k) for k in known], n=1)
+                    hint = f". Did you mean '{close[0]}'?" if close else ""
+                    raise fail(f"{key}.{name}" if key else str(name), f"is not a timeline setting{hint}")
         return value
 
     def names(value: Any, key: str) -> tuple[str, ...]:
@@ -199,7 +208,9 @@ def parse_presentation(raw: Any, source: str) -> Presentation:
         for index, entry in enumerate(listed):
             match = _FIELD_COLUMN.fullmatch(entry)
             if match is None and entry not in COLUMNS:
-                raise fail(f"{key}[{index}]", f"is neither a column ({', '.join(COLUMNS)}) nor a %Field%")
+                close = difflib.get_close_matches(entry, COLUMNS, n=1)
+                hint = f". Did you mean '{close[0]}'?" if close else ""
+                raise fail(f"{key}[{index}]", f"is neither a column ({', '.join(COLUMNS)}) nor a %Field%{hint}")
             header = match.group(1) if match else entry
             if ascii_lower(header) in seen:
                 raise fail(f"{key}[{index}]", f"repeats the column {header}")
@@ -288,9 +299,14 @@ def _timestamp_text(raw: Any, instant: int | None, zone: tzinfo | str | None = N
     """
     if instant is None:
         return None if raw is None else str(raw)
-    if (zone is None and raw.__class__ is str and len(raw) in (27, 28) and raw[-1] == "Z"
-            and raw[10] == "T" and raw[19] == "."):
-        return raw[:26] + "+00:00"
+    if zone is None and raw.__class__ is str:
+        length = len(raw)
+        if length in (27, 28) and raw[-1] == "Z" and raw[10] == "T" and raw[19] == ".":
+            return raw[:26] + "+00:00"
+        if length == 20 and raw[-1] == "Z" and raw[10] == "T":
+            return raw[:19] + ".000000+00:00"
+        if length == 32 and raw[10] == "T" and raw[19] == "." and raw[26:] == "+00:00":
+            return raw
     return format_instant(instant, zone)
 
 
@@ -333,14 +349,26 @@ def _pairs(row: dict[str, Any], fields: _Fields) -> str | None:
     return SEPARATOR.join(pairs) or None
 
 
-def _lookup(row: dict[str, Any], names: Iterable[str]) -> Any:
-    """The value of the first of ``names`` the row carries, ignoring case: logs columns do."""
-    folded = {ascii_lower(key): key for key in row}
+def _lookup_folded(row: dict[str, Any], folded: dict[str, str], names: Iterable[str]) -> Any:
     for name in names:
         key = folded.get(ascii_lower(name))
         if key is not None and row[key] is not None:
             return row[key]
     return None
+
+
+def _lookup(row: dict[str, Any], names: Iterable[str]) -> Any:
+    """The value of the first of ``names`` the row carries, ignoring case: logs columns do."""
+    folded = {ascii_lower(key): key for key in row}
+    return _lookup_folded(row, folded, names)
+
+
+def rank_sources(sources: Iterable[str]) -> dict[str, int]:
+    """Assign order-isomorphic ranks to source strings by exact UTF-8 byte order."""
+    unique = sorted({source for source in sources if source}, key=lambda s: s.encode("utf-8", "surrogatepass"))
+    ranks = {"": 0}
+    ranks.update((source, index) for index, source in enumerate(unique, 1))
+    return ranks
 
 
 def _identity(kind: str, text: str) -> str:
@@ -356,11 +384,23 @@ def _csv_cell(value: Any) -> str:
     """
     if value is None:
         return "-"
-    if isinstance(value, list):
-        value = SEPARATOR.join(_text(item) for item in value)
-    elif isinstance(value, dict):
-        value = _joined(value.items()) or ""
-    text = sanitize_value_for_csv(value)
+    cls = value.__class__
+    if cls is int and value >= 0:
+        return str(value)
+    if cls is str:
+        text = value
+        if "\r" in text:
+            text = text.replace("\r\n", " ").replace("\r", " ")
+        if "\n" in text:
+            text = text.replace("\n", " ")
+        if text and text[0] in _CSV_FORMULA_PREFIXES:
+            text = "'" + text
+    else:
+        if isinstance(value, list):
+            value = SEPARATOR.join(_text(item) for item in value)
+        elif isinstance(value, dict):
+            value = _joined(value.items()) or ""
+        text = sanitize_value_for_csv(value)
     if '"' in text:
         return '"' + text.replace('"', '""') + '"'
     return f'"{text}"' if "," in text else text
@@ -401,6 +441,7 @@ class TimelineSpool:
     timestamp_format: str = "iso"
     rule_keys: RuleIndex = field(default_factory=dict)
     scope: str = "detections"
+    source_ranks: dict[str, int] = field(default_factory=dict)
 
     def open_part(self) -> "TimelinePart":
         return TimelinePart(self)
@@ -414,7 +455,8 @@ class TimelineSpool:
 class _Plan:
     """Where a row with one set of field names finds each column: worked out once per set."""
 
-    __slots__ = ("aliases", "all", "cells", "content", "details", "fields", "folded", "groups", "record", "time")
+    __slots__ = ("aliases", "all", "cells", "content", "details", "event_type", "fields", "folded",
+                 "groups", "layout_caches", "provider", "record", "time")
 
     time: str | None
     aliases: dict[str, str | None]
@@ -425,8 +467,11 @@ class _Plan:
     all: tuple[str, ...]
     content: tuple[tuple[str, str], ...]
     record: bool
+    provider: tuple[str, ...]
+    event_type: tuple[str, ...]
     # The layout groups this row can match: its own spelling of their fields
     groups: tuple[tuple[tuple[str, ...], dict[tuple[str, ...], int]], ...]
+    layout_caches: tuple[dict[tuple[Any, ...], int | None], ...]
     # Details and ExtraFields per matching layout (None: no layout matched)
     cells: dict[int | None, tuple[_Fields, _Fields]]
 
@@ -463,6 +508,10 @@ class Renderer:
         self.wants_details = "Details" in spool.columns
         self.wants_extra = "ExtraFields" in spool.columns
         self.wants_all = "AllFields" in spool.columns
+        self.wants_event_title = "EventTitle" in spool.columns
+        self.wants_matches = "Matches" in spool.columns
+        self.wants_source_file = "SourceFile" in spool.columns
+        self._header_columns = tuple(zip(self.headers, self.columns, strict=True))
         self.layouts = spool.presentation.layouts
         self.value_maps = spool.presentation.value_maps
         # Layouts testing the same fields share one index of their values; the
@@ -477,6 +526,11 @@ class Renderer:
         self.end = b"\r\n" if self.csv else b"\n"
         self.zone = resolve_timezone(spool.timezone)
         self._plans: dict[tuple[str, ...], _Plan] = {}
+        self._source_ranks = spool.source_ranks
+        self._use_ranks = bool(spool.source_ranks)
+        self._locators: dict[str, str] = {}
+        self._csv_source_cache: dict[str, str] = {}
+        self._csv_title_cache: dict[str, str] = {}
 
     def lines(self, result: dict[str, Any]) -> Iterator[bytes]:
         position = rule_position(self.spool.rule_keys, result)
@@ -517,6 +571,8 @@ class Renderer:
         plan.content = tuple((name.lower(), name) for name in ordered
                              if name != _INTERNAL and name.lower() != "originallogfile")
         plan.record = all(plan.aliases[column] for column in ("Computer", "Channel", "RecordID"))
+        plan.provider = tuple(folded[key] for c in _PROVIDER_CANDIDATES if (key := ascii_lower(c)) in folded)
+        plan.event_type = tuple(folded[key] for c in _EVENT_TYPE_CANDIDATES if (key := ascii_lower(c)) in folded)
         plan.folded = folded
         groups = []
         for when, index in self.layout_groups:
@@ -524,12 +580,14 @@ class Renderer:
             if all(spelled):
                 groups.append((tuple(name for name in spelled if name), index))
         plan.groups = tuple(groups)
+        plan.layout_caches = tuple({} for _ in groups)
         plan.cells = {}
-        if len(self._plans) < self.PLANS:
-            self._plans[names] = plan
+        if len(self._plans) >= self.PLANS:
+            self._plans.pop(next(iter(self._plans)))
+        self._plans[names] = plan
         return plan
 
-    def _event_values(self, row: dict[str, Any], plan: _Plan) -> tuple[dict[str, Any], int | None]:
+    def _event_values(self, row: dict[str, Any], plan: _Plan, *, include_source: bool = True) -> tuple[dict[str, Any], int | None]:
         get = row.get
         raw_time = get(plan.time) if plan.time else None
         instant = None if raw_time is None else time_microseconds(raw_time, self.spool.timestamp_format)
@@ -537,27 +595,50 @@ class Renderer:
         for column, name in plan.fields.items():
             values[column] = get(name) if name else None
         layout = None
-        for names, index in plan.groups:
-            found = index.get(tuple(str(row[name]).lower() for name in names))
+        for (names, index), cache in zip(plan.groups, plan.layout_caches, strict=True):
+            raw_key = tuple(row[name] for name in names)
+            if all(value.__class__ in (str, int) for value in raw_key):
+                try:
+                    found = cache[raw_key]
+                except KeyError:
+                    found = index.get(tuple(str(value).lower() for value in raw_key))
+                    if len(cache) >= _LAYOUT_CACHE_LIMIT:
+                        cache.pop(next(iter(cache)))
+                    cache[raw_key] = found
+            else:
+                found = index.get(tuple(str(value).lower() for value in raw_key))
             if found is not None and (layout is None or found < layout):
                 layout = found
-        if "EventTitle" in self.columns:
+        if self.wants_event_title:
             title = self.layouts[layout].title if layout is not None else None
             if title is None:
-                provider = _lookup(row, ("Provider_Name", "ProviderName", "Provider", "EventSourceName")) or values["Channel"]
+                provider = None
+                for name in plan.provider:
+                    candidate = row[name]
+                    if candidate is not None:
+                        provider = candidate
+                        break
+                provider = provider or values["Channel"]
                 event_id = values["EventID"]
                 if provider and event_id is not None:
                     title = f"{provider} {event_id}"
                 else:
-                    title = _lookup(row, ("type", "event_type", "EventType")) or "Event"
+                    event_type = None
+                    for name in plan.event_type:
+                        candidate = row[name]
+                        if candidate is not None:
+                            event_type = candidate
+                            break
+                    title = event_type or "Event"
             values["EventTitle"] = title
         if self.wants_details or self.wants_extra:
             details, extra = plan.cells.get(layout) or self._cells(plan, layout)
             values["Details"] = _pairs(row, details)
-            values["ExtraFields"] = _pairs(row, extra) if self.wants_extra else None
+            values["ExtraFields"] = _pairs(row, extra) if (self.wants_extra and extra[0]) else None
         if self.wants_all:
             values["AllFields"] = {name: row[name] for name in plan.all}
-        values["SourceFile"] = get("OriginalLogfile")
+        if include_source:
+            values["SourceFile"] = get("OriginalLogfile")
         values["Timestamp"] = _timestamp_text(raw_time, instant, self.zone)
         return values, instant
 
@@ -602,10 +683,14 @@ class Renderer:
         raw_time = row.get(self.spool.time_field, occurrence)
         group_keys = row.get("group_keys")
         group: dict[str, Any] = group_keys if isinstance(group_keys, dict) else {}
-        values: dict[str, Any] = {column: _lookup(group, self.aliases[column]) for column in ALIASED_COLUMNS}
+        group_folded = {ascii_lower(key): key for key in group}
+        row_folded = {ascii_lower(key): key for key in row} if self.fields else {}
+        values: dict[str, Any] = {
+            column: _lookup_folded(group, group_folded, self.aliases[column]) for column in ALIASED_COLUMNS
+        }
         for column, name in self.fields.items():
-            found = _lookup(group, (name,))
-            values[column] = found if found is not None else _lookup(row, (name,))
+            found = _lookup_folded(group, group_folded, (name,))
+            values[column] = found if found is not None else _lookup_folded(row, row_folded, (name,))
         if self.wants_details or self.wants_extra:
             details = [("Events", row.get("event_count")), *sorted(group.items(), key=lambda item: item[0].lower())]
             if row.get("metric_name"):
@@ -629,8 +714,13 @@ class Renderer:
 
     def all_event(self, row: dict, rules: list[dict], source: str, event_ref: str, ordinal: int) -> bytes:
         """Render one collected occurrence with its distinct, severity-ordered direct matches."""
-        values, instant = self._event_values(row, self._plan(tuple(row)))
-        values.update(RowType="event", EventRef=event_ref, SourceFile=source, Matches=rules, MatchCount=len(rules))
+        values, instant = self._event_values(row, self._plan(tuple(row)), include_source=False)
+        values["RowType"] = "event"
+        values["EventRef"] = event_ref
+        values["SourceFile"] = source
+        values["MatchCount"] = len(rules)
+        if self.wants_matches:
+            values["Matches"] = rules
         if rules:
             values["Level"] = rules[0].get("Level")
             for column in ("RuleTitle", "RuleID"):
@@ -644,8 +734,9 @@ class Renderer:
         values, instant = self._alert_values(row)
         values.update(rule)
         values.update(RowType="correlation", EventTitle=rule.get("RuleTitle"), SourceFile=source or None,
-                      EvidenceRefs=evidence_refs, EventCount=row.get("event_count"), GroupKeys=row.get("group_keys"),
-                      Matches=[rule])
+                      EvidenceRefs=evidence_refs, EventCount=row.get("event_count"), GroupKeys=row.get("group_keys"))
+        if self.wants_matches:
+            values["Matches"] = [rule]
         for column, name in (("WindowStart", "window_start"), ("WindowEnd", "window_end")):
             raw = row.get(name)
             values[column] = _timestamp_text(raw, time_microseconds(raw, "unix"), self.zone)
@@ -655,7 +746,14 @@ class Renderer:
         # Hex preserves path order and cannot contain our delimiters. '!' sorts
         # before any hex digit so a path sorts before its longer namesakes.
         kind = "0" if values["RowType"] == "event" else "1"
-        locator = source.encode("utf-8", "surrogatepass").hex()
+        locator = self._locators.get(source)
+        if locator is None:
+            if self._use_ranks and source in self._source_ranks:
+                locator = f"{self._source_ranks[source]:08x}"
+            else:
+                locator = source.encode("utf-8", "surrogatepass").hex()
+            if len(self._locators) < 4096:
+                self._locators[source] = locator
         key = f"{self._time_key(instant)}{kind}{locator}!{ordinal + (1 << 63):016x}"
         if self.csv:
             # Missing IDs and unresolved evidence retain their position in their lists.
@@ -663,6 +761,22 @@ class Renderer:
                 items = values.get(column)
                 if isinstance(items, list):
                     values[column] = None if items == [None] else [item if item is not None else "-" for item in items]
+            preformatted: dict[str, str] = {}
+            if self.wants_source_file and (src := values.get("SourceFile")) is not None and src.__class__ is str:
+                cell = self._csv_source_cache.get(src)
+                if cell is None:
+                    cell = _csv_cell(src)
+                    if len(self._csv_source_cache) < 4096:
+                        self._csv_source_cache[src] = cell
+                preformatted["SourceFile"] = cell
+            if self.wants_event_title and (ttl := values.get("EventTitle")) is not None and ttl.__class__ is str:
+                cell = self._csv_title_cache.get(ttl)
+                if cell is None:
+                    cell = _csv_cell(ttl)
+                    if len(self._csv_title_cache) < 512:
+                        self._csv_title_cache[ttl] = cell
+                preformatted["EventTitle"] = cell
+            return key.encode("ascii") + b"\t\t" + self._payload(values, preformatted) + self.end
         return key.encode("ascii") + b"\t\t" + self._payload(values, {}) + self.end
 
     @staticmethod
@@ -671,10 +785,15 @@ class Renderer:
 
     def _payload(self, values: dict, rule: dict) -> bytes:
         if self.csv:
-            return ",".join(rule[column] if column in rule else _csv_cell(values.get(column))
-                            for column in self.columns).encode("utf-8")
-        values.update(rule)
-        return orjson.dumps({header: values.get(column) for header, column in zip(self.headers, self.columns, strict=True)})
+            get = values.get
+            if rule:
+                return ",".join([rule[c] if c in rule else ("-" if (v := get(c)) is None else _csv_cell(v))
+                                 for c in self.columns]).encode("utf-8")
+            return ",".join(["-" if (v := get(c)) is None else _csv_cell(v) for c in self.columns]).encode("utf-8")
+        if rule:
+            values.update(rule)
+        get = values.get
+        return orjson.dumps({header: get(column) for header, column in self._header_columns})
 
     def _line(self, values: dict[str, Any], rule: dict[str, Any], instant: int | None,
               position: int, identity: str, source: Any) -> bytes:
@@ -725,11 +844,12 @@ def _write_run(directory: str, lines: Iterable[bytes]) -> str:
 
 def _merge(runs: list[str]) -> Generator[bytes, None, None]:
     with ExitStack() as stack:
-        handles = [stack.enter_context(open(run, "rb")) for run in runs]
+        handles = [stack.enter_context(open(run, "rb", buffering=256 << 10)) for run in runs]
         yield from heapq.merge(*handles) if len(handles) > 1 else (handles[0] if handles else ())
 
 
-def merge_runs(runs: list[str], directory: str, fan_in: int = MERGE_FAN_IN) -> Generator[bytes, None, None]:
+def merge_runs(runs: list[str], directory: str, fan_in: int = MERGE_FAN_IN, *,
+               progress: Callable[[int, int], None] | None = None) -> Generator[bytes, None, None]:
     """Every line of the sorted runs, in order; each run is removed once merged.
 
     Never more than ``fan_in`` runs are open at once: a per-file run over
@@ -737,6 +857,10 @@ def merge_runs(runs: list[str], directory: str, fan_in: int = MERGE_FAN_IN) -> G
     batches are merged into longer runs first.
     """
     runs = list(runs)
+    batches_done = 0
+    batches_total = (len(runs) - 2) // (fan_in - 1) if len(runs) > fan_in and fan_in > 1 else 0
+    if progress is not None and batches_total:
+        progress(0, batches_total)
     try:
         while len(runs) > fan_in:
             batch = runs[:fan_in]
@@ -745,6 +869,9 @@ def merge_runs(runs: list[str], directory: str, fan_in: int = MERGE_FAN_IN) -> G
             for run in batch:
                 Path(run).unlink(missing_ok=True)
             del runs[:fan_in]
+            if progress is not None:
+                batches_done += 1
+                progress(batches_done, batches_total)
         yield from _merge(runs)
     finally:
         for run in runs:
@@ -806,6 +933,8 @@ class TimelineStats:
     correlations: int = 0
     unlinked: int = 0
     unresolved: int = 0
+    first_instant: int | None = None
+    last_instant: int | None = None
 
 
 def _kept(group: list[bytes]) -> list[bytes]:
@@ -817,7 +946,7 @@ def _kept(group: list[bytes]) -> list[bytes]:
     one log are events of their own. Of those, the file holding the most
     keeps its lines, the first in order winning a tie.
     """
-    if group[0][_KIND_AT:_KIND_AT + 1] == _RECORD.encode():
+    if group[0][_KIND_AT] == _RECORD_BYTE:
         return group[:1]
     by_source: dict[bytes, list[bytes]] = {}
     for line in group:
@@ -835,7 +964,8 @@ def _counted(lines: Iterator[bytes], total: int, progress: Callable[[int, int], 
 
 def build_timeline(spool: TimelineSpool, parts: list[TimelinePartRecord], destination: str, *,
                    keep_duplicates: bool = False,
-                   progress: Callable[[int, int], None] | None = None) -> TimelineStats:
+                   progress: Callable[[int, int], None] | None = None,
+                   merge_progress: Callable[[int, int], None] | None = None) -> TimelineStats:
     """Sort every part's lines, drop the copies and write the timeline.
 
     The file is written beside the destination and moved over it once
@@ -858,7 +988,7 @@ def build_timeline(spool: TimelineSpool, parts: list[TimelinePartRecord], destin
     keep_duplicates = keep_duplicates or spool.scope == "all"
     header = csv_header(spool.headers) if spool.fmt == "csv" else b""
     try:
-        with closing(merge_runs(runs, spool.directory)) as merged, _timeline_output(destination) as handle:
+        with closing(merge_runs(runs, spool.directory, progress=merge_progress)) as merged, _timeline_output(destination) as handle:
             lines = _counted(merged, sum(part.rows for part in parts), progress) if progress else merged
             _write(handle, header, lines, keep_duplicates, stats)
     except BaseException:
@@ -879,7 +1009,7 @@ def _timeline_output(destination: str) -> Iterator[BinaryIO]:
     # Opened rather than made with mkstemp, so the file gets the umask's
     # permissions like every other output, not mkstemp's owner-only ones.
     temporary = target.resolve().parent / f".{target.name}.{os.urandom(4).hex()}.tmp"
-    handle = open(temporary, "xb")  # noqa: SIM115
+    handle = open(temporary, "xb", buffering=1 << 20)  # noqa: SIM115
     try:
         with handle:
             yield handle
@@ -892,27 +1022,62 @@ def _timeline_output(destination: str) -> Iterator[BinaryIO]:
 
 def _write(handle: BinaryIO, header: bytes, lines: Iterator[bytes], keep_duplicates: bool, stats: TimelineStats) -> None:
     handle.write(header)
+    first_key: bytes | None = None
+    last_key: bytes | None = None
     if keep_duplicates:
+        write = handle.write
+        rows = 0
+        unparsed = 0
         for line in lines:
-            handle.write(line.split(b"\t", 2)[2])
-            stats.rows += 1
-            stats.unparsed += line.startswith(b"1")
+            write(line.split(b"\t", 2)[2])
+            rows += 1
+            if line[0] == 49:
+                unparsed += 1
+            else:
+                tkey = line[:17]
+                if first_key is None:
+                    first_key = tkey
+                last_key = tkey
+        stats.rows += rows
+        stats.unparsed += unparsed
+        if first_key is not None and last_key is not None:
+            stats.first_instant = int(first_key[1:], 16) + _FIRST_US
+            stats.last_instant = int(last_key[1:], 16) + _FIRST_US
         return
     group: list[bytes] = []
+    group_key = b""
     for line in lines:
         # Lines sharing a key are one event matched by one rule, and its copies
-        if group and line[:_KEY_LENGTH] != group[0][:_KEY_LENGTH]:
+        line_key = line[:_KEY_LENGTH]
+        if group and line_key != group_key:
             _write_group(handle, group, stats)
             group = []
+        if not group:
+            group_key = line_key
+            if line[0] != 49:
+                tkey = line_key[:17]
+                if first_key is None:
+                    first_key = tkey
+                last_key = tkey
         group.append(line)
     if group:
         _write_group(handle, group, stats)
+    if first_key is not None and last_key is not None:
+        stats.first_instant = int(first_key[1:], 16) + _FIRST_US
+        stats.last_instant = int(last_key[1:], 16) + _FIRST_US
 
 
 def _write_group(handle: BinaryIO, group: list[bytes], stats: TimelineStats) -> None:
-    kept = group if len(group) == 1 else _kept(group)
+    if len(group) == 1:
+        line = group[0]
+        stats.rows += 1
+        if line[0] == 49:
+            stats.unparsed += 1
+        handle.write(line.split(b"\t", 2)[2])
+        return
+    kept = _kept(group)
     stats.duplicates += len(group) - len(kept)
     stats.rows += len(kept)
-    if group[0][:1] == b"1":
+    if group[0][0] == 49:
         stats.unparsed += len(kept)
     handle.writelines(line.split(b"\t", 2)[2] for line in kept)
