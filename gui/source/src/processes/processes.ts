@@ -1,4 +1,4 @@
-import type { Schema } from '../engine/schema';
+import type { Field, Schema } from '../engine/schema';
 import { ident, str } from '../engine/sql';
 import { ACTIVITY, activityCte } from './activity';
 
@@ -36,8 +36,8 @@ export function creationPredicate(schema: Schema): string | null {
   const eventid = schema.find('EventID');
   if (!channel || !eventid) return null;
   const c = `lower(CAST(${ident(channel.name)} AS VARCHAR))`;
-  const e = `CAST(${ident(eventid.name)} AS VARCHAR)`;
-  return `((${c} IN ('microsoft-windows-sysmon/operational', 'linux-sysmon/operational') AND ${e} = '1') OR (${c} = 'security' AND ${e} = '4688'))`;
+  const e = (id: number) => (eventid.type === 'VARCHAR' ? `${ident(eventid.name)} = ${str(String(id))}` : `${ident(eventid.name)} = ${id}`);
+  return `((${c} IN ('microsoft-windows-sysmon/operational', 'linux-sysmon/operational') AND ${e(1)}) OR (${c} = 'security' AND ${e(4688)}))`;
 }
 
 function projection(schema: Schema): string {
@@ -74,8 +74,12 @@ function text(schema: Schema, name: string): string {
 // The forms pidText reads as a number. TRY_CAST alone would also take 1_000, 1e3 and 0b101.
 const PID_FORM = str('^\\s*(0[xX][0-9a-fA-F]+|[0-9]+)\\s*$');
 
-function pidKey(value: string): string {
-  return `TRY_CAST(regexp_extract(${value}, ${PID_FORM}, 1) AS BIGINT)`;
+function pidKey(field: Field | undefined): string {
+  if (!field) return 'NULL::BIGINT';
+  const col = ident(field.name);
+  if (field.type === 'BIGINT') return `CASE WHEN ${col} >= 0 THEN ${col} END`;
+  if (field.type === 'DOUBLE') return `CASE WHEN isfinite(${col}) AND ${col} >= 0 AND floor(${col}) = ${col} THEN TRY_CAST(${col} AS BIGINT) END`;
+  return `TRY_CAST(regexp_extract(${col}, ${PID_FORM}, 1) AS BIGINT)`;
 }
 
 /**
@@ -92,7 +96,7 @@ function parents(schema: Schema, creation: string): string {
   const sysmon = channel ? `lower(CAST(${ident(channel.name)} AS VARCHAR)) <> 'security'` : 'TRUE';
   const guid = (name: string) => `nullif(lower(trim(${text(schema, name)})), '')`;
   const pid = (sysmonField: string, securityField: string) =>
-    `CASE WHEN ${sysmon} THEN ${pidKey(text(schema, sysmonField))} ELSE ${pidKey(text(schema, securityField))} END`;
+    `CASE WHEN ${sysmon} THEN ${pidKey(schema.find(sysmonField))} ELSE ${pidKey(schema.find(securityField))} END`;
   return (
     `_zl_pc AS MATERIALIZED (SELECT _zl_uid, _zl_time AS _zl_t, nullif(lower(${text(schema, 'Computer')}), '') AS _zl_host, ` +
     `${guid('ProcessGuid')} AS _zl_guid, ${guid('ParentProcessGuid')} AS _zl_pguid, ` +
@@ -150,6 +154,40 @@ export function ancestorsSql(schema: Schema, where: string, limit = PROCESS_LIMI
     `SELECT ${projection(schema)}, k._zl_parent, TRUE AS context FROM events e JOIN up ON up._zl_uid = e._zl_uid ` +
     `LEFT JOIN _zl_link k ON k._zl_uid = e._zl_uid LEFT JOIN event_levels l ON l._zl_uid = e._zl_uid${act.join} ` +
     'ORDER BY up._zl_depth, e._zl_uid'
+  );
+}
+
+/**
+ * Total matching start count, matched rows (capped at `limit`) and their
+ * ancestor rows (capped at `ancestors + 1` so `keepAncestors` detects truncation)
+ * in a single WITH RECURSIVE query so `_zl_pc`, `_zl_link` and `_zl_act` run once.
+ * When `where === 'TRUE'` and total matches fit within `limit`, the recursive
+ * ancestor walk emits zero rows and stops immediately.
+ */
+export function processTreeSql(schema: Schema, where: string, limit = PROCESS_LIMIT, ancestors = ANCESTOR_LIMIT): string | null {
+  const creation = creationPredicate(schema);
+  if (!creation) return null;
+  const safeLimit = Math.max(1, Math.floor(limit));
+  const safeAncestors = Math.max(1, Math.floor(ancestors));
+  const act = activity(schema);
+  const allMatched = where === 'TRUE'
+    ? 'SELECT _zl_uid, _zl_t FROM _zl_pc'
+    : `SELECT _zl_uid, _zl_time AS _zl_t FROM events WHERE ${creation} AND (${where})`;
+  const walkGuard = where === 'TRUE' ? ` WHERE (SELECT _zl_total FROM m_cnt) > ${safeLimit}` : '';
+  return (
+    `WITH RECURSIVE ${parents(schema, creation)}${act.cte}, ` +
+    `m_all AS MATERIALIZED (${allMatched}), ` +
+    'm_cnt AS (SELECT count(*)::DOUBLE AS _zl_total FROM m_all), ' +
+    `m AS MATERIALIZED (SELECT _zl_uid FROM m_all ORDER BY _zl_t NULLS LAST, _zl_uid LIMIT ${safeLimit}), ` +
+    `_zl_up(_zl_uid, _zl_depth) AS (SELECT k._zl_parent, 1 FROM _zl_link k JOIN m ON m._zl_uid = k._zl_uid${walkGuard} ` +
+    `UNION SELECT k._zl_parent, u._zl_depth + 1 FROM _zl_link k JOIN _zl_up u ON k._zl_uid = u._zl_uid WHERE u._zl_depth < ${ANCESTOR_DEPTH}), ` +
+    'up AS (SELECT _zl_uid, min(_zl_depth) AS _zl_depth FROM _zl_up WHERE _zl_uid NOT IN (SELECT _zl_uid FROM m) GROUP BY _zl_uid ' +
+    `ORDER BY _zl_depth, _zl_uid LIMIT ${safeAncestors + 1}), ` +
+    'picked AS (SELECT _zl_uid, FALSE AS context, 0 AS _zl_role, 0 AS _zl_depth FROM m ' +
+    'UNION ALL SELECT _zl_uid, TRUE AS context, 1 AS _zl_role, _zl_depth FROM up) ' +
+    `SELECT ${projection(schema)}, k._zl_parent, p.context, (SELECT _zl_total FROM m_cnt) AS _zl_total FROM picked p ` +
+    `JOIN events e ON e._zl_uid = p._zl_uid LEFT JOIN _zl_link k ON k._zl_uid = e._zl_uid LEFT JOIN event_levels l ON l._zl_uid = e._zl_uid${act.join} ` +
+    'ORDER BY p._zl_role, p._zl_depth, CASE WHEN p._zl_role = 0 THEN e._zl_time END NULLS LAST, e._zl_uid'
   );
 }
 

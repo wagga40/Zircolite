@@ -1,10 +1,12 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import type { Db } from '../engine/db';
-  import type { Manifest } from '../engine/manifest';
+  import { hasExploreTable, type Manifest } from '../engine/manifest';
   import { LEVELS, levelInk, levelVar } from '../engine/levels';
   import { isSuperseded } from '../engine/queries';
   import type { Schema } from '../engine/schema';
+  import { timelessCount } from '../explore/histogram';
+  import { indexCovers } from '../explore/table';
   import { appendRaw } from '../search/edit';
   import { TIME_LIMIT } from '../state/hash';
   import type { QueryState } from '../state/query.svelte';
@@ -16,7 +18,7 @@
   import { pageTopLayer } from '../ui/layers';
   import { ownScope } from '../ui/scope';
   import {
-    bucketMs, EXTENT_SQL, formatTick, height, hit, LANE_GAP, LANE_H, laneLabel, lanes, type Mark, marksSql, padLeft,
+    bucketMs, extentSql, formatTick, height, hit, LANE_GAP, LANE_H, laneLabel, lanes, type Mark, marksSql, padLeft,
     PAD_R, PAD_T, pan, type Placed, place, showFilter, type Span, ticks, timelessSql, zoomAt,
   } from './timeline';
 
@@ -27,6 +29,8 @@
 
   const laneList = $derived(lanes(manifest.tactics));
   const canvasHeight = $derived(height(laneList.length));
+  const exploreAvailable = $derived(hasExploreTable(manifest));
+  const fromExplore = $derived(exploreAvailable && indexCovers(query.compiled.tree, query.onIndex));
   let canvas = $state<HTMLCanvasElement>();
   let width = $state(0);
   let extent = $state<Span | null | undefined>(undefined);
@@ -78,8 +82,12 @@
   let timelessTicket = 0;
   $effect(() => {
     void run.generation;
-    const sql = timelessSql(query.whereWithoutTime);
     const mine = ++timelessTicket;
+    if (timelessCount(manifest) === 0 || manifest.totals.hits === 0) {
+      timeless = 0;
+      return;
+    }
+    const sql = timelessSql(query.whereWithoutTime, fromExplore);
     timeless = null;
     db.rows<{ n: number }>(sql, { lane: 'timeless' }).then(
       (rows) => {
@@ -96,7 +104,7 @@
     void run.generation;
     const mine = ++extentTicket;
     stopped = false;
-    db.rows<{ lo: number | null; hi: number | null }>(EXTENT_SQL, { lane: 'extent' }).then(
+    db.rows<{ lo: number | null; hi: number | null }>(extentSql(exploreAvailable), { lane: 'extent' }).then(
       (rows) => {
         if (mine !== extentTicket) return;
         const row = rows[0];
@@ -172,7 +180,7 @@
     stopped = false;
     let sql: string;
     try {
-      sql = marksSql(frame, bucket, where);
+      sql = marksSql(frame, bucket, where, fromExplore);
     } catch (error) {
       pending = false;
       marks = null;

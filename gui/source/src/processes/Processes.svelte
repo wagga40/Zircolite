@@ -14,7 +14,7 @@
   import { ownScope } from '../ui/scope';
   import { windowOf } from '../ui/virtual';
   import { ACTIVITY, type Activity, activitySummary, activityTerms } from './activity';
-  import { ANCESTOR_DEPTH, ANCESTOR_LIMIT, ancestorsSql, creationPredicate, keepAncestors, PROCESS_LIMIT, processCountSql, processRowsSql } from './processes';
+  import { ANCESTOR_DEPTH, ANCESTOR_LIMIT, creationPredicate, keepAncestors, PROCESS_LIMIT, processTreeSql } from './processes';
   import { basename, buildForest, cutRoots, type Process, type RawProcess, type Row, toProcess, visibleAncestor, visibleRows, withChildren } from './tree';
 
   let { db: page, schema, manifest, query }: { db: Db; schema: Schema; manifest: Manifest; query: QueryState } = $props();
@@ -40,14 +40,13 @@
     const where = query.where;
     if (!findable) return;
     tree.load(async () => {
-      const [count] = await db.rows<{ n: number }>(processCountSql(schema, where) as string, { lane: 'tree' });
-      const rows = await db.rows<RawProcess>(processRowsSql(schema, where) as string, { lane: 'tree' });
-      const ancestors = ancestorsSql(schema, where);
-      const { rows: context, capped } = keepAncestors(ancestors ? await db.rows<RawProcess>(ancestors, { lane: 'tree' }) : []);
+      const combined = await db.rows<RawProcess & { _zl_total: number }>(processTreeSql(schema, where) as string, { lane: 'tree' });
+      const rows = combined.filter((r) => !r.context);
+      const { rows: context, capped } = keepAncestors(combined.filter((r) => r.context));
       const all = [...rows, ...context];
       const roots = buildForest(all.map(toProcess));
       const cut = cutRoots(roots, new Set(all.map((r) => r._zl_uid)));
-      return { roots, starts: count?.n ?? 0, shown: rows.length, context: context.length, capped, cut, nodes: all.length };
+      return { roots, starts: combined[0]?._zl_total ?? 0, shown: rows.length, context: context.length, capped, cut, nodes: all.length };
     });
   });
 

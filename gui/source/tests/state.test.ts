@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { EVENT_LEVELS_SQL } from '../src/engine/sql';
 import { decode, EMPTY, encode, historyMode, TIME_LIMIT } from '../src/state/hash';
 import { combineWhere, DETECTIONS_PREDICATE, timePredicate } from '../src/state/where';
 import { type Fixture, openFixture } from './fixture';
@@ -75,6 +76,19 @@ describe('where', () => {
 
   it('keeps only events with a detection', async () => {
     expect(await db.uids(DETECTIONS_PREDICATE)).toEqual([1, 3, 4294967297]);
+  });
+
+  it('keeps orphan hits at rank -1 in event_levels via LEFT JOIN', async () => {
+    const fx = await openFixture([
+      'INSERT INTO hits VALUES (999, 2)',
+      EVENT_LEVELS_SQL.replace('CREATE OR REPLACE TEMP TABLE', 'CREATE OR REPLACE TABLE'),
+    ]);
+    try {
+      expect(await fx.rows('SELECT _zl_uid, _zl_lvl FROM event_levels WHERE _zl_uid = 2')).toEqual([{ _zl_uid: 2, _zl_lvl: -1 }]);
+      expect(await fx.uids(DETECTIONS_PREDICATE)).toEqual([1, 2, 3, 4294967297]);
+    } finally {
+      fx.close();
+    }
   });
 
   it('joins predicates and treats none as everything', () => {

@@ -21,9 +21,15 @@ const field = (name: string): Field => ({ name, key: name.toLowerCase(), type: '
 const entry = (name: string, value = 'v'): Entry => ({ field: field(name), name, value });
 
 describe('reading one event', () => {
-  it('reads its head', async () => {
+  it('reads its head and reports whether any rule matched it', async () => {
     expect(await db.rows(headSql(schema, 4294967298))).toEqual([
-      { _zl_part: 1, _zl_spelling: '["computer"]', _zl_t: null, _zl_channel: 'Windows PowerShell', _zl_eventid: '400' },
+      { _zl_part: 1, _zl_spelling: '["computer"]', _zl_t: null, _zl_channel: 'Windows PowerShell', _zl_eventid: '400', _zl_has_rules: false },
+    ]);
+    expect(await db.rows(headSql(schema, 4294967297))).toEqual([
+      {
+        _zl_part: 1, _zl_spelling: null, _zl_t: Date.UTC(2021, 5, 3, 7),
+        _zl_channel: 'Microsoft-Windows-Sysmon/Operational', _zl_eventid: '1', _zl_has_rules: true,
+      },
     ]);
   });
 

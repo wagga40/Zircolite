@@ -33,5 +33,5 @@ export function escapeClause(literal: string): string {
 
 /** Each event's highest detection level, read by the strip, the table and the drawer. */
 export const EVENT_LEVELS_SQL =
-  'CREATE OR REPLACE TEMP TABLE event_levels AS SELECT h._zl_uid, max(r.level_rank) AS _zl_lvl ' +
-  'FROM hits h JOIN rules r ON r.rule_idx = h.rule_idx GROUP BY h._zl_uid';
+  'CREATE OR REPLACE TEMP TABLE event_levels AS SELECT h._zl_uid, coalesce(max(r.level_rank), -1) AS _zl_lvl ' +
+  'FROM hits h LEFT JOIN rules r ON r.rule_idx = h.rule_idx GROUP BY h._zl_uid';

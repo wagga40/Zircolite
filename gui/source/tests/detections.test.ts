@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
-  alertsSql, evidenceSql, groupKeysText, groupRules, type KeyRow, keyRowsSql, levelLabel, type RuleRow,
-  ruleRowsSql, type SectionRow, sectionRowsSql, sections, totalSql,
+  alertsSql, type DetectionCountRow, detectionCountsSql, evidenceSql, groupKeysText, groupRules, type KeyRow, keyRowsSql,
+  levelLabel, mergeDetectionCounts, type RuleMeta, type RuleRow, ruleRowsSql, RULES_METADATA_SQL, type SectionRow,
+  sectionRowsSql, sections, totalSql,
 } from '../src/detections/rules';
 import { compile } from '../src/search/compile';
 import { parse } from '../src/search/parse';
@@ -45,6 +46,26 @@ describe('counts', () => {
   it('counts a level\'s events once, at the level of each rule key', async () => {
     const rows = (await db.rows(sectionRowsSql('TRUE'))) as unknown as SectionRow[];
     expect(Object.fromEntries(rows.map((r) => [r.rank, r.events]))).toEqual({ 4: 1, 3: 2, 2: 3, 0: 1 });
+  });
+
+  it('matches the separate queries with cached metadata plus one GROUPING SETS scan', async () => {
+    const { EVENT_LEVELS_SQL } = await import('../src/engine/sql');
+    const fx = await openFixture([...EXTRA, EVENT_LEVELS_SQL.replace('CREATE OR REPLACE TEMP TABLE', 'CREATE OR REPLACE TABLE')]);
+    try {
+      const meta = (await fx.rows(RULES_METADATA_SQL)) as unknown as RuleMeta[];
+      for (const where of ['TRUE', DC01, 'FALSE']) {
+        const merged = mergeDetectionCounts(meta, (await fx.rows(detectionCountsSql(where))) as unknown as DetectionCountRow[]);
+        const expectedRows = (await fx.rows(ruleRowsSql(where))) as unknown as RuleRow[];
+        const expectedKeys = (await fx.rows(keyRowsSql(where))) as unknown as KeyRow[];
+        const expectedSections = (await fx.rows(sectionRowsSql(where))) as unknown as SectionRow[];
+        const [expectedTotal] = await fx.rows(totalSql(where));
+        expect(merged.groups, where).toEqual(groupRules(expectedRows, expectedKeys));
+        expect(merged.events, where).toBe(expectedTotal.events);
+        expect(sections(merged.groups, merged.sectionRows, true), where).toEqual(sections(groupRules(expectedRows, expectedKeys), expectedSections, true));
+      }
+    } finally {
+      fx.close();
+    }
   });
 });
 

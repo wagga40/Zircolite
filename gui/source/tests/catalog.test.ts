@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CATALOG, isActive, parentId, replacement, subTechniques, tacticName, technique } from '../src/attack/catalog';
+import { CATALOG, isActive, parentId, replacement, subTechniques, tacticName, tacticTechniques, technique } from '../src/attack/catalog';
 import { TACTICS } from './fixture';
 
 describe('the ATT&CK catalogue', () => {
@@ -30,6 +30,15 @@ describe('the ATT&CK catalogue', () => {
     expect(subTechniques('T1059').map((t) => t.id)).toContain('T1059.001');
     expect(parentId('T1059.001')).toBe('T1059');
     expect(parentId('T1059')).toBe('T1059');
+  });
+
+  it('matches linear filtering for pre-indexed subTechniques and tacticTechniques', () => {
+    for (const parent of ['T1059', 'T1053', 'T9999']) {
+      expect(subTechniques(parent)).toEqual(CATALOG.techniques.filter((t) => t.id.startsWith(`${parent}.`)));
+    }
+    for (const tactic of ['execution', 'persistence', 'no-such-tactic']) {
+      expect(tacticTechniques(tactic)).toEqual(CATALOG.techniques.filter((t) => !t.id.includes('.') && t.tactics.includes(tactic)));
+    }
   });
 
   it('knows what replaced a revoked technique, and that it is no longer active', () => {

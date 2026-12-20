@@ -120,8 +120,13 @@ export function dropGap(centers: number[], x: number): number {
   return centers.filter((center) => center < x).length;
 }
 
+/** Maximum characters fetched per VARCHAR cell in Explore's grid; DetailDrawer and exports read full values. */
+export const CELL_MAX_CHARS = 2048;
+
 export const COUNT_SQL =
   'SELECT count(*)::DOUBLE AS n, count(l._zl_lvl)::DOUBLE AS d FROM view_ids v LEFT JOIN event_levels l ON l._zl_uid = v._zl_uid';
+
+export const COUNT_ONLY_SQL = 'SELECT count(*)::DOUBLE AS n FROM view_ids';
 
 export interface PageRow {
   _zl_pos: number;
@@ -137,9 +142,24 @@ export interface PageRow {
  * Rows from..to-1 of a result list. Values come back as text, so 64-bit
  * integers reach JavaScript exactly, and under positional aliases, so no
  * field name can collide with another or with the viewer's own columns.
+ * `maxChars` caps VARCHAR cells only when reading `view_ids`, never exports.
  */
-export function pageSql(fields: Field[], from: number, to: number, source: 'view_ids' | 'export_ids' = 'view_ids', names = false): string {
-  const values = fields.map((field, i) => `CAST(e.${ident(field.name)} AS VARCHAR) AS _zl_v${i}`);
+export function pageSql(
+  fields: Field[],
+  from: number,
+  to: number,
+  source: 'view_ids' | 'export_ids' = 'view_ids',
+  names = false,
+  maxChars?: number,
+): string {
+  const cap = source === 'view_ids' && maxChars !== undefined && Number.isSafeInteger(maxChars) && maxChars > 0 ? maxChars : null;
+  const values = fields.map((field, i) => {
+    const column = `e.${ident(field.name)}`;
+    const expr = field.type === 'VARCHAR'
+      ? (cap !== null ? `left(${column}, ${cap})` : column)
+      : `CAST(${column} AS VARCHAR)`;
+    return `${expr} AS _zl_v${i}`;
+  });
   const spelling = names ? ['e._zl_part', 'e._zl_spelling'] : [];
   const columns = ['v._zl_pos', 'v._zl_uid', 'epoch_ms(e._zl_time)::DOUBLE AS _zl_t', 'l._zl_lvl', ...spelling, ...values];
   return (

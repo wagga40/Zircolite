@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import type { Db } from '../engine/db';
   import { LEVELS, levelInk, levelVar } from '../engine/levels';
-  import type { Manifest } from '../engine/manifest';
+  import { hasExploreTable, type Manifest } from '../engine/manifest';
   import { isSuperseded } from '../engine/queries';
   import { run, runAgain } from '../state/run.svelte';
   import { view } from '../state/view.svelte';
@@ -10,12 +10,12 @@
   import { pageTopLayer } from '../ui/layers';
   import { formatCount, isoTime } from '../ui/format';
   import {
-    barHeight, binAt, type BinRow, type Bins, binSummary, DOMAIN_SQL, domainOf, formatRange, formatWidth, layout, rangeOf,
-    type Series, stripRequest, stripSeries,
+    barHeight, binAt, type BinRow, type Bins, binSummary, domainOf, domainSql, formatRange, formatWidth, layout,
+    manifestDomain, rangeOf, type Series, stripRequest, stripSeries, timelessCount,
   } from './histogram';
 
   // The page's filters minus the time range: the strip draws time itself.
-  let { db, manifest, where }: { db: Db; manifest: Manifest; where: string } = $props();
+  let { db, manifest, where, fromExplore = false }: { db: Db; manifest: Manifest; where: string; fromExplore?: boolean } = $props();
 
   const HEIGHT = 120;
   // Events rise above the line, detections hang below it on their own scale.
@@ -59,12 +59,28 @@
   // Counted under the filters: the package-wide figure would claim events the list does not hold.
   // A failed count only hides the note; a wrong one would mislead.
   let timelessHere = $state<number | null>(null);
+  let timelessTicket = 0;
   $effect(() => {
     void run.generation;
-    const sql = `SELECT count(*)::DOUBLE AS n FROM events WHERE _zl_time IS NULL AND (${where})`;
+    const mine = ++timelessTicket;
+    const totalTimeless = timelessCount(manifest);
+    if (totalTimeless === 0) {
+      timelessHere = 0;
+      return;
+    }
+    if (where === 'TRUE') {
+      timelessHere = totalTimeless;
+      return;
+    }
+    const table = fromExplore ? 'explore' : 'events';
+    const sql = `SELECT count(*)::DOUBLE AS n FROM ${table} WHERE _zl_time IS NULL AND (${where})`;
     db.rows<{ n: number }>(sql, { lane: 'strip-timeless' }).then(
-      (rows) => (timelessHere = rows[0]?.n ?? 0),
-      () => (timelessHere = null),
+      (rows) => {
+        if (mine === timelessTicket) timelessHere = rows[0]?.n ?? 0;
+      },
+      () => {
+        if (mine === timelessTicket) timelessHere = null;
+      },
     );
   });
 
@@ -73,7 +89,12 @@
     void run.generation;
     const mine = ++domainTicket;
     stopped = false;
-    db.rows<{ lo: number | null; hi: number | null }>(DOMAIN_SQL, { lane: 'strip-domain' }).then(
+    const fromManifest = manifestDomain(manifest);
+    if (fromManifest !== undefined) {
+      domain = fromManifest;
+      return;
+    }
+    db.rows<{ lo: number | null; hi: number | null }>(domainSql(hasExploreTable(manifest)), { lane: 'strip-domain' }).then(
       (rows) => {
         if (mine === domainTicket) domain = domainOf(rows[0]);
       },
@@ -101,7 +122,7 @@
   $effect(() => {
     void run.generation;
     if (!bins) return;
-    const request = stripRequest(bins, where);
+    const request = stripRequest(bins, where, fromExplore);
     const mine = ++ticket;
     pending = true;
     stopped = false;

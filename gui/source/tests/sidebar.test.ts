@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Schema } from '../src/engine/schema';
 import { defaultColumns, familyColumns, familyLabel, familyOf, familyProbeSql, moveColumn, placeColumn, shownColumns, toggleColumn } from '../src/explore/columns';
-import { columnValuesSql, filterFields, percent, topValuesSql, valueLabel } from '../src/explore/sidebar';
+import { columnValuesSql, filterFields, percent, suggestValuesSql, topValuesSql, valueLabel } from '../src/explore/sidebar';
 import { compile } from '../src/search/compile';
 import { appendTerm } from '../src/search/edit';
 import { parse } from '../src/search/parse';
@@ -60,6 +60,37 @@ describe('top values', () => {
 
   it('returns nothing when no event has the field', async () => {
     expect(await db.rows(topValuesSql(field('TargetUserName'), `"Channel" = 'Windows PowerShell'`))).toEqual([]);
+  });
+
+  it('groups numeric fields natively and uses window sum for total', () => {
+    const numSql = topValuesSql(field('EventID'), 'TRUE');
+    expect(numSql).not.toContain('lower(');
+    expect(numSql).toContain('GROUP BY "EventID"');
+    expect(numSql).toContain('sum(n) OVER ()');
+    const textSql = topValuesSql(field('Computer'), 'TRUE');
+    expect(textSql).not.toContain('SELECT count(*) FROM f');
+    expect(textSql).toContain('sum(n) OVER ()');
+  });
+});
+
+describe('suggest values', () => {
+  it('uses IS NOT NULL for empty prefix and prefix(lower(...)) for LIKE metacharacters', async () => {
+    const emptyText = suggestValuesSql(field('Computer'), '');
+    expect(emptyText).toContain('IS NOT NULL');
+    expect(emptyText).not.toContain('ILIKE');
+    expect((await db.rows(emptyText)).map((r) => r.v)).toEqual(['DC01', 'WS02', 'ws02']);
+
+    const emptyNum = suggestValuesSql(field('EventID'), '');
+    expect(emptyNum).toContain('SELECT DISTINCT "EventID" AS k FROM events WHERE "EventID" IS NOT NULL');
+    expect((await db.rows(emptyNum)).map((r) => r.v)).toEqual(['1', '400', '4624', '4634', '4688']);
+
+    const meta = suggestValuesSql(field('Image'), 'C:\\Tools\\50_');
+    expect(meta).toContain('prefix(lower(');
+    expect(meta).not.toContain('ESCAPE');
+    expect((await db.rows(meta)).map((r) => r.v)).toEqual(['C:\\Tools\\50_off.exe']);
+
+    expect((await db.rows(suggestValuesSql(field('Image'), 'C:\\Tools\\50%'))).map((r) => r.v)).toEqual([]);
+    expect((await db.rows(suggestValuesSql(field('EventID'), '46'))).map((r) => r.v)).toEqual(['4624', '4634', '4688']);
   });
 });
 

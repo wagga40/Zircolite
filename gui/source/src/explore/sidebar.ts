@@ -2,22 +2,40 @@ import type { Field } from '../engine/schema';
 import { asciiLower, escapeClause, ident, likeEscape, str } from '../engine/sql';
 
 export function suggestValuesSql(field: Field, prefix: string, limit = 8): string {
-  const text = `CAST(${ident(field.name)} AS VARCHAR)`;
-  const literal = str(`${likeEscape(prefix)}%`);
-  return `SELECT DISTINCT ${text} AS v FROM events WHERE ${text} ILIKE ${literal}${escapeClause(literal)} ORDER BY v LIMIT ${limit}`;
+  const column = ident(field.name);
+  if (field.type === 'VARCHAR') {
+    if (prefix === '') return `SELECT DISTINCT ${column} AS v FROM events WHERE ${column} IS NOT NULL ORDER BY v LIMIT ${limit}`;
+    if (/[\\_%]/.test(prefix)) {
+      return `SELECT DISTINCT ${column} AS v FROM events WHERE prefix(lower(${column}), lower(${str(prefix)})) ORDER BY v LIMIT ${limit}`;
+    }
+    return `SELECT DISTINCT ${column} AS v FROM events WHERE ${column} ILIKE ${str(`${prefix}%`)} ORDER BY v LIMIT ${limit}`;
+  }
+  const distinct = `SELECT DISTINCT ${column} AS k FROM events WHERE ${column} IS NOT NULL`;
+  if (prefix === '') return `SELECT CAST(k AS VARCHAR) AS v FROM (${distinct}) ORDER BY v LIMIT ${limit}`;
+  const text = 'CAST(k AS VARCHAR)';
+  const match = /[\\_%]/.test(prefix)
+    ? `prefix(lower(${text}), lower(${str(prefix)}))`
+    : `${text} ILIKE ${str(`${prefix}%`)}`;
+  return `SELECT ${text} AS v FROM (${distinct}) WHERE ${match} ORDER BY v LIMIT ${limit}`;
 }
 
 /**
  * A field's most common values in the results, with how many results carry
- * the field at all. Values group ignoring case, as the search compares them,
- * so a value's count is exactly what filtering by it lists.
+ * the field at all. Text values group ignoring case, as the search compares
+ * them; numeric values group natively and cast only after aggregation.
  */
 export function topValuesSql(field: Field, where: string, limit = 10): string {
   const column = ident(field.name);
+  if (field.type !== 'VARCHAR') {
+    return (
+      `WITH g AS (SELECT ${column} AS k, count(*)::DOUBLE AS n FROM events WHERE ${column} IS NOT NULL AND (${where}) GROUP BY ${column}) ` +
+      `SELECT CAST(k AS VARCHAR) AS v, n, 1::DOUBLE AS spellings, sum(n) OVER ()::DOUBLE AS total FROM g ORDER BY n DESC, v LIMIT ${limit}`
+    );
+  }
   return (
-    `WITH f AS (SELECT CAST(${column} AS VARCHAR) AS v FROM events WHERE ${column} IS NOT NULL AND (${where})) ` +
-    'SELECT min(v) AS v, count(*)::DOUBLE AS n, count(DISTINCT v)::DOUBLE AS spellings, (SELECT count(*) FROM f)::DOUBLE AS total ' +
-    `FROM f GROUP BY lower(v) ORDER BY n DESC, min(v) LIMIT ${limit}`
+    `WITH f AS (SELECT ${column} AS v FROM events WHERE ${column} IS NOT NULL AND (${where})), ` +
+    'g AS (SELECT min(v) AS v, count(*)::DOUBLE AS n, count(DISTINCT v)::DOUBLE AS spellings FROM f GROUP BY lower(v)) ' +
+    `SELECT v, n, spellings, sum(n) OVER ()::DOUBLE AS total FROM g ORDER BY n DESC, v LIMIT ${limit}`
   );
 }
 
@@ -31,19 +49,25 @@ export interface ValueOptions {
 
 /**
  * A column's values for its menu: grouped ignoring case as the search
- * compares them, with how many distinct values and results there are in all,
- * so the menu can say how much of the list it shows.
+ * compares them (or natively for numeric columns), with how many distinct
+ * values and results there are in all, so the menu can say how much of the list it shows.
  */
 export function columnValuesSql(field: Field, where: string, options: ValueOptions = {}): string {
   const column = ident(field.name);
   const { order = 'common', search = '', limit = 100 } = options;
   const literal = str(`%${likeEscape(search)}%`);
   const matching = search ? ` WHERE v ILIKE ${literal}${escapeClause(literal)}` : '';
+  const tail = `SELECT v, n, spellings, count(*) OVER ()::DOUBLE AS distinct, sum(n) OVER ()::DOUBLE AS total FROM g${matching} ` +
+    `ORDER BY n ${order === 'rare' ? 'ASC' : 'DESC'}, lower(v), v LIMIT ${limit}`;
+  if (field.type !== 'VARCHAR') {
+    return (
+      `WITH g0 AS (SELECT ${column} AS k, count(*)::DOUBLE AS n FROM events WHERE ${column} IS NOT NULL AND (${where}) GROUP BY ${column}), ` +
+      `g AS (SELECT CAST(k AS VARCHAR) AS v, n, 1::DOUBLE AS spellings FROM g0) ${tail}`
+    );
+  }
   return (
-    `WITH f AS (SELECT CAST(${column} AS VARCHAR) AS v FROM events WHERE ${column} IS NOT NULL AND (${where})), ` +
-    'g AS (SELECT min(v) AS v, count(*)::DOUBLE AS n, count(DISTINCT v)::DOUBLE AS spellings FROM f GROUP BY lower(v)) ' +
-    `SELECT v, n, spellings, count(*) OVER ()::DOUBLE AS distinct, sum(n) OVER ()::DOUBLE AS total FROM g${matching} ` +
-    `ORDER BY n ${order === 'rare' ? 'ASC' : 'DESC'}, lower(v), v LIMIT ${limit}`
+    `WITH f AS (SELECT ${column} AS v FROM events WHERE ${column} IS NOT NULL AND (${where})), ` +
+    `g AS (SELECT min(v) AS v, count(*)::DOUBLE AS n, count(DISTINCT v)::DOUBLE AS spellings FROM f GROUP BY lower(v)) ${tail}`
   );
 }
 

@@ -190,6 +190,20 @@ describe('filters and sorts on the results', () => {
     expect((await runQuery(send, text, send, await narrowed(text, [[1, 'c']]))).rows).toHaveLength(1);
   });
 
+  it('skips DESCRIBE when knownColumns are supplied', async () => {
+    const seen: string[] = [];
+    const spy = (sql: string) => {
+      seen.push(sql);
+      return send(sql);
+    };
+    const first = await runQuery(spy, 'SELECT "Computer", "EventID" FROM events');
+    expect(seen.some((s) => s.startsWith('DESCRIBE '))).toBe(true);
+    seen.length = 0;
+    const filtered = await runQuery(spy, 'SELECT "Computer", "EventID" FROM events', spy, { filter: `"c0" = 'DC01'`, order: '"c1" DESC NULLS LAST' }, first.columns);
+    expect(seen.some((s) => s.startsWith('DESCRIBE '))).toBe(false);
+    expect(filtered.rows).toEqual([['DC01', '4688'], ['DC01', '4634'], ['DC01', '4624']]);
+  });
+
   it('keeps a filter value a value', async () => {
     const before = await events();
     const text = 'SELECT "Computer" FROM events';

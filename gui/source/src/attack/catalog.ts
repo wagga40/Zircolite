@@ -29,6 +29,30 @@ export const CATALOG = data as Catalog;
 
 const ACTIVE = new Map(CATALOG.techniques.map((t) => [t.id, t]));
 const TACTIC_NAMES = new Map(CATALOG.tactics.map((t) => [t.shortname, t.name]));
+const SUB_TECHNIQUES = new Map<string, Technique[]>();
+const TECHNIQUES_BY_TACTIC = new Map<string, Technique[]>();
+const EMPTY: Technique[] = [];
+
+for (const entry of CATALOG.techniques) {
+  if (entry.id.includes('.')) {
+    const parent = entry.id.split('.')[0];
+    let subs = SUB_TECHNIQUES.get(parent);
+    if (!subs) {
+      subs = [];
+      SUB_TECHNIQUES.set(parent, subs);
+    }
+    subs.push(entry);
+  } else {
+    for (const tactic of entry.tactics) {
+      let list = TECHNIQUES_BY_TACTIC.get(tactic);
+      if (!list) {
+        list = [];
+        TECHNIQUES_BY_TACTIC.set(tactic, list);
+      }
+      list.push(entry);
+    }
+  }
+}
 
 /** A tactic as ATT&CK names it, in every view; a short name the catalogue lacks is spelled out word by word. */
 export function tacticName(shortname: string): string {
@@ -48,7 +72,11 @@ export function parentId(id: string): string {
 }
 
 export function subTechniques(parent: string): Technique[] {
-  return CATALOG.techniques.filter((t) => t.id.startsWith(`${parent}.`));
+  return SUB_TECHNIQUES.get(parent) ?? EMPTY;
+}
+
+export function tacticTechniques(tactic: string): Technique[] {
+  return TECHNIQUES_BY_TACTIC.get(tactic) ?? EMPTY;
 }
 
 export function replacement(id: string): Technique | undefined {

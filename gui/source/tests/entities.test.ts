@@ -90,6 +90,19 @@ describe('entities', () => {
     expect((await rows(hosts, [], { column: 'detections', desc: true })).map((r) => r.v)).toEqual(['WS02', 'DC01']);
     expect((await rows(hosts, [], { column: 'v', desc: true })).map((r) => r.v)).toEqual(['WS02', 'DC01']);
   });
+
+  it('uses a direct single-field fast path and avoids DISTINCT on multi-field unnest', () => {
+    const singleSql = entitiesSql(entityFields(kind('hosts'), schema), 'TRUE');
+    expect(singleSql).not.toContain('unnest(');
+    expect(singleSql).not.toContain('DISTINCT');
+    expect(singleSql).toContain('count(*)::DOUBLE AS events');
+    expect(singleSql).toContain('count(l._zl_uid)::DOUBLE AS detections');
+
+    const multiSql = entitiesSql(entityFields(kind('processes'), wide), 'TRUE');
+    expect(multiSql).toContain('unnest(');
+    expect(multiSql).not.toContain('SELECT DISTINCT');
+    expect(multiSql).toContain('count(DISTINCT y._zl_uid)::DOUBLE AS events');
+  });
 });
 
 describe('awkward values', () => {

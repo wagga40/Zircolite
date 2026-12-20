@@ -1,4 +1,4 @@
-export const DETECTIONS_PREDICATE = '_zl_uid IN (SELECT _zl_uid FROM hits)';
+export const DETECTIONS_PREDICATE = '_zl_uid IN (SELECT _zl_uid FROM event_levels)';
 
 export function timePredicate(range: [number, number] | null): string | null {
   if (!range) return null;

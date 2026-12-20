@@ -18,7 +18,7 @@ describe('QueryState', () => {
     view.d = true;
     expect(query.where).toContain('"EventID" = 4624');
     expect(query.where).toContain('make_timestamp(1000)');
-    expect(query.where).toContain('FROM hits');
+    expect(query.where).toContain('FROM event_levels');
     expect(query.whereWithoutTime).not.toContain('make_timestamp');
   });
 
@@ -31,7 +31,7 @@ describe('QueryState', () => {
     expect(where).toContain('"EventID" = 4624');
     expect(where).not.toContain('Computer');
     expect(where).toContain('make_timestamp(1000)');
-    expect(where).toContain('FROM hits');
+    expect(where).toContain('FROM event_levels');
     expect(query.whereFor('Comptuer:x')).toContain('FALSE');
     expect(query.whereFor('')).not.toContain('EventID');
   });

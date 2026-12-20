@@ -92,7 +92,9 @@
     if (!head) throw new Error('this package holds no event with that id; the link may come from another package');
     const fields = familyFields(manifest, schema, head._zl_channel, head._zl_eventid);
     const [values] = await db.rows<Record<string, string | null>>(valuesSql(fields, uid), { lane: 'drawer' });
-    const rules = await db.rows<RuleRow>(rulesSql(uid), { lane: 'drawer' });
+    const rules = head._zl_has_rules && manifest.totals.hits > 0
+      ? await db.rows<RuleRow>(rulesSql(uid), { lane: 'drawer' })
+      : [];
     const name = nameResolver(manifest, head._zl_part, head._zl_spelling);
     const entries = fields.flatMap((field, i) => {
       const value = values?.[`_zl_v${i}`];

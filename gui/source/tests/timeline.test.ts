@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
-  bucketMs, EXTENT_SQL, formatTick, hit, laneLabel, lanes, laneY, type Mark, marksSql, PAD_L, pan, place, showFilter, tickStep,
+  bucketMs, EXTENT_SQL, extentSql, formatTick, hit, laneLabel, lanes, laneY, type Mark, marksSql, PAD_L, pan, place, showFilter, tickStep,
   ticks, timelessSql, zoomAt,
 } from '../src/timeline/timeline';
+import { EVENT_LEVELS_SQL } from '../src/engine/sql';
 import { compile } from '../src/search/compile';
 import { parse } from '../src/search/parse';
 import { timePredicate } from '../src/state/where';
@@ -135,8 +136,11 @@ describe('marks against DuckDB', () => {
 
 describe('detections without a time', () => {
   it('counts the events with detections the timeline cannot place, under the filters', async () => {
-    // Event 4294967298 has no time; give it a detection.
-    const timeless = await openFixture(['INSERT INTO hits VALUES (1, 4294967298)']);
+    // Event 4294967298 has no time; give it a detection and rebuild event_levels as boot does.
+    const timeless = await openFixture([
+      'INSERT INTO hits VALUES (1, 4294967298)',
+      EVENT_LEVELS_SQL.replace('CREATE OR REPLACE TEMP TABLE', 'CREATE OR REPLACE TABLE'),
+    ]);
     try {
       expect(await timeless.rows(timelessSql('TRUE'))).toEqual([{ n: 1 }]);
       expect(await timeless.rows(timelessSql(compile(parse('Computer:WS02'), schema)))).toEqual([{ n: 1 }]);
@@ -146,6 +150,13 @@ describe('detections without a time', () => {
     } finally {
       timeless.close();
     }
+  });
+
+  it('routes extent, timeless and marks queries to explore when requested', () => {
+    expect(extentSql(true)).toContain('FROM explore e');
+    expect(extentSql(true)).toContain('event_levels');
+    expect(timelessSql('TRUE', true)).toContain('FROM explore ');
+    expect(marksSql({ from: SIX, to: SIX + 3 * H }, H, 'TRUE', true)).toContain('FROM explore ');
   });
 
   it('leaves out timeless events without a detection', async () => {

@@ -1,5 +1,5 @@
 import { DETECTIONS_PREDICATE } from '../state/where';
-import { CATALOG, isActive, replacement, subTechniques, type Technique } from './catalog';
+import { CATALOG, isActive, replacement, subTechniques, tacticTechniques, type Technique } from './catalog';
 
 function matched(where: string): string {
   return `WITH m AS (SELECT _zl_uid FROM events WHERE ${where})`;
@@ -65,8 +65,7 @@ export function matrix(counts: ReadonlyMap<string, number>, mode: MatrixMode): C
     return { id: t.id, name: t.name, events, share: busiest > 0 ? Math.sqrt(events / busiest) : 0, subs };
   };
   return CATALOG.tactics.map((tactic) => {
-    const cells = CATALOG.techniques
-      .filter((t) => !t.id.includes('.') && t.tactics.includes(tactic.shortname))
+    const cells = tacticTechniques(tactic.shortname)
       .map((t) => {
         const subs = subTechniques(t.id)
           .filter((s) => s.tactics.includes(tactic.shortname))
@@ -116,9 +115,9 @@ export const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday',
  * Events with detections by UTC weekday (1 is Monday) and hour; events without a time cannot be placed.
  * "With detections" is Detections only's own predicate, which a cell's click adds.
  */
-export function heatmapSql(where: string): string {
+export function heatmapSql(where: string, fromExplore = false): string {
   return (
-    'SELECT isodow(_zl_time)::INTEGER AS day, hour(_zl_time)::INTEGER AS hour, count(*)::DOUBLE AS events FROM events ' +
+    `SELECT isodow(_zl_time)::INTEGER AS day, hour(_zl_time)::INTEGER AS hour, count(*)::DOUBLE AS events FROM ${fromExplore ? 'explore' : 'events'} ` +
     `WHERE (${where}) AND (${DETECTIONS_PREDICATE}) AND _zl_time IS NOT NULL GROUP BY ALL`
   );
 }

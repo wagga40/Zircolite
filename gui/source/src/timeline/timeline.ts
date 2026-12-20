@@ -134,13 +134,18 @@ export function bucketMs(span: Span, plotWidth: number): number {
   return Math.max(1, Math.ceil((span.to - span.from) / Math.max(1, plotWidth / BUCKET_PX)));
 }
 
-export const EXTENT_SQL =
-  'SELECT epoch_ms(min(e._zl_time))::DOUBLE AS lo, epoch_ms(max(e._zl_time))::DOUBLE AS hi FROM events e ' +
-  'WHERE e._zl_uid IN (SELECT _zl_uid FROM hits)';
+export function extentSql(fromExplore = false): string {
+  return (
+    `SELECT epoch_ms(min(e._zl_time))::DOUBLE AS lo, epoch_ms(max(e._zl_time))::DOUBLE AS hi FROM ${fromExplore ? 'explore' : 'events'} e ` +
+    'WHERE e._zl_uid IN (SELECT _zl_uid FROM event_levels)'
+  );
+}
+
+export const EXTENT_SQL = extentSql(false);
 
 /** Events with detections under the filters that have no time: the timeline has nowhere to put them. */
-export function timelessSql(where: string): string {
-  return `SELECT count(*)::DOUBLE AS n FROM events WHERE _zl_time IS NULL AND _zl_uid IN (SELECT _zl_uid FROM hits) AND (${where})`;
+export function timelessSql(where: string, fromExplore = false): string {
+  return `SELECT count(*)::DOUBLE AS n FROM ${fromExplore ? 'explore' : 'events'} WHERE _zl_time IS NULL AND _zl_uid IN (SELECT _zl_uid FROM event_levels) AND (${where})`;
 }
 
 export interface Mark {
@@ -159,13 +164,13 @@ export interface Mark {
  * however many detections fall in it, so a quarter of a million detections
  * arrive as at most a few thousand marks.
  */
-export function marksSql(span: Span, bucket: number, where: string): string {
+export function marksSql(span: Span, bucket: number, where: string, fromExplore = false): string {
   const from = Math.floor(span.from);
   const to = Math.ceil(span.to);
   const range = timePredicate([from, to]);
   if (range === null || !Number.isSafeInteger(bucket) || bucket < 1) throw new Error(`the timeline window ${from}..${to} cannot be queried`);
   return (
-    `WITH m AS (SELECT _zl_uid, epoch_ms(_zl_time) AS t FROM events WHERE ${range} AND (${where})), ` +
+    `WITH m AS (SELECT _zl_uid, epoch_ms(_zl_time) AS t FROM ${fromExplore ? 'explore' : 'events'} WHERE ${range} AND (${where})), ` +
     'd AS (SELECT h._zl_uid, r.level_rank, coalesce(x.tactic, \'\') AS lane FROM hits h JOIN rules r ON r.rule_idx = h.rule_idx ' +
     'LEFT JOIN (SELECT rule_idx, unnest(tactics) AS tactic FROM rules) x ON x.rule_idx = h.rule_idx) ' +
     `SELECT d.lane, floor((m.t - ${from}) / ${bucket})::INTEGER AS b, count(DISTINCT m._zl_uid)::DOUBLE AS n, ` +

@@ -9,6 +9,7 @@ export interface Head {
   _zl_t: number | null;
   _zl_channel: string | null;
   _zl_eventid: string | null;
+  _zl_has_rules: boolean;
 }
 
 function eventId(uid: number): number {
@@ -16,12 +17,13 @@ function eventId(uid: number): number {
   return uid;
 }
 
-/** Enough of one event to pick its family. Channel and EventID are compared as the text Stage 1 recorded. */
+/** Enough of one event to pick its family and whether any rule matched it. Channel and EventID are compared as the text Stage 1 recorded. */
 export function headSql(schema: Schema, uid: number): string {
-  const text = (field: Field | undefined) => (field ? `CAST(${ident(field.name)} AS VARCHAR)` : 'NULL::VARCHAR');
+  const text = (field: Field | undefined) => (field ? `CAST(e.${ident(field.name)} AS VARCHAR)` : 'NULL::VARCHAR');
   return (
-    `SELECT _zl_part, _zl_spelling, epoch_ms(_zl_time)::DOUBLE AS _zl_t, ${text(schema.find('Channel'))} AS _zl_channel, ` +
-    `${text(schema.find('EventID'))} AS _zl_eventid FROM events WHERE _zl_uid = ${eventId(uid)}`
+    `SELECT e._zl_part, e._zl_spelling, epoch_ms(e._zl_time)::DOUBLE AS _zl_t, ${text(schema.find('Channel'))} AS _zl_channel, ` +
+    `${text(schema.find('EventID'))} AS _zl_eventid, (l._zl_uid IS NOT NULL) AS _zl_has_rules ` +
+    `FROM events e LEFT JOIN event_levels l ON l._zl_uid = e._zl_uid WHERE e._zl_uid = ${eventId(uid)}`
   );
 }
 

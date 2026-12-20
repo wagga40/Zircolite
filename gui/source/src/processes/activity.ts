@@ -3,7 +3,7 @@
  * connections, DNS queries, files created and registry changes. Every count
  * comes with the search that lists exactly its events.
  */
-import type { Schema } from '../engine/schema';
+import type { Field, Schema } from '../engine/schema';
 import { ident, str } from '../engine/sql';
 import { fieldTerm } from '../search/edit';
 
@@ -30,18 +30,23 @@ function fields(schema: Schema) {
   return guid && channel && eventid ? { guid, channel, eventid } : null;
 }
 
-// Compared as the search compares them, so a count and its search agree: the id as text, the channel and
-// the guid ignoring case.
-function counts(eventid: string): string {
-  return ACTIVITY.map(({ key, ids }) => `count(*) FILTER (WHERE ${eventid} IN (${ids.map((id) => str(String(id))).join(', ')}))::DOUBLE AS ${key}`).join(', ');
+// Compared as the search compares them, so a count and its search agree: the channel and the guid ignoring
+// case; EventID compares natively when numeric so Parquet zonemaps prune it.
+function eventIdIn(field: Field, ids: readonly number[]): string {
+  const list = field.type === 'VARCHAR' ? ids.map((id) => str(String(id))).join(', ') : ids.join(', ');
+  return `${ident(field.name)} IN (${list})`;
+}
+
+function counts(eventid: Field): string {
+  return ACTIVITY.map(({ key, ids }) => `count(*) FILTER (WHERE ${eventIdIn(eventid, ids)})::DOUBLE AS ${key}`).join(', ');
 }
 
 function sysmon(schema: Schema): string | null {
   const f = fields(schema);
   if (!f) return null;
-  const ids = ACTIVITY.flatMap((kind) => kind.ids).map((id) => str(String(id)));
+  const ids = ACTIVITY.flatMap((kind) => kind.ids);
   return `lower(CAST(${ident(f.channel.name)} AS VARCHAR)) IN (${CHANNELS.map((c) => str(c.toLowerCase())).join(', ')}) ` +
-    `AND CAST(${ident(f.eventid.name)} AS VARCHAR) IN (${ids.join(', ')})`;
+    `AND ${eventIdIn(f.eventid, ids)}`;
 }
 
 /** One process's activity; null when the package lacks the fields to tell. */
@@ -49,7 +54,7 @@ export function activitySql(schema: Schema, guid: string): string | null {
   const f = fields(schema);
   const where = sysmon(schema);
   if (!f || !where) return null;
-  return `SELECT ${counts(`CAST(${ident(f.eventid.name)} AS VARCHAR)`)} FROM events ` +
+  return `SELECT ${counts(f.eventid)} FROM events ` +
     `WHERE ${where} AND lower(CAST(${ident(f.guid.name)} AS VARCHAR)) = lower(${str(guid)})`;
 }
 
@@ -58,7 +63,7 @@ export function activityCte(schema: Schema): string | null {
   const f = fields(schema);
   const where = sysmon(schema);
   if (!f || !where) return null;
-  return `_zl_act AS (SELECT lower(CAST(${ident(f.guid.name)} AS VARCHAR)) AS g, ${counts(`CAST(${ident(f.eventid.name)} AS VARCHAR)`)} ` +
+  return `_zl_act AS (SELECT lower(CAST(${ident(f.guid.name)} AS VARCHAR)) AS g, ${counts(f.eventid)} ` +
     `FROM events WHERE ${where} AND ${ident(f.guid.name)} IS NOT NULL GROUP BY 1)`;
 }
 

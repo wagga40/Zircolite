@@ -35,6 +35,49 @@ function matched(where: string): string {
   return `WITH m AS (SELECT _zl_uid FROM events WHERE ${where})`;
 }
 
+export type RuleMeta = Omit<RuleRow, 'events'>;
+
+/** Static ruleset metadata, fetched once and cached for the session. */
+export const RULES_METADATA_SQL =
+  'SELECT rule_idx, key, id, title, level, level_rank, description, tags, falsepositives, tactics, techniques, ' +
+  'sigmafile, result_type, alert_count::DOUBLE AS alert_count FROM rules ORDER BY rule_idx';
+
+export interface DetectionCountRow {
+  kind: 'rule' | 'key' | 'section' | 'total';
+  rule_idx: number | null;
+  key: string | null;
+  rank: number | null;
+  events: number;
+}
+
+/** Rule, key, level-section and total detection counts in one scan of the filtered events. */
+export function detectionCountsSql(where: string): string {
+  return (
+    `${matched(where)}, ` +
+    'k AS (SELECT key, max(level_rank)::INTEGER AS rank FROM rules GROUP BY key), ' +
+    'mh AS (SELECT r.rule_idx, r.key, k.rank, h._zl_uid FROM m JOIN hits h ON h._zl_uid = m._zl_uid ' +
+    'JOIN rules r ON r.rule_idx = h.rule_idx JOIN k ON k.key = r.key) ' +
+    "SELECT CASE grouping_id(rule_idx, key, rank) WHEN 3 THEN 'rule' WHEN 5 THEN 'key' WHEN 6 THEN 'section' ELSE 'total' END AS kind, " +
+    'rule_idx, key, rank, count(DISTINCT _zl_uid)::DOUBLE AS events FROM mh GROUP BY GROUPING SETS ((rule_idx), (key), (rank), ())'
+  );
+}
+
+/** Merge the single grouped count result onto the cached rule metadata. */
+export function mergeDetectionCounts(meta: RuleMeta[], counts: DetectionCountRow[]): { groups: RuleGroup[]; sectionRows: SectionRow[]; events: number } {
+  const byRule = new Map<number, number>();
+  const keys: KeyRow[] = [];
+  const sectionRows: SectionRow[] = [];
+  let events = 0;
+  for (const row of counts) {
+    if (row.kind === 'rule' && row.rule_idx !== null) byRule.set(row.rule_idx, row.events);
+    else if (row.kind === 'key' && row.key !== null) keys.push({ key: row.key, events: row.events });
+    else if (row.kind === 'section' && row.rank !== null) sectionRows.push({ rank: row.rank, events: row.events });
+    else if (row.kind === 'total') events = row.events;
+  }
+  const rows: RuleRow[] = meta.map((rule) => ({ ...rule, events: byRule.get(rule.rule_idx) ?? 0 }));
+  return { groups: groupRules(rows, keys), sectionRows, events };
+}
+
 /** Every matched ruleset entry, with how many of the filtered events it matched. */
 export function ruleRowsSql(where: string): string {
   return (

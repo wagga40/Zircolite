@@ -30,7 +30,35 @@ export function layout([lo, hi]: [number, number], maxBins: number): Bins {
   return bins;
 }
 
-export const DOMAIN_SQL = 'SELECT epoch_ms(min(_zl_time))::DOUBLE AS lo, epoch_ms(max(_zl_time))::DOUBLE AS hi FROM events';
+export function domainSql(fromExplore = false): string {
+  return `SELECT epoch_ms(min(_zl_time))::DOUBLE AS lo, epoch_ms(max(_zl_time))::DOUBLE AS hi FROM ${fromExplore ? 'explore' : 'events'}`;
+}
+
+export const DOMAIN_SQL = domainSql(false);
+
+/**
+ * Min and max UTC milliseconds derived from manifest part stats, matching DuckDB's
+ * `epoch_ms` truncation toward zero. Returns `null` when every event is timeless, or
+ * `undefined` when part stats are absent or exceed safe JS integers (fall back to SQL).
+ */
+export function manifestDomain(manifest: Pick<Manifest, 'parts'>): [number, number] | null | undefined {
+  let lo = Infinity;
+  let hi = -Infinity;
+  let sawDated = false;
+  for (const part of manifest.parts) {
+    const { min, max, missing, unparsed } = part.time;
+    if (min !== null && max !== null && Number.isSafeInteger(min) && Number.isSafeInteger(max)) {
+      const minMs = Math.trunc(min / 1000) || 0;
+      const maxMs = Math.trunc(max / 1000) || 0;
+      if (minMs < lo) lo = minMs;
+      if (maxMs > hi) hi = maxMs;
+      sawDated = true;
+    } else if (min !== null || max !== null || part.events > missing + unparsed) {
+      return undefined;
+    }
+  }
+  return sawDated ? [lo, hi] : null;
+}
 
 export function domainOf(row: { lo: number | null; hi: number | null } | undefined): [number, number] | null {
   if (!row || row.lo === null || row.hi === null || !Number.isFinite(row.lo) || !Number.isFinite(row.hi)) return null;
@@ -61,13 +89,13 @@ export interface Series {
  * Events per bin. The query covers exactly the layout's span: a strip zoomed
  * into a range would otherwise count events outside it into bins it does not have.
  */
-export function binsSql(bins: Bins, where: string): string {
+export function binsSql(bins: Bins, where: string, fromExplore = false): string {
   const span = timePredicate([bins.start, bins.start + bins.width * bins.count]);
   if (span === null) throw new Error(`the histogram layout ${JSON.stringify(bins)} is not in whole milliseconds`);
   const levels = [...LEVELS.map((_, rank) => `count(*) FILTER (WHERE _zl_lvl = ${rank})::DOUBLE AS l${rank}`), 'count(*) FILTER (WHERE _zl_lvl = -1)::DOUBLE AS lu'].join(', ');
   return (
     `SELECT floor((epoch_ms(_zl_time) - ${bins.start}) / ${bins.width})::INTEGER AS b, count(*)::DOUBLE AS n, ${levels} ` +
-    `FROM events LEFT JOIN event_levels USING (_zl_uid) WHERE ${span} AND (${where}) GROUP BY b ORDER BY b`
+    `FROM ${fromExplore ? 'explore' : 'events'} LEFT JOIN event_levels USING (_zl_uid) WHERE ${span} AND (${where}) GROUP BY b ORDER BY b`
   );
 }
 
@@ -144,8 +172,8 @@ export interface StripRequest {
   sql: string;
 }
 
-export function stripRequest(bins: Bins, where: string): StripRequest {
-  return { bins, sql: binsSql(bins, where) };
+export function stripRequest(bins: Bins, where: string, fromExplore = false): StripRequest {
+  return { bins, sql: binsSql(bins, where, fromExplore) };
 }
 
 export function stripSeries(request: StripRequest, rows: BinRow[]): Series {

@@ -78,6 +78,15 @@ describe('stacking', () => {
     expect(rows.every((r) => r.hosts === null)).toBe(true);
   });
 
+  it('groups numeric columns natively without per-row CAST or lower', async () => {
+    const sql = stackSql([field('EventID')], 'TRUE', HOST);
+    expect(sql).not.toContain('lower(f0)');
+    expect(sql).toContain('CAST(k0 AS VARCHAR) AS v0');
+    const rows = await stack([field('EventID')]);
+    expect(rows.find((r) => r.v0 === '1')).toMatchObject({ events: 2, hosts: 1, detections: 2 });
+    expect(rows.find((r) => r.v0 === '4624')).toMatchObject({ events: 1, hosts: 1, detections: 1 });
+  });
+
   it('offers only the presets whose fields the package has', () => {
     const names = (s: Schema) => stackPresets(s).map((preset) => preset.map((f) => f.name).join(' + '));
     expect(names(schema)).toEqual(['Image', 'CommandLine', 'Image + TargetUserName']);

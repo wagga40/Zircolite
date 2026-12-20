@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Field } from '../src/engine/schema';
 import { parse } from '../src/search/parse';
 import { SNAPSHOT_SQL } from '../src/explore/export';
-import { centerScroll, columnTracks, COUNT_SQL, dropGap, ensureVisible, positionSql, geometry, HEIGHT_CAP, idsSql, indexCovers, nextPage, PAGE, pageSql, resolveSort, ROW, SORT_PREFIX, tableMinWidth, wheelDelta, wheelPosition, wheelScroll, widthOf } from '../src/explore/table';
+import { CELL_MAX_CHARS, centerScroll, columnTracks, COUNT_ONLY_SQL, COUNT_SQL, dropGap, ensureVisible, positionSql, geometry, HEIGHT_CAP, idsSql, indexCovers, nextPage, PAGE, pageSql, type PageRow, resolveSort, ROW, SORT_PREFIX, tableMinWidth, wheelDelta, wheelPosition, wheelScroll, widthOf } from '../src/explore/table';
 import { type Fixture, openFixture, schema } from './fixture';
 
 let db: Fixture;
@@ -131,6 +131,23 @@ describe('result list', () => {
   it('counts results and those with detections', async () => {
     await db.rows(idsSql(`"Computer" = 'DC01'`, false));
     expect(await db.rows(COUNT_SQL)).toEqual([{ n: 3, d: 1 }]);
+    expect(await db.rows(COUNT_ONLY_SQL)).toEqual([{ n: 3 }]);
+  });
+
+  it('truncates long VARCHAR values on view_ids when maxChars is given, never on export_ids', async () => {
+    const long = 'a'.repeat(CELL_MAX_CHARS + 250);
+    const fx = await openFixture([`UPDATE events SET "CommandLine" = '${long}' WHERE _zl_uid = 3`]);
+    try {
+      await fx.rows(idsSql('_zl_uid = 3', false));
+      await fx.rows(SNAPSHOT_SQL);
+      const [gridRow] = (await fx.rows(pageSql([field('CommandLine')], 0, 1, 'view_ids', false, CELL_MAX_CHARS))) as unknown as PageRow[];
+      const [exportRow] = (await fx.rows(pageSql([field('CommandLine')], 0, 1, 'export_ids', false, CELL_MAX_CHARS))) as unknown as PageRow[];
+      expect(gridRow._zl_v0?.length).toBe(CELL_MAX_CHARS);
+      expect(exportRow._zl_v0?.length).toBe(CELL_MAX_CHARS + 250);
+      expect(pageSql([field('CommandLine')], 0, 1, 'export_ids', false, CELL_MAX_CHARS)).not.toContain('left(');
+    } finally {
+      fx.close();
+    }
   });
 
   it('reads a page as text, with time and level', async () => {

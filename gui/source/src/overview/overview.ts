@@ -80,6 +80,76 @@ export function topRulesSql(where: string, limit = 10): string {
   );
 }
 
+export interface TopRule {
+  key: string;
+  title: string;
+  rank: number;
+  events: number;
+}
+
+export interface OverviewPanelRow {
+  panel: 'tile_events' | 'tile_rules' | 'tactics' | 'top_rules';
+  rank: number | null;
+  events: number;
+  tactic: string | null;
+  key: string | null;
+  title: string | null;
+}
+
+export interface OverviewPanels {
+  eventRows: { rank: number; events: number }[];
+  ruleRows: { rank: number; rules: number }[];
+  tacticRows: { tactic: string; events: number }[];
+  topRules: TopRule[];
+  total: number;
+}
+
+/**
+ * Tile event counts, tile rule counts, tactic counts and top rules in a single
+ * scan of `events WHERE ${where}`, reusing materialized `m` and `mh` CTEs.
+ */
+export function overviewPanelsSql(where: string, topLimit = 10): string {
+  const limit = Math.max(1, Math.floor(topLimit));
+  return (
+    `WITH m AS MATERIALIZED (SELECT _zl_uid FROM events WHERE ${where}), ` +
+    'mh AS MATERIALIZED (SELECT h._zl_uid, r.rule_idx, r.key, r.title, r.level_rank ' +
+    'FROM m JOIN hits h ON h._zl_uid = m._zl_uid JOIN rules r ON r.rule_idx = h.rule_idx), ' +
+    'k AS (SELECT key, max(level_rank) AS rank FROM rules GROUP BY key) ' +
+    "SELECT 'tile_events' AS panel, l._zl_lvl::INTEGER AS rank, count(*)::DOUBLE AS events, NULL::VARCHAR AS tactic, NULL::VARCHAR AS key, NULL::VARCHAR AS title " +
+    'FROM m JOIN event_levels l ON l._zl_uid = m._zl_uid GROUP BY l._zl_lvl ' +
+    'UNION ALL ' +
+    "SELECT 'tile_rules', k.rank::INTEGER, count(DISTINCT mh.key)::DOUBLE, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR " +
+    'FROM mh JOIN k ON k.key = mh.key GROUP BY k.rank ' +
+    'UNION ALL ' +
+    "SELECT 'tactics', NULL::INTEGER, count(DISTINCT mh._zl_uid)::DOUBLE, x.tactic, NULL::VARCHAR, NULL::VARCHAR " +
+    'FROM mh JOIN (SELECT rule_idx, unnest(tactics) AS tactic FROM rules) x ON x.rule_idx = mh.rule_idx GROUP BY x.tactic ' +
+    'UNION ALL ' +
+    "SELECT * FROM (SELECT 'top_rules' AS panel, max(mh.level_rank)::INTEGER AS rank, count(DISTINCT mh._zl_uid)::DOUBLE AS events, " +
+    `NULL::VARCHAR AS tactic, mh.key, arg_min(mh.title, mh.rule_idx) AS title FROM mh GROUP BY mh.key ORDER BY events DESC, title LIMIT ${limit})`
+  );
+}
+
+/** Split the unified overview query result back into each panel's rows and total detected events. */
+export function splitOverviewPanels(rows: OverviewPanelRow[]): OverviewPanels {
+  const eventRows: { rank: number; events: number }[] = [];
+  const ruleRows: { rank: number; rules: number }[] = [];
+  const tacticRows: { tactic: string; events: number }[] = [];
+  const topRules: TopRule[] = [];
+  for (const row of rows) {
+    if (row.panel === 'tile_events' && row.rank !== null) eventRows.push({ rank: row.rank, events: row.events });
+    else if (row.panel === 'tile_rules' && row.rank !== null) ruleRows.push({ rank: row.rank, rules: row.events });
+    else if (row.panel === 'tactics' && row.tactic !== null) tacticRows.push({ tactic: row.tactic, events: row.events });
+    else if (row.panel === 'top_rules' && row.key !== null && row.title !== null && row.rank !== null) {
+      topRules.push({ key: row.key, title: row.title, rank: row.rank, events: row.events });
+    }
+  }
+  eventRows.sort((a, b) => a.rank - b.rank);
+  ruleRows.sort((a, b) => a.rank - b.rank);
+  topRules.sort((a, b) => b.events - a.events || a.title.localeCompare(b.title));
+  const total = eventRows.reduce((sum, r) => sum + r.events, 0);
+  return { eventRows, ruleRows, tacticRows, topRules, total };
+}
+
 /** The first field the host: or user: shortcut would search that this package has. */
 export function entityField(kind: 'host' | 'user', schema: Schema): Field | undefined {
   return (findShortcut(kind)?.fields ?? []).map((name) => schema.find(name)).find((field): field is Field => field !== undefined);

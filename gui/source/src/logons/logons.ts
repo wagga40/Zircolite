@@ -294,12 +294,18 @@ export function rdpSql(fields: LogonFields, where: string, options: TableOptions
   if (!f.EventID || !f.Computer) return null;
   const kinds = rdpKinds(fields);
   if (kinds.length === 0) return null;
-  const parts = kinds.map((kind) =>
-    `SELECT _zl_time, ${str(kind.label)} AS kind, ${text(f.Computer)} AS host, ${text(kind.domain && f[kind.domain])} AS domain, ` +
-    `${text(f[kind.user])} AS "user", ${text(kind.source && f[kind.source])} AS source, ${text(kind.client && f[kind.client])} AS client ` +
-    `FROM events WHERE (${where}) AND ${channelIs(f.Channel, kind.channel)} AND ${eventIs(f.EventID as Field, [kind.id])}`);
+  const cond = (kind: RdpKind) => `(${channelIs(f.Channel, kind.channel)} AND ${eventIs(f.EventID as Field, [kind.id])})`;
+  const pick = (get: (kind: RdpKind) => string) =>
+    kinds.length === 1 ? get(kinds[0]) : `CASE ${kinds.map((kind) => `WHEN ${cond(kind)} THEN ${get(kind)}`).join(' ')} END`;
+  const pickField = (get: (kind: RdpKind) => LogonFieldName | undefined) =>
+    kinds.some((kind) => { const name = get(kind); return name !== undefined && f[name] !== undefined; })
+      ? pick((kind) => { const name = get(kind); return text(name ? f[name] : undefined); })
+      : 'NULL::VARCHAR';
   return (
-    `WITH x AS (${parts.join(' UNION ALL ')}), ` +
+    `WITH x AS (SELECT _zl_time, ${pick((kind) => str(kind.label))} AS kind, ${text(f.Computer)} AS host, ` +
+    `${pickField((kind) => kind.domain)} AS domain, ${pick((kind) => text(f[kind.user]))} AS "user", ` +
+    `${pickField((kind) => kind.source)} AS source, ${pickField((kind) => kind.client)} AS client ` +
+    `FROM events WHERE (${where}) AND (${kinds.map(cond).join(' OR ')})), ` +
     'g AS (SELECT kind, min(host) AS host, min(domain) AS domain, min("user") AS "user", ' +
     `${account('min(domain)', 'min("user")')} AS account, min(source) AS source, min(client) AS client, count(*)::DOUBLE AS events, ` +
     'epoch_ms(min(_zl_time))::DOUBLE AS first, epoch_ms(max(_zl_time))::DOUBLE AS last FROM x ' +
@@ -363,22 +369,35 @@ export function lateralSql(fields: LogonFields, where: string, options: LogonOpt
   const acct = account(text(f.TargetDomainName), text(f.TargetUserName));
   const machines = options.hideMachines && f.TargetUserName ? ` AND coalesce(${text(f.TargetUserName)}, '') NOT LIKE '%$'` : '';
   const from = `FROM events WHERE (${where}) AND ${channelIs(f.Channel, SECURITY)} AND ${host} IS NOT NULL${machines}`;
-  const parts: string[] = [];
-  if (f.LogonType && f.IpAddress) {
+  const hasLogon = Boolean(f.LogonType && f.IpAddress);
+  const hasExplicit = Boolean(f.TargetServerName);
+  if (!hasLogon && !hasExplicit) return null;
+  let sourceCte: string;
+  if (hasLogon && hasExplicit) {
     const type = `trim(${text(f.LogonType)})`;
-    parts.push(
-      `SELECT _zl_time, CASE ${type} WHEN '10' THEN ${str(RDP_LINK)} ELSE ${str(NETWORK_LINK)} END AS kind, ${text(f.IpAddress)} AS source, ` +
-      `${host} AS target, ${acct} AS acct ${from} AND ${eventIs(f.EventID, [4624])} AND ${type} IN ('3', '10') AND ${somewhere(text(f.IpAddress))}`);
-  }
-  if (f.TargetServerName) {
+    const ip = text(f.IpAddress);
     const server = text(f.TargetServerName);
-    parts.push(
+    const isLogon = eventIs(f.EventID, [4624]);
+    const logonCond = `(${isLogon} AND ${type} IN ('3', '10') AND ${somewhere(ip)})`;
+    const explicitCond = `(${eventIs(f.EventID, [4648])} AND ${somewhere(server)} AND split_part(lower(${server}), '.', 1) <> split_part(lower(${host}), '.', 1))`;
+    sourceCte =
+      `SELECT _zl_time, CASE WHEN ${isLogon} THEN (CASE ${type} WHEN '10' THEN ${str(RDP_LINK)} ELSE ${str(NETWORK_LINK)} END) ELSE ${str(EXPLICIT_LINK)} END AS kind, ` +
+      `CASE WHEN ${isLogon} THEN ${ip} ELSE ${host} END AS source, CASE WHEN ${isLogon} THEN ${host} ELSE ${server} END AS target, ${acct} AS acct ` +
+      `${from} AND ${eventIs(f.EventID, [4624, 4648])} AND (${logonCond} OR ${explicitCond})`;
+  } else if (hasLogon) {
+    const type = `trim(${text(f.LogonType)})`;
+    const ip = text(f.IpAddress);
+    sourceCte =
+      `SELECT _zl_time, CASE ${type} WHEN '10' THEN ${str(RDP_LINK)} ELSE ${str(NETWORK_LINK)} END AS kind, ${ip} AS source, ` +
+      `${host} AS target, ${acct} AS acct ${from} AND ${eventIs(f.EventID, [4624])} AND ${type} IN ('3', '10') AND ${somewhere(ip)}`;
+  } else {
+    const server = text(f.TargetServerName);
+    sourceCte =
       `SELECT _zl_time, ${str(EXPLICIT_LINK)} AS kind, ${host} AS source, ${server} AS target, ${acct} AS acct ${from} ` +
-      `AND ${eventIs(f.EventID, [4648])} AND ${somewhere(server)} AND split_part(lower(${server}), '.', 1) <> split_part(lower(${host}), '.', 1)`);
+      `AND ${eventIs(f.EventID, [4648])} AND ${somewhere(server)} AND split_part(lower(${server}), '.', 1) <> split_part(lower(${host}), '.', 1)`;
   }
-  if (parts.length === 0) return null;
   return (
-    `WITH x AS (${parts.join(' UNION ALL ')}), ` +
+    `WITH x AS (${sourceCte}), ` +
     'y AS (SELECT kind, lower(source) AS sk, lower(target) AS tk, min(source) AS source, min(target) AS target, min(acct) AS acct, count(*) AS n, ' +
     'min(_zl_time) AS first, max(_zl_time) AS last FROM x GROUP BY kind, lower(source), lower(target), lower(acct)), ' +
     'g AS (SELECT min(source) AS source, min(target) AS target, kind, count(acct)::DOUBLE AS accounts, ' +
@@ -466,16 +485,26 @@ function granted(fields: LogonFields, security: string): string {
  * id belongs to that one. The page's filters choose the logons; logoffs are
  * read from every event, since a 4647 has no logon type or source to match.
  */
-export function sessionsSql(fields: LogonFields, where: string, options: LogonOptions): string | null {
+export function sessionsSql(
+  fields: LogonFields,
+  where: string,
+  options: LogonOptions,
+  horizonMs?: number | null,
+  fromExplore = false,
+): string | null {
   const f = fields.field;
   if (!f.EventID || !f.Computer || !f.TargetLogonId) return null;
   const security = channelIs(f.Channel, SECURITY);
   const id = text(f.TargetLogonId);
   const host = text(f.Computer);
+  const keepCol = where === 'TRUE' ? 'TRUE AS _zl_keep' : `coalesce((${where}), FALSE) AS _zl_keep`;
+  const horizonExpr = typeof horizonMs === 'number' && Number.isFinite(horizonMs)
+    ? `${horizonMs}::DOUBLE`
+    : `(SELECT epoch_ms(max(_zl_time)) FROM ${fromExplore ? 'explore' : 'events'})::DOUBLE`;
   return (
     `WITH logon AS (SELECT _zl_uid, _zl_time AS t, ${host} AS host, lower(${host}) AS hk, ${text(f.TargetDomainName)} AS domain, ` +
     `${text(f.TargetUserName)} AS "user", trim(${text(f.LogonType)}) AS type, ${text(f.IpAddress)} AS ip, ${id} AS session, lower(${id}) AS sk, ` +
-    '_zl_time + INTERVAL 2 SECOND AS late ' +
+    `_zl_time + INTERVAL 2 SECOND AS late, ${keepCol} ` +
     `FROM events WHERE ${security} AND ${eventIs(f.EventID, [4624])} AND ${id} IS NOT NULL AND _zl_time IS NOT NULL), ` +
     `${granted(fields, security)}, ` +
     // Both in one window: DuckDB sorts the logons once for the two.
@@ -489,10 +518,9 @@ export function sessionsSql(fields: LogonFields, where: string, options: LogonOp
     'epoch_ms(t)::DOUBLE AS start, epoch_ms(stop)::DOUBLE AS "end", round(epoch_ms(stop - t) / 60000, 1)::DOUBLE AS minutes, ' +
     // PrivilegeList puts each privilege on a line of its own, indented with tabs.
     "regexp_replace(trim(regexp_replace(list, '\\s+', ' ', 'g')), ' ', ', ', 'g') AS privileges, epoch_ms(pt)::DOUBLE AS privileged_at, " +
-    'epoch_ms(next_begin)::DOUBLE AS next_logon, ' +
-    '(SELECT epoch_ms(max(_zl_time)) FROM events)::DOUBLE AS horizon ' +
+    `epoch_ms(next_begin)::DOUBLE AS next_logon, ${horizonExpr} AS horizon ` +
     // Narrowed after the pairing: a hidden logon still ends the session before it.
-    `FROM paired WHERE ${where === 'TRUE' ? 'TRUE' : `_zl_uid IN (SELECT _zl_uid FROM events WHERE ${where})`}${narrowing(f, options, 'type', '"user"')}) ` +
+    `FROM paired WHERE ${where === 'TRUE' ? 'TRUE' : '_zl_keep'}${narrowing(f, options, 'type', '"user"')}) ` +
     tail(options, SESSION_ORDER)
   );
 }

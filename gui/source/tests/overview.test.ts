@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { totalSql } from '../src/detections/rules';
 import { EVENT_LEVELS_SQL } from '../src/engine/sql';
 import {
-  entityField, tacticCells, tacticsSql, tileEventsSql, tileRulesSql, tiles, topRulesSql,
+  entityField, type OverviewPanelRow, overviewPanelsSql, splitOverviewPanels, tacticCells, tacticsSql, tileEventsSql,
+  tileRulesSql, tiles, topRulesSql,
 } from '../src/overview/overview';
 import { compile } from '../src/search/compile';
 import { parse } from '../src/search/parse';
@@ -29,6 +30,19 @@ describe('severity tiles', () => {
   it('applies the filters', async () => {
     expect(await db.rows(tileEventsSql(`"Computer" = 'WS02'`))).toEqual([{ rank: 2, events: 1 }, { rank: 4, events: 1 }]);
   });
+
+  it('matches all separate overview queries in one scan, including total', async () => {
+    for (const where of ['TRUE', `"Computer" = 'WS02'`, 'FALSE']) {
+      const split = splitOverviewPanels((await db.rows(overviewPanelsSql(where, 3))) as unknown as OverviewPanelRow[]);
+      expect(split.eventRows, where).toEqual(await db.rows(tileEventsSql(where)));
+      expect(split.ruleRows, where).toEqual(await db.rows(tileRulesSql(where)));
+      expect(split.tacticRows.sort((a, b) => a.tactic.localeCompare(b.tactic)), where)
+        .toEqual(((await db.rows(tacticsSql(where))) as { tactic: string; events: number }[]).sort((a, b) => a.tactic.localeCompare(b.tactic)));
+      expect(split.topRules, where).toEqual(await db.rows(topRulesSql(where, 3)));
+      const [expectedTotal] = await db.rows(totalSql(where));
+      expect(split.total, where).toBe(expectedTotal.events);
+    }
+  });
 });
 
 describe('a rule without a known level', () => {
@@ -49,6 +63,8 @@ describe('a rule without a known level', () => {
     const [total] = await odd.rows(totalSql('TRUE'));
     expect(total.events).toBe(4);
     expect(shown.reduce((sum, tile) => sum + tile.events, 0)).toBe(total.events);
+    const split = splitOverviewPanels((await odd.rows(overviewPanelsSql('TRUE'))) as unknown as OverviewPanelRow[]);
+    expect(split.total).toBe(4);
   });
 
   it('lists exactly its events when clicked', async () => {

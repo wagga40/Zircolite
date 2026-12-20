@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { Db } from '../engine/db';
-  import type { Manifest } from '../engine/manifest';
+  import { hasExploreTable, type Manifest } from '../engine/manifest';
   import type { Schema } from '../engine/schema';
+  import { manifestDomain } from '../explore/histogram';
   import { appendRaw } from '../search/edit';
   import type { QueryState } from '../state/query.svelte';
   import { run } from '../state/run.svelte';
@@ -55,9 +56,11 @@
 
   $effect(() => {
     void run.generation;
+    const domain = manifestDomain(manifest);
+    const horizonMs = domain ? domain[1] : null;
     sessions.load(db, 'sessions', sessionsSql(fields, query.where, {
       remoteOnly, hideMachines, filter: localWhere(sessions.filters, sessions.schema), order: sortClause(sessions.sort, SESSION_ORDER),
-    }));
+    }, horizonMs, hasExploreTable(manifest)));
   });
 
   const label = (names: Record<string, string>) => (column: TableColumn<never>['column']) => ({ column, label: names[column.name] });

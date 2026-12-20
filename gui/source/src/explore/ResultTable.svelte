@@ -22,14 +22,15 @@
   import ColumnValues from './ColumnValues.svelte';
   import { applyFilter } from './header';
   import ResultHeader from './ResultHeader.svelte';
-  import { centerScroll, columnTracks, COUNT_SQL, ensureVisible, type ExploreCounts, geometry, HEAD, HEIGHT_CAP, idsSql, nextPage, PAGE, pageSql, type PageRow, positionSql, resolveSort, ROW, tableMinWidth, wheelDelta, wheelPosition, widthOf } from './table';
+  import { CELL_MAX_CHARS, centerScroll, columnTracks, COUNT_ONLY_SQL, COUNT_SQL, ensureVisible, type ExploreCounts, geometry, HEAD, HEIGHT_CAP, idsSql, nextPage, PAGE, pageSql, type PageRow, positionSql, resolveSort, ROW, tableMinWidth, wheelDelta, wheelPosition, widthOf } from './table';
 
-  let { db, exportDb, schema, manifest, index, where, whereFor, columns, slow }: {
+  let { db, exportDb, schema, manifest, detected: bootDetected = null, index, where, whereFor, columns, slow }: {
     db: Db;
     /** Outlives the view, so an export finishes and downloads after the person moves to another view; Stop still ends it. */
     exportDb: Db;
     schema: Schema;
     manifest: Manifest;
+    detected?: number | null;
     index?: ExploreCounts;
     where: string;
     /** The filters with another search in place of the committed one. */
@@ -212,13 +213,26 @@
     void (async () => {
       try {
         await db.exec(sql, { lane: 'results' });
-        const [counts] = await db.rows<{ n: number; d: number }>(COUNT_SQL, { cache: false, lane: 'results' });
+        let nextTotal: number;
+        let nextDetected: number;
+        if (where === 'TRUE' && bootDetected !== null) {
+          nextTotal = manifest.totals.events;
+          nextDetected = bootDetected;
+        } else if (view.d || manifest.totals.hits === 0) {
+          const [counts] = await db.rows<{ n: number }>(COUNT_ONLY_SQL, { cache: false, lane: 'results' });
+          nextTotal = counts.n;
+          nextDetected = view.d ? counts.n : 0;
+        } else {
+          const [counts] = await db.rows<{ n: number; d: number }>(COUNT_SQL, { cache: false, lane: 'results' });
+          nextTotal = counts.n;
+          nextDetected = counts.d;
+        }
         if (mine !== build) return;
         failed.clear();
         stoppedPages.clear();
         pages = new Map();
-        total = counts.n;
-        detected = counts.d;
+        total = nextTotal;
+        detected = nextDetected;
         active = 0;
         follow = false;
         scrollTop = 0;
@@ -274,7 +288,7 @@
     const done = () => {
       if (inflight === key) inflight = null;
     };
-    db.rows<PageRow>(pageSql(fields, page * PAGE, (page + 1) * PAGE), { cache: false, lane: 'page' }).then(
+    db.rows<PageRow>(pageSql(fields, page * PAGE, (page + 1) * PAGE, 'view_ids', false, CELL_MAX_CHARS), { cache: false, lane: 'page' }).then(
       (rows) => {
         if (mine === build && mine === current) {
           const next = new Map(pages);

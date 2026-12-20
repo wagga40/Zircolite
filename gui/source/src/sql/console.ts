@@ -92,21 +92,33 @@ async function switchOffLogging(rows: Rows): Promise<void> {
 }
 
 /**
- * Describe and run one query through query(), then leave logging off. The reset goes through
- * `reset`, which must reach the page's connection outside the console's own scope: a run stopped,
- * superseded or left behind by its view may have switched logging on before it ended.
+ * Describe and run one query through query(), then leave logging off. When `knownColumns` is
+ * supplied (filtering or sorting an already-described query), the DESCRIBE round-trip is skipped.
+ * The reset goes through `reset`, which must reach the page's connection outside the console's own
+ * scope: a run stopped, superseded or left behind by its view may have switched logging on before it ended.
  */
-export async function runQuery(rows: Rows, input: string, reset: Rows = rows, narrow: Narrowing | null = null): Promise<Result> {
+export async function runQuery(
+  rows: Rows,
+  input: string,
+  reset: Rows = rows,
+  narrow: Narrowing | null = null,
+  knownColumns?: Column[],
+): Promise<Result> {
   const text = trimStatement(input);
   if (!text) throw new SqlRefused('the query is empty');
   try {
-    let described: Record<string, unknown>[];
-    try {
-      described = await rows(describeSql(text));
-    } catch (error) {
-      throw explain(error);
+    let columns: Column[];
+    if (knownColumns) {
+      columns = knownColumns;
+    } else {
+      let described: Record<string, unknown>[];
+      try {
+        described = await rows(describeSql(text));
+      } catch (error) {
+        throw explain(error);
+      }
+      columns = described.map((d) => ({ name: String(d.column_name), type: String(d.column_type) }));
     }
-    const columns = described.map((d) => ({ name: String(d.column_name), type: String(d.column_type) }));
     let raw: Record<string, unknown>[];
     try {
       raw = await rows(resultSql(text, columns, SQL_ROW_LIMIT + 1, narrow));

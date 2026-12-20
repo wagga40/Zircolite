@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { Db } from '../engine/db';
-  import type { Manifest } from '../engine/manifest';
+  import { hasExploreTable, type Manifest } from '../engine/manifest';
   import type { Schema } from '../engine/schema';
+  import { indexCovers } from '../explore/table';
   import { tacticsSql } from '../overview/overview';
   import { appendRaw } from '../search/edit';
   import type { QueryState } from '../state/query.svelte';
@@ -27,9 +28,12 @@
   const tactics = new Panel<Map<string, number>>();
   const heat = new Panel<{ day: number; hour: number; events: number }[]>();
 
+  const fromExplore = $derived(hasExploreTable(manifest) && indexCovers(query.compiled.tree, query.onIndex));
+
   $effect(() => {
     void run.generation;
     const where = query.where;
+    const explore = fromExplore;
     techniques.load(async () => {
       const rows = await db.rows<{ id: string; events: number }>(techniqueCountsSql(where), { lane: 'techniques' });
       const stored = await db.rows<{ id: string }>(STORED_TECHNIQUES_SQL, { lane: 'techniques' });
@@ -37,7 +41,7 @@
     });
     tactics.load(async () =>
       new Map((await db.rows<{ tactic: string; events: number }>(tacticsSql(where), { lane: 'tactics' })).map((r) => [r.tactic, r.events])));
-    heat.load(() => db.rows<{ day: number; hour: number; events: number }>(heatmapSql(where), { lane: 'heatmap' }));
+    heat.load(() => db.rows<{ day: number; hour: number; events: number }>(heatmapSql(where, explore), { lane: 'heatmap' }));
   });
 
   const counts = $derived(techniques.slot.data?.counts ?? null);

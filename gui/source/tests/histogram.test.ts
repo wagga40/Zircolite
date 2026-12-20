@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
-  barHeight, binAt, type BinRow, binsSql, binSummary, DOMAIN_SQL, domainOf, fill, formatRange, formatWidth,
-  layout, rangeOf, stripRequest, stripSeries, timelessCount,
+  barHeight, binAt, type BinRow, binsSql, binSummary, DOMAIN_SQL, domainOf, domainSql, fill, formatRange, formatWidth,
+  layout, manifestDomain, rangeOf, stripRequest, stripSeries, timelessCount,
 } from '../src/explore/histogram';
 import { EVENT_LEVELS_SQL } from '../src/engine/sql';
 import { compile } from '../src/search/compile';
@@ -45,6 +45,23 @@ describe('domainOf', () => {
   it('reads the range', async () => {
     const [row] = await db.rows(DOMAIN_SQL);
     expect(domainOf(row as { lo: number | null; hi: number | null })).toEqual([SIX, SIX + 2 * H]);
+    expect(domainSql(true)).toContain('FROM explore');
+  });
+
+  it('derives the range from manifest part stats, matching DuckDB epoch_ms truncation', () => {
+    const part = (events: number, min: number | null, max: number | null, missing = 0, unparsed = 0) => ({
+      part: 0,
+      sources: [],
+      events,
+      status: 'complete' as const,
+      unreadable: [],
+      spellings: {},
+      time: { column: 't', min, max, missing, unparsed },
+    });
+    expect(manifestDomain({ parts: [part(2, 1500, 3999), part(1, -1500, 2000)] })).toEqual([-1, 3]);
+    expect(manifestDomain({ parts: [part(2, null, null, 2, 0)] })).toBeNull();
+    expect(manifestDomain({ parts: [part(2, null, null, 0, 0)] })).toBeUndefined();
+    expect(manifestDomain({ parts: [part(1, Number.MAX_SAFE_INTEGER + 1000, 0)] })).toBeUndefined();
   });
 });
 
@@ -147,6 +164,7 @@ describe('events whose rule has no level', () => {
 
   it('are counted by the query', () => {
     expect(binsSql({ start: SIX, width: H, count: 2 }, 'TRUE')).toContain('FILTER (WHERE _zl_lvl = -1)::DOUBLE AS lu');
+    expect(binsSql({ start: SIX, width: H, count: 2 }, 'TRUE', true)).toContain('FROM explore LEFT JOIN event_levels');
   });
 });
 

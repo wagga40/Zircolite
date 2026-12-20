@@ -40,7 +40,14 @@
     tables.load(async () => {
       const rows = await db.rows<{ t: string; c: string; type: string }>(TABLES_SQL, { lane: 'tables' });
       const grouped = new Map<string, { name: string; type: string }[]>();
-      for (const row of rows) grouped.set(row.t, [...(grouped.get(row.t) ?? []), { name: row.c, type: row.type }]);
+      for (const row of rows) {
+        let list = grouped.get(row.t);
+        if (!list) {
+          list = [];
+          grouped.set(row.t, list);
+        }
+        list.push({ name: row.c, type: row.type });
+      }
       return [...grouped].map(([table, columns]) => ({ table, columns }));
     });
   });
@@ -53,14 +60,20 @@
   const local = $derived(ran ? consoleColumns(ran.columns) : []);
   const localColumns = $derived(localSchema(local));
 
-  function load(text: string): void {
+  function load(text: string, knownColumns?: Column[]): void {
     run.stopped = false;
     const narrow = filters || sort ? { filter: localWhere(filters, localColumns), order: sortClause(sort, []) } : null;
     // Never cached: the same text is asked again on purpose, and the console's queries are the person's own.
     // The logging reset runs on the page, outside this view's scope, so it still runs after a stop or once the
     // view is gone; its own lane means it replaces nothing but an earlier reset.
     result.load(async () => {
-      const answer = await runQuery((sql) => db.rows(sql, { lane: 'run', cache: false }), text, (sql) => page.rows(sql, { lane: 'sql-logging', cache: false }), narrow);
+      const answer = await runQuery(
+        (sql) => db.rows(sql, { lane: 'run', cache: false }),
+        text,
+        (sql) => page.rows(sql, { lane: 'sql-logging', cache: false }),
+        narrow,
+        knownColumns,
+      );
       ran = { text, columns: answer.columns };
       return answer;
     });
@@ -79,7 +92,7 @@
     const applied = applyLocalCell(filters, local[i], typed, localColumns);
     if ('problem' in applied) return applied.problem;
     filters = applied.query;
-    load(ran.text);
+    load(ran.text, ran.columns);
     return null;
   }
 
@@ -87,7 +100,7 @@
     if (!ran) return;
     const column = local[i].name;
     sort = sort?.column === column ? { column, desc: !sort.desc } : { column, desc: false };
-    load(ran.text);
+    load(ran.text, ran.columns);
   }
 
   function ariaSort(i: number): 'ascending' | 'descending' | undefined {
@@ -186,7 +199,7 @@
   {#if result.slot.failure}
     <p class="note failure" role="alert">The query did not run: {result.slot.failure}.</p>
   {:else if result.slot.stopped}
-    <p class="note" role="status">Stopped. <button type="button" onclick={() => { runAgain(); if (ran) load(ran.text); else execute(); }}>Run again</button></p>
+    <p class="note" role="status">Stopped. <button type="button" onclick={() => { runAgain(); if (ran) load(ran.text, ran.columns); else execute(); }}>Run again</button></p>
   {:else if data}
     <p class="note" class:stale={result.slot.pending}>
       {#if data.more}

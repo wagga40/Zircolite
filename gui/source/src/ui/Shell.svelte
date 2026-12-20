@@ -81,7 +81,7 @@
       {:else if view.route === 'sql'}
         <Sql {db} {schema} {manifest} {query} />
       {:else}
-        <Explore {db} {schema} {manifest} {query} />
+        <Explore {db} {schema} {manifest} {detected} {query} />
       {/if}
       <DetailDrawer {db} {schema} {manifest} />
     </div>

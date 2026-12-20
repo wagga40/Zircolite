@@ -2,11 +2,11 @@
   import { heatInk } from '../attack/attack';
   import type { Db } from '../engine/db';
   import { levelInk } from '../engine/levels';
-  import type { Manifest } from '../engine/manifest';
+  import { hasExploreTable, type Manifest } from '../engine/manifest';
   import type { Field, Schema } from '../engine/schema';
   import Strip from '../explore/Strip.svelte';
-  import { totalSql } from '../detections/rules';
   import { topValuesSql } from '../explore/sidebar';
+  import { indexCovers } from '../explore/table';
   import { appendRaw, appendTerm, quoteValue } from '../search/edit';
   import type { QueryState } from '../state/query.svelte';
   import { run, runAgain } from '../state/run.svelte';
@@ -16,7 +16,8 @@
   import Placeholder from '../ui/Placeholder.svelte';
   import { ownScope } from '../ui/scope';
   import {
-    entityField, type TacticCell, tacticCells, tacticsSql, type Tile, tileEventsSql, tileRulesSql, tiles, topRulesSql,
+    entityField, type OverviewPanelRow, overviewPanelsSql, splitOverviewPanels, type TacticCell, tacticCells,
+    type Tile, tiles, type TopRule,
   } from './overview';
 
   let { db: page, schema, manifest, query }: { db: Db; schema: Schema; manifest: Manifest; query: QueryState } = $props();
@@ -24,20 +25,16 @@
   // svelte-ignore state_referenced_locally
   const db = ownScope(page, 'overview');
 
-  interface TopRule { key: string; title: string; rank: number; events: number }
   interface TopValue { v: string; n: number; total: number }
   const host = $derived(entityField('host', schema));
   const user = $derived(entityField('user', schema));
-  const tilePanel = new Panel<{ tiles: Tile[]; total: number }>();
-  const tacticPanel = new Panel<TacticCell[]>();
-  const rulePanel = new Panel<TopRule[]>();
+  const panelSet = new Panel<{ tiles: Tile[]; total: number; tactics: TacticCell[]; rules: TopRule[] }>();
   const hostPanel = new Panel<TopValue[]>();
   const userPanel = new Panel<TopValue[]>();
-  const tileSlot = $derived(tilePanel.slot);
-  const tacticSlot = $derived(tacticPanel.slot);
-  const ruleSlot = $derived(rulePanel.slot);
+  const panelsSlot = $derived(panelSet.slot);
   const hostSlot = $derived(hostPanel.slot);
   const userSlot = $derived(userPanel.slot);
+  const fromExplore = $derived(hasExploreTable(manifest) && indexCovers(query.compiled.tree, query.onIndex));
 
   $effect(() => {
     void run.generation;
@@ -45,26 +42,25 @@
     const hostField = host;
     const userField = user;
     const tactics = manifest.tactics;
-    tilePanel.load(async () => {
-      const eventRows = await db.rows<{ rank: number; events: number }>(tileEventsSql(where), { lane: 'tiles' });
-      const ruleRows = await db.rows<{ rank: number; rules: number }>(tileRulesSql(where), { lane: 'tiles' });
-      // Counted as Detections and Explore count it, not added up from the tiles.
-      const [total] = await db.rows<{ events: number }>(totalSql(where), { lane: 'tiles' });
-      return { tiles: tiles(eventRows, ruleRows), total: total?.events ?? 0 };
+    panelSet.load(async () => {
+      const split = splitOverviewPanels(await db.rows<OverviewPanelRow>(overviewPanelsSql(where), { lane: 'overview' }));
+      return {
+        tiles: tiles(split.eventRows, split.ruleRows),
+        total: split.total,
+        tactics: tacticCells(tactics, split.tacticRows),
+        rules: split.topRules,
+      };
     });
-    tacticPanel.load(async () =>
-      tacticCells(tactics, await db.rows<{ tactic: string; events: number }>(tacticsSql(where), { lane: 'tactics' })));
-    rulePanel.load(() => db.rows<TopRule>(topRulesSql(where), { lane: 'rules' }));
     const top = (field: Field | undefined, kind: string): Promise<TopValue[]> =>
       field ? db.rows<TopValue>(topValuesSql(field, where, 8), { lane: `top-${kind}` }) : Promise.resolve([]);
     hostPanel.load(() => top(hostField, 'host'));
     userPanel.load(() => top(userField, 'user'));
   });
 
-  const tileTotal = $derived(tileSlot.data ? tileSlot.data.total : null);
-  const anyStopped = $derived([tileSlot, tacticSlot, ruleSlot, hostSlot, userSlot].some((slot) => slot.stopped));
+  const tileTotal = $derived(panelsSlot.data ? panelsSlot.data.total : null);
+  const anyStopped = $derived([panelsSlot, hostSlot, userSlot].some((slot) => slot.stopped));
   const filtered = $derived(query.where !== 'TRUE');
-  const busy = $derived([tileSlot, tacticSlot, ruleSlot, hostSlot, userSlot].some((slot) => slot.pending));
+  const busy = $derived([panelsSlot, hostSlot, userSlot].some((slot) => slot.pending));
 
   function explore(term: string): void {
     view.q = appendRaw(view.q, term);
@@ -94,14 +90,14 @@
   <div class="page">
     <header>
       <h1 tabindex="-1">Overview</h1>
-      <output id="overview-summary" class:stale={tileSlot.pending} aria-busy={tileSlot.pending}>
-        {#if tileTotal !== null && !tileSlot.pending}{formatCount(tileTotal)} {tileTotal === 1 ? 'event' : 'events'} with detections{filtered ? ' under the current filters' : ''}{:else if tileSlot.stopped}Stopped{:else}Counting detections{/if}
+      <output id="overview-summary" class:stale={panelsSlot.pending} aria-busy={panelsSlot.pending}>
+        {#if tileTotal !== null && !panelsSlot.pending}{formatCount(tileTotal)} {tileTotal === 1 ? 'event' : 'events'} with detections{filtered ? ' under the current filters' : ''}{:else if panelsSlot.stopped}Stopped{:else}Counting detections{/if}
       </output>
       {#if anyStopped}<button type="button" class="again" onclick={runAgain}>Run again</button>{/if}
     </header>
 
-    <section id="overview-tiles" class="tiles" class:stale={tileSlot.pending && tileSlot.data !== null} aria-label="Events by highest detection level" data-events={tileSlot.pending ? '' : (tileTotal ?? '')}>
-      {#each tileSlot.data?.tiles ?? [] as tile (tile.rank)}
+    <section id="overview-tiles" class="tiles" class:stale={panelsSlot.pending && panelsSlot.data !== null} aria-label="Events by highest detection level" data-events={panelsSlot.pending ? '' : (tileTotal ?? '')}>
+      {#each panelsSlot.data?.tiles ?? [] as tile (tile.rank)}
         <button type="button" class="tile" data-rank={tile.rank} data-events={tile.events}
           title={tile.rank < 0 ? 'Events detected only by rules whose level is none of Sigma\'s' : `Events whose highest detection is ${tile.level}`}
           onclick={() => explore(tile.term)}>
@@ -112,17 +108,17 @@
         </button>
       {/each}
     </section>
-    {#if tileSlot.pending && !tileSlot.data}<Placeholder label="Counting the events of each level" lines={1} />{/if}
-    {@render problem(tileSlot, 'severity counts')}
+    {#if panelsSlot.pending && !panelsSlot.data}<Placeholder label="Counting the events of each level" lines={1} />{/if}
+    {@render problem(panelsSlot, 'severity counts')}
 
-    <Strip {db} {manifest} where={query.whereWithoutTime} />
+    <Strip {db} {manifest} where={query.whereWithoutTime} {fromExplore} />
 
     <section class="tactics" aria-label="Events by ATT&CK tactic">
       <h2>ATT&amp;CK tactics{filtered ? ', under the current filters' : ''}</h2>
-      {@render problem(tacticSlot, 'tactics')}
-      {#if tacticSlot.pending && !tacticSlot.data}<Placeholder label="Counting the events of each tactic" lines={2} />{/if}
-      <div class="cells" class:stale={tacticSlot.pending && tacticSlot.data !== null}>
-        {#each tacticSlot.data ?? [] as cell (cell.tactic)}
+      {@render problem(panelsSlot, 'tactics')}
+      {#if panelsSlot.pending && !panelsSlot.data}<Placeholder label="Counting the events of each tactic" lines={2} />{/if}
+      <div class="cells" class:stale={panelsSlot.pending && panelsSlot.data !== null}>
+        {#each panelsSlot.data?.tactics ?? [] as cell (cell.tactic)}
           <button type="button" class="cell" class:none={cell.events === 0} data-tactic={cell.tactic}
             style:background={heatInk(cell.share)}
             onclick={() => explore(`tactic:${cell.tactic}`)}>
@@ -134,13 +130,13 @@
     </section>
 
     <div class="columns">
-      <section aria-label="Top rules" class:stale={ruleSlot.pending && ruleSlot.data !== null}>
+      <section aria-label="Top rules" class:stale={panelsSlot.pending && panelsSlot.data !== null}>
         <h2>Top rules{filtered ? ', under the current filters' : ''}</h2>
-        {@render problem(ruleSlot, 'rules')}
-        {#if ruleSlot.pending && !ruleSlot.data}<Placeholder label="Ranking the rules" lines={5} />{/if}
-        {#if ruleSlot.data && ruleSlot.data.length === 0}<p class="note">No detection under the current filters.</p>{/if}
+        {@render problem(panelsSlot, 'rules')}
+        {#if panelsSlot.pending && !panelsSlot.data}<Placeholder label="Ranking the rules" lines={5} />{/if}
+        {#if panelsSlot.data && panelsSlot.data.rules.length === 0}<p class="note">No detection under the current filters.</p>{/if}
         <ol class="list" id="overview-rules">
-          {#each ruleSlot.data ?? [] as rule (rule.key)}
+          {#each panelsSlot.data?.rules ?? [] as rule (rule.key)}
             <li><button type="button" data-key={rule.key} data-events={rule.events} onclick={() => explore(`rulekey:${quoteValue(rule.key)}`)}>
               <i style:background={levelInk(rule.rank)}></i><span class="text">{rule.title}</span><span class="n">{formatCount(rule.events)}</span>
             </button></li>

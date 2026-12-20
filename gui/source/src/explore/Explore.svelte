@@ -12,12 +12,13 @@
   import ResultTable from './ResultTable.svelte';
   import Strip from './Strip.svelte';
 
-  let { db: page, schema, manifest, query }: { db: Db; schema: Schema; manifest: Manifest; query: QueryState } = $props();
+  let { db: page, schema, manifest, detected = null, query }: { db: Db; schema: Schema; manifest: Manifest; detected?: number | null; query: QueryState } = $props();
   // The view's scope lives as long as the view, on the page's one Db.
   // svelte-ignore state_referenced_locally
   const db = ownScope(page, 'explore');
 
   const columns = $derived(shownColumns(view.cols, schema));
+  const fromExplore = $derived(hasExploreTable(manifest) && indexCovers(query.compiled.tree, query.onIndex));
   const index = $derived.by(() => {
     if (!hasExploreTable(manifest)) return undefined;
     const events = manifest.totals.events;
@@ -27,11 +28,11 @@
 </script>
 
 <main class="explore">
-  <Strip {db} {manifest} where={query.whereWithoutTime} />
+  <Strip {db} {manifest} where={query.whereWithoutTime} {fromExplore} />
   <div class="body">
     <FieldSidebar {db} {schema} {manifest} where={query.where} {columns} />
     <section class="results" aria-label="Events">
-      <ResultTable {db} exportDb={page} {schema} {manifest} index={index && indexCovers(query.compiled.tree, query.onIndex) ? index : undefined}
+      <ResultTable {db} exportDb={page} {schema} {manifest} detected={detected} index={index && fromExplore ? index : undefined}
         where={query.where} whereFor={(q) => query.whereFor(q)} {columns} slow={query.slow} />
     </section>
   </div>

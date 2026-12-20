@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type Field, Schema } from '../src/engine/schema';
-import { ancestorsSql, creationPredicate, keepAncestors, PROCESS_LIMIT, processCountSql, processRowsSql } from '../src/processes/processes';
+import { ancestorsSql, creationPredicate, keepAncestors, PROCESS_LIMIT, processCountSql, processRowsSql, processTreeSql } from '../src/processes/processes';
 import {
   basename, buildForest, cutRoots, pidText, type Process, type RawProcess, toProcess, visibleAncestor, visibleRows,
 } from '../src/processes/tree';
@@ -174,6 +174,55 @@ describe('process starts in the package', () => {
     const bare = new Schema(FIELDS.filter((f) => f.name !== 'Channel'), TACTICS);
     expect(creationPredicate(bare)).toBeNull();
     expect(processRowsSql(bare, 'TRUE')).toBeNull();
+  });
+
+  it('uses native numeric EventID and PID comparisons when columns are BIGINT or DOUBLE', async () => {
+    const numFields: Field[] = [
+      ...FIELDS,
+      { name: 'ProcessId', key: 'processid', type: 'BIGINT', count: 3 },
+      { name: 'ParentProcessId', key: 'parentprocessid', type: 'DOUBLE', count: 3 },
+    ];
+    const numSchema = new Schema(numFields, TACTICS);
+    expect(creationPredicate(numSchema)).toContain('"EventID" = 1');
+    expect(creationPredicate(numSchema)).toContain('"EventID" = 4688');
+    const sql = processTreeSql(numSchema, 'TRUE') as string;
+    expect(sql).toContain('CASE WHEN "ProcessId" >= 0 THEN "ProcessId" END');
+    expect(sql).toContain('isfinite("ParentProcessId")');
+    expect(sql).not.toContain('regexp_extract("ProcessId"');
+
+    const numDb = await openFixture([
+      'ALTER TABLE events ADD COLUMN "ProcessId" BIGINT',
+      'ALTER TABLE events ADD COLUMN "ParentProcessId" DOUBLE',
+      'UPDATE events SET "ProcessId" = 100, "ParentProcessId" = 50.0 WHERE _zl_uid = 3',
+      'UPDATE events SET "ProcessId" = 200, "ParentProcessId" = 100.0 WHERE _zl_uid = 4294967297',
+      'UPDATE events SET "ProcessId" = 300, "ParentProcessId" = 100.5 WHERE _zl_uid = 4294967299',
+    ]);
+    try {
+      const rows = await numDb.rows(processTreeSql(numSchema, 'TRUE') as string);
+      expect(rows.find((r) => r._zl_uid === 4294967297)?._zl_parent).toBe(3);
+      expect(rows.find((r) => r._zl_uid === 4294967299)?._zl_parent).toBeNull();
+    } finally {
+      numDb.close();
+    }
+  });
+
+  it('processTreeSql matches separate count, rows and ancestors queries', async () => {
+    for (const [where, limit, ancestors] of [
+      ['TRUE', PROCESS_LIMIT, 5],
+      ['TRUE', 2, 5],
+      [`"Image" ILIKE '%powershell%'`, PROCESS_LIMIT, 5],
+      [`"Image" ILIKE '%nothing-here%'`, PROCESS_LIMIT, 5],
+    ] as const) {
+      const [{ n: total }] = await db.rows(processCountSql(wide, where) as string);
+      const expectedRows = await db.rows(processRowsSql(wide, where, limit) as string);
+      const expectedAnc = await db.rows(ancestorsSql(wide, where, limit, ancestors) as string);
+      const combined = await db.rows(processTreeSql(wide, where, limit, ancestors) as string);
+      const strip = (rows: Record<string, unknown>[]) => rows.map(({ _zl_total: _t, ...rest }) => rest);
+      expect(combined.filter((r) => !r.context).length, where).toBe(expectedRows.length);
+      expect(strip(combined.filter((r) => !r.context)), where).toEqual(expectedRows);
+      expect(strip(combined.filter((r) => r.context)), where).toEqual(expectedAnc);
+      expect(combined[0]?._zl_total ?? 0, where).toBe(total);
+    }
   });
 });
 

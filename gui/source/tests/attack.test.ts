@@ -118,7 +118,11 @@ describe('the heatmap', () => {
 
   it('counts events with detections as Detections only lists them', () => {
     expect(heatmapSql('TRUE')).toContain(DETECTIONS_PREDICATE);
-    expect(heatmapSql('TRUE')).not.toContain('event_levels');
+    expect(heatmapSql('TRUE')).not.toContain('FROM hits');
+  });
+
+  it('reads from explore when requested', () => {
+    expect(heatmapSql('TRUE', true)).toContain('FROM explore ');
   });
 });
 

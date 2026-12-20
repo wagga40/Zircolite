@@ -79,7 +79,9 @@ describe.each(kinds)('logons, with a %s', (_name, textIds) => {
   });
 
   it('lists remote desktop events by kind, each pivoting to exactly its events', async () => {
-    const rows = (await fixture(textIds).rows(rdpSql(fields, 'TRUE', {}) as string)) as unknown as RdpRow[];
+    const sql = rdpSql(fields, 'TRUE', {}) as string;
+    expect(sql).not.toContain('UNION ALL');
+    const rows = (await fixture(textIds).rows(sql)) as unknown as RdpRow[];
     expect(rows.map((r) => [r.kind, r.host, r.account, r.source, r.client, r.events])).toEqual([
       ['1149 RDP authentication', 'WS2', 'CORP\\carol', '10.0.0.7', null, 1],
       ['4778 RDP session reconnected', 'WS2', 'CORP\\carol', '10.0.0.7', 'LAPTOP', 1],
@@ -98,6 +100,7 @@ describe.each(kinds)('lateral movement, with a %s', (_name, textIds) => {
     (await fixture(textIds).rows(lateralSql(fields, where, options) as string)) as unknown as LateralRow[];
 
   it('links each source to the host it reached: network and Remote Desktop logons, and explicit credentials', async () => {
+    expect(lateralSql(fields, 'TRUE', {})).not.toContain('UNION ALL');
     expect((await lateral()).map((r) => [r.source, r.target, r.kind, r.accounts, r.account_list, r.events])).toEqual([
       ['10.0.0.5', 'DC01', '3 Network logon', 1, 'CORP\\alice', 2],
       ['10.0.0.8', 'DC01', '3 Network logon', 2, 'CORP\\eve, CORP\\frank', 2],
@@ -197,6 +200,19 @@ describe.each(kinds)('sessions, with a %s', (_name, textIds) => {
     expect(activity.t).toEqual([at('08:40'), at('09:10') - 3000]);
     const where = `(${compile(parse(activity.q), schema)}) AND (${timePredicate(activity.t)})`;
     expect(await fixture(textIds).uids(where)).toEqual([14]);
+  });
+
+  it('uses an explicit horizonMs without a subquery and keeps _zl_keep inside logon CTE', async () => {
+    const horizon = at('15:00');
+    const sql = sessionsSql(fields, compile(parse('LogonType:3'), schema), {}, horizon) as string;
+    expect(sql).not.toContain('max(_zl_time)');
+    expect(sql).toContain('_zl_keep');
+    expect(sql).not.toContain('_zl_uid IN (SELECT _zl_uid FROM events WHERE');
+    const rows = (await fixture(textIds).rows(sql)) as unknown as SessionRow[];
+    expect(rows.every((r) => r.horizon === horizon)).toBe(true);
+    expect(rows.map((r) => [r.session, r.end])).toEqual([
+      ['0x1', at('08:20')], ['0x3', null], ['0x5', null], ['0x2', at('10:00')], ['0x5', at('09:30')], ['0x9', null],
+    ]);
   });
 });
 

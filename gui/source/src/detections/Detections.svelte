@@ -11,8 +11,8 @@
   import { ownScope } from '../ui/scope';
   import RuleItem from './RuleItem.svelte';
   import {
-    groupRules, type KeyRow, keyRowsSql, levelLabel, type RuleGroup, type RuleRow, ruleRowsSql, type SectionRow,
-    sectionRowsSql, sections, totalSql,
+    type DetectionCountRow, detectionCountsSql, levelLabel, mergeDetectionCounts, type RuleGroup, type RuleMeta,
+    RULES_METADATA_SQL, type SectionRow, sections,
   } from './rules';
 
   let { db: page, schema, manifest, query }: { db: Db; schema: Schema; manifest: Manifest; query: QueryState } = $props();
@@ -44,12 +44,10 @@
     stopped = false;
     void (async () => {
       try {
-        const rows = await db.rows<RuleRow>(ruleRowsSql(where), { lane: 'counts' });
-        const keys = await db.rows<KeyRow>(keyRowsSql(where), { lane: 'counts' });
-        const sectionRows = await db.rows<SectionRow>(sectionRowsSql(where), { lane: 'counts' });
-        const [total] = await db.rows<{ events: number }>(totalSql(where), { lane: 'counts' });
+        const meta = await db.rows<RuleMeta>(RULES_METADATA_SQL, { lane: 'counts' });
+        const counts = await db.rows<DetectionCountRow>(detectionCountsSql(where), { lane: 'counts' });
         if (mine !== ticket) return;
-        loaded = { groups: groupRules(rows, keys), sectionRows, events: total?.events ?? 0 };
+        loaded = mergeDetectionCounts(meta, counts);
         pending = false;
       } catch (error) {
         if (mine !== ticket) return;

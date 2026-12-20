@@ -68,22 +68,27 @@ export interface StackOptions {
 
 /**
  * Each combination of the fields' values among the filtered events, grouped
- * ignoring case as the search compares them, with how many events and hosts
- * carry it, how many of those a rule matched, and when it was first and last seen.
+ * ignoring case for text fields (and natively for numeric fields, casting
+ * only after aggregation), with how many events and hosts carry it, how many
+ * of those a rule matched, and when it was first and last seen.
  */
 export function stackSql(fields: Field[], where: string, host: Field | null, options: StackOptions = {}): string {
   const { missing = false, filter = 'TRUE', order = STACK_ORDER.join(', '), limit = STACK_LIMIT } = options;
-  const values = fields.map((field, i) => `CAST(${ident(field.name)} AS VARCHAR) AS f${i}`);
+  const values = fields.map((field, i) => `${ident(field.name)} AS f${i}`);
   const present = missing ? '' : ` AND ${fields.map((field) => `${ident(field.name)} IS NOT NULL`).join(' AND ')}`;
-  const hostValue = host ? `CAST(${ident(host.name)} AS VARCHAR)` : 'NULL::VARCHAR';
-  const firsts = fields.map((_, i) => `min(f${i}) AS v${i}`);
-  const groups = fields.map((_, i) => `lower(f${i})`);
+  const hostValue = host ? ident(host.name) : 'NULL::VARCHAR';
+  const hostCount = host
+    ? (host.type === 'VARCHAR' ? 'count(DISTINCT lower(h))::DOUBLE' : 'count(DISTINCT h)::DOUBLE')
+    : 'NULL::DOUBLE';
+  const aggKeys = fields.map((field, i) => (field.type === 'VARCHAR' ? `min(f${i}) AS k${i}` : `f${i} AS k${i}`));
+  const groupBy = fields.map((field, i) => (field.type === 'VARCHAR' ? `lower(f${i})` : `f${i}`));
+  const outKeys = fields.map((field, i) => (field.type === 'VARCHAR' ? `k${i} AS v${i}` : `CAST(k${i} AS VARCHAR) AS v${i}`));
   return (
     `WITH x AS (SELECT _zl_uid, _zl_time, ${values.join(', ')}, ${hostValue} AS h FROM events WHERE (${where})${present}), ` +
-    `g AS (SELECT ${firsts.join(', ')}, count(*)::DOUBLE AS events, ` +
-    `${host ? 'count(DISTINCT lower(h))::DOUBLE' : 'NULL::DOUBLE'} AS hosts, count(l._zl_uid)::DOUBLE AS detections, ` +
-    'epoch_ms(min(_zl_time))::DOUBLE AS first, epoch_ms(max(_zl_time))::DOUBLE AS last ' +
-    `FROM x LEFT JOIN event_levels l ON l._zl_uid = x._zl_uid GROUP BY ${groups.join(', ')}) ` +
+    `g0 AS (SELECT ${aggKeys.join(', ')}, count(*)::DOUBLE AS events, ${hostCount} AS hosts, ` +
+    'count(l._zl_uid)::DOUBLE AS detections, epoch_ms(min(_zl_time))::DOUBLE AS first, epoch_ms(max(_zl_time))::DOUBLE AS last ' +
+    `FROM x LEFT JOIN event_levels l ON l._zl_uid = x._zl_uid GROUP BY ${groupBy.join(', ')}), ` +
+    `g AS (SELECT ${outKeys.join(', ')}, events, hosts, detections, first, last FROM g0) ` +
     `SELECT *, (count(*) OVER ())::DOUBLE AS total FROM g WHERE ${filter} ORDER BY ${order} LIMIT ${Math.max(1, Math.floor(limit))}`
   );
 }
