@@ -675,7 +675,7 @@ def test_evtx_results_skip_only_proven_null_columns(tmp_path, field_mappings_fil
         assert selects
         if layout == "edited":
             assert result["matches"][0]["Extra0"] == "new"
-        if layout in {"fresh", "selective"}:
+        if layout in {"fresh", "selective", "disk"}:
             assert all("*" not in q and "Extra0" not in q for q in selects)
             assert ("json_each" in selects[-1]) == (layout == "selective")
         else:

@@ -317,3 +317,72 @@ def test_read_columns_invalidates_cached_spelled_groups(field_mappings_file, tes
         ).fetchall() == [(1, '["ProcessID"]')]
     finally:
         conn.close()
+
+
+def test_iter_select_query_precomputed_spellings_private_and_disk_projection(
+    tmp_path, field_mappings_file, test_logger, monkeypatch
+):
+    from zircolite.fulltext import FIELD
+    from zircolite.streaming import StreamingEventProcessor
+
+    # 1. With row_id, without row_id, private fulltext column, time_field rename, and multiple groups.
+    events = [
+        {"CommandLine": "whoami a", "ProcessId": "0x1", "systemtime": "2026-01-01T00:00:00Z"},
+        {"CommandLine": "whoami b", "ProcessID": "0x2", "systemtime": "2026-01-01T00:01:00Z"},
+        {"CommandLine": "whoami c", "ProcessId": "0x3", "systemtime": "2026-01-01T00:02:00Z"},
+        {"CommandLine": "whoami d", "processid": "0x4", "systemtime": "2026-01-01T00:03:00Z"},
+    ]
+    core = ingest(tmp_path, field_mappings_file, test_logger, events,
+                  time_field="SystemTime", fulltext_capture=True)
+    try:
+        with_id = list(core._iter_select_query("SELECT * FROM logs ORDER BY row_id"))
+        assert len(with_id) == 4
+        assert all(FIELD not in row and "SystemTime" in row and "systemtime" not in row for row in with_id)
+        assert process_ids(with_id) == {
+            ("whoami a", "ProcessId", "0x1"),
+            ("whoami b", "ProcessID", "0x2"),
+            ("whoami c", "ProcessId", "0x3"),
+            ("whoami d", "processid", "0x4"),
+        }
+
+        without_id = list(core._iter_select_query(
+            f'SELECT CommandLine, ProcessId, systemtime, "{FIELD}" FROM logs ORDER BY row_id'
+        ))
+        assert len(without_id) == 4
+        assert all(FIELD not in row and "SystemTime" in row and "row_id" not in row for row in without_id)
+        assert all("ProcessId" in row for row in without_id)
+
+        # Case variant of private column is also stripped cleanly without row_id.
+        upper_private = list(core._iter_select_query(
+            f'SELECT row_id, CommandLine, "{FIELD}" AS _SIGMA_FULLTEXT FROM logs ORDER BY row_id'
+        ))
+        assert all("_SIGMA_FULLTEXT" not in row and "CommandLine" in row for row in upper_private)
+    finally:
+        core.close()
+
+    # 2. Disk working DB uses narrow projection and parameterized rewrite_bound cleanly.
+    source = tmp_path / "disk.evtx"
+    source.write_bytes(b"fixture")
+    rows = [{"Channel": "Alpha", "EventID": 1, "Image": "needle", "ProcessId": "0x1"} for _ in range(40)]
+    rows.extend({"Channel": "Alpha", "EventID": 1, "Image": "quiet", "ProcessID": "0x2"} for _ in range(60))
+    rows.extend({"Channel": "Beta", "EventID": 2, **{f"Extra{i}": "noise" for i in range(25)}} for _ in range(120))
+    monkeypatch.setattr(StreamingEventProcessor, "stream_evtx_events", lambda self, path: iter(rows))
+    proc = ProcessingConfig(working_db="disk", rule_prefilter="literal", no_output=True, disable_progress=True)
+    disk_core = ZircoliteCore(field_mappings_file, proc, logger=test_logger)
+    try:
+        assert disk_core.run_streaming([source]) == len(rows)
+        query = "SELECT * FROM logs WHERE Channel='Alpha' AND Image LIKE '%needle%'"
+        disk_core.load_ruleset_from_var([{"title": "disk-proj", "rule": [query]}])
+        trace = []
+        disk_core.db_connection.set_trace_callback(trace.append)
+        disk_core.execute_ruleset("", keep_results=True, show_table=False)
+        disk_core.db_connection.set_trace_callback(None)
+        selects = [q for q in trace if q.startswith("SELECT ") and "Image LIKE" in q]
+        assert selects
+        assert all("*" not in q and "Extra0" not in q for q in selects)
+        assert "json_each" in selects[-1]
+        matches = disk_core.full_results[0]["matches"]
+        assert len(matches) == 40
+        assert all(m["ProcessId"] == "0x1" and "Extra0" not in m for m in matches)
+    finally:
+        disk_core.close()

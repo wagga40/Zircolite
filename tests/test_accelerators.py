@@ -1546,3 +1546,298 @@ def test_repeated_short_leaves_shared_across_plans_and_cache_load():
     assert first.expression[1][0] is second.expression[1][0] is restored.expression[1][0]
     assert first.expression[1][1] != second.expression[1][1]
     clear_prepared_rules()
+
+
+def test_rewrite_bound_parameterizes_single_and_multiple_candidates():
+    from zircolite.prefilter import NO_ROWS
+
+    with closing(_table("text TEXT, other TEXT", rows=())) as conn:
+        rows = [("solo", "x"), ("multi", "x"), ("multi", "x")] + [("quiet", "x")] * 40
+        conn.executemany("INSERT INTO logs(text, other) VALUES (?, ?)", rows)
+        absent = "SELECT * FROM logs WHERE text LIKE '%absent%'"
+        single = "SELECT * FROM logs WHERE text LIKE '%solo%'"
+        multi = "SELECT * FROM logs WHERE text LIKE '%multi%'"
+        broad = "SELECT * FROM logs WHERE other LIKE '%x%'"
+        with closing(LiteralPrefilter(conn, [{"rule": [absent, single, multi, broad]}])) as index:
+            assert index.rewrite_bound(absent) == (NO_ROWS, ())
+
+            single_sql, single_params = index.rewrite_bound(single)
+            assert "logs.row_id = ? AND (" in single_sql
+            assert single_params == (1,)
+            assert conn.execute(single_sql, single_params).fetchall() == conn.execute(index.rewrite(single)).fetchall()
+            assert conn.execute(single_sql, single_params).fetchall() == conn.execute(single).fetchall()
+
+            multi_sql, multi_params = index.rewrite_bound(multi)
+            assert "logs.row_id IN (SELECT value FROM json_each(?)) AND (" in multi_sql
+            assert len(multi_params) == 1
+            assert json.loads(multi_params[0]) == [2, 3]
+            assert conn.execute(multi_sql, multi_params).fetchall() == conn.execute(index.rewrite(multi)).fetchall()
+            assert conn.execute(multi_sql, multi_params).fetchall() == conn.execute(multi).fetchall()
+
+            broad_sql, broad_params = index.rewrite_bound(broad)
+            assert broad_sql == broad and broad_params == ()
+
+
+def test_rewrite_bound_preserves_projection_when_candidates_are_unbounded():
+    from dataclasses import replace
+
+    from zircolite.prefilter import _bind_equalities
+
+    with closing(_table("Channel TEXT COLLATE NOCASE, EventID INTEGER, text TEXT, " +
+                        ", ".join(f"extra{i} TEXT" for i in range(12)), rows=())) as conn:
+        conn.execute("CREATE INDEX idx_channel_eventid ON logs(Channel, EventID)")
+        rows = [("alpha", 1, "needle"), ("beta", 2, "noise")] * 20
+        conn.executemany("INSERT INTO logs(Channel, EventID, text) VALUES (?, ?, ?)", rows)
+        shapes = {
+            frozenset(("Channel", "EventID", "text")): {("alpha", 1)},
+            frozenset(("Channel", "EventID", *(f"extra{i}" for i in range(12)))): {("beta", 2)},
+        }
+        census = {("alpha", 1): 20, ("beta", 2): 20}
+        query = "SELECT * FROM logs WHERE Channel = 'alpha' AND text LIKE '%needle%'"
+        with closing(LiteralPrefilter(conn, [{"rule": [query]}], census=census,
+                                      sources_by_shape=shapes, max_postings=1)) as index:
+            # Force the column to be absent from uncertain so _evaluate returns None while keeping plan.
+            plan = _plan_for(query)
+            index.plans[plan.sql] = replace(plan, expression=_bind_equalities(plan.expression, {"channel"}))
+            index.uncertain.clear()
+            index._constant_channel = None
+            sql, params = index.rewrite_bound(query, project=True)
+            assert params == ()
+            assert "*" not in sql and "extra0" not in sql
+            assert conn.execute(sql).fetchall() == [
+                (r[0], r[1], r[2], r[3]) for r in conn.execute(query).fetchall()
+            ]
+
+
+def test_long_value_cache_reuses_repeated_4kb_strings_without_changing_value_matches():
+    import ahocorasick
+
+    scans = []
+
+    class CountingAutomaton:
+        def __init__(self):
+            self.inner = ahocorasick.Automaton()
+
+        def add_word(self, *args):
+            self.inner.add_word(*args)
+
+        def make_automaton(self):
+            self.inner.make_automaton()
+
+        def iter(self, value):
+            scans.append(len(value))
+            return self.inner.iter(value)
+
+    repeated_hit = "a" * 2048 + "NEEDLE" + "b" * 2048
+    repeated_miss = "c" * 4096
+    too_long = "d" * 8192 + "needle" + "e" * 8200
+    assert 1024 < len(repeated_hit) <= 16384
+    assert len(too_long) > 16384
+
+    # Default _ValueMatches contract stays capped at 1024 chars.
+    plain = ahocorasick.Automaton()
+    plain.add_word("needle", "needle")
+    plain.make_automaton()
+    vm = _ValueMatches(plain, 1024 * 1024)
+    assert vm.matches(repeated_hit) == ("needle",)
+    assert repeated_hit not in vm.values
+
+    with closing(_table("text TEXT", rows=())) as conn:
+        rows = [(repeated_hit,), (repeated_miss,)] * 25 + [(too_long,), (too_long,)]
+        conn.executemany("INSERT INTO logs(text) VALUES (?)", rows)
+        query = "SELECT * FROM logs WHERE text LIKE '%needle%'"
+        with closing(LiteralPrefilter(conn, [{"rule": [query]}],
+                                      automaton_factory=CountingAutomaton)) as index:
+            # Each 4KB value scanned once; >16KB value never cached (scanned both times).
+            assert scans == [len(repeated_hit), len(repeated_miss), len(too_long), len(too_long)]
+            assert Counter(conn.execute(index.rewrite(query))) == Counter(conn.execute(query))
+
+    # Distinct 4KB strings are bounded to 8 entries in the long-value cache.
+    scans.clear()
+    distinct = [f"{i:04d}" + "x" * 4092 + "needle" for i in range(10)]
+    with closing(_table("text TEXT", rows=())) as conn:
+        # Repeat the first (evicted) and last (retained) after filling >8 slots.
+        conn.executemany("INSERT INTO logs(text) VALUES (?)",
+                         [(v,) for v in [*distinct, distinct[-1], distinct[0]]])
+        query = "SELECT * FROM logs WHERE text LIKE '%needle%'"
+        with closing(LiteralPrefilter(conn, [{"rule": [query]}],
+                                      automaton_factory=CountingAutomaton)) as index:
+            assert len(scans) == 11  # 10 distinct + evicted distinct[0]; distinct[-1] hit cache.
+            assert Counter(conn.execute(index.rewrite(query))) == Counter(conn.execute(query))
+
+
+def test_small_literal_utf8_byte_fast_path_matches_fold_ascii_and_automaton():
+    import ahocorasick
+
+    literals = ("needle", "école", "ßtest", "\ud800lone", "🦆duck", "i̇stanbul")
+    # Single-literal and multi-literal fast paths.
+    for chosen in (literals[:1], literals[1:2], literals[3:4], literals):
+        folded_lits = tuple(_fold_ascii(lit) for lit in chosen)
+        automaton = ahocorasick.Automaton()
+        for lit in folded_lits:
+            automaton.add_word(lit, lit)
+        automaton.make_automaton()
+        ref = _ValueMatches(automaton, 0)
+        fast = _ValueMatches(
+            automaton, 0,
+            small_literals=tuple((lit, lit.encode("utf-8", "surrogatepass")) for lit in folded_lits),
+        )
+        samples = [
+            "", "plain", "NEEDLE", "xNEEDLEé", "ÉCOLE", "école", "École",
+            "ẞTEST", "ßTEST", "İSTANBUL", "i̇stanbul", "\u212aelvin",
+            "\ud800LONE", "\ud800lone", "🦆DUCK", "🦆duck",
+            "prefix-" + "NEEDLE" + "-\ud800LONE-école-🦆DUCK-" + "é" * 50,
+            "\ud800\ud800" + "A" * 1500 + "ÉCOLE",
+        ]
+        for sample in samples:
+            assert set(fast.matches(sample)) == set(ref.matches(sample)), (chosen, sample)
+            expected = {lit for lit in folded_lits if lit in _fold_ascii(sample)}
+            assert set(fast.matches(sample)) == expected, (chosen, sample)
+
+
+def test_grouped_channel_shortcut_and_single_channel_constant_resolution():
+    # Single non-NULL ASCII channel resolves via constant channel (no channel postings built).
+    with closing(_table("Channel TEXT COLLATE NOCASE, EventID INTEGER, text TEXT", rows=())) as conn:
+        conn.execute("CREATE INDEX idx_channel_eventid ON logs(Channel, EventID)")
+        rows = [("Alpha", 1, "needle"), ("alpha", 2, "quiet"), ("ALPHA", 1, "other")]
+        conn.executemany("INSERT INTO logs(Channel, EventID, text) VALUES (?, ?, ?)", rows)
+        census = {("alpha", 1): 2, ("alpha", 2): 1}
+        q_hit = "SELECT * FROM logs WHERE Channel = 'ALPHA' AND text LIKE '%needle%'"
+        q_miss = "SELECT * FROM logs WHERE Channel = 'Beta' AND text LIKE '%needle%'"
+        q_only_miss = "SELECT * FROM logs WHERE Channel = 'Beta'"
+        q_only_hit = "SELECT * FROM logs WHERE Channel = 'Alpha'"
+        q_or_any = "SELECT * FROM logs WHERE (" + " OR ".join(
+            f"Channel = 'chan{i:02d}'" for i in range(16)
+        ) + " OR Channel = 'alpha')"
+        q_any_miss = "SELECT * FROM logs WHERE (" + " OR ".join(
+            f"Channel = 'chan{i:02d}'" for i in range(16)
+        ) + ")"
+        queries = [q_hit, q_miss, q_only_miss, q_only_hit, q_or_any, q_any_miss]
+        with closing(LiteralPrefilter(conn, [{"rule": queries}], census=census)) as index:
+            assert index._constant_channel == "alpha"
+            assert "channel" not in index.uncertain
+            assert not any(col == "channel" for col, _ in index.postings)
+            for query in queries:
+                sql, params = index.rewrite_bound(query)
+                assert conn.execute(sql, params).fetchall() == conn.execute(query).fetchall()
+        # Skipped non-channel column still preserves constant-channel empty rejection.
+        with closing(LiteralPrefilter(conn, [{"rule": [q_hit, q_miss]}], census=census, max_postings=0)) as index:
+            assert "text" in index.skipped_columns
+            assert normalize_rule_sql(q_hit) not in index.plans
+            assert normalize_rule_sql(q_miss) in index.plans
+            assert index.rewrite(q_miss) == "SELECT 1 WHERE 0"
+
+    # Grouped scan with multiple channels + NULL uses covering index scan for Channel-only groups.
+    with closing(_table("Channel TEXT COLLATE NOCASE, EventID INTEGER, text TEXT, other TEXT, extra TEXT",
+                        rows=())) as conn:
+        conn.execute("CREATE INDEX idx_channel_eventid ON logs(Channel, EventID)")
+        rows = [
+            ("Alpha", 1, "needle", "x", "y"),
+            ("Beta", 2, "quiet", "x", "y"),
+            (None, 3, "needle", "x", "y"),
+            ("Gamma", 4, "x", "hit", "y"),
+            ("Delta", 5, "x", "x", "hit"),
+        ]
+        conn.executemany("INSERT INTO logs(Channel, EventID, text, other, extra) VALUES (?, ?, ?, ?, ?)", rows)
+        census = {("alpha", 1): 1, ("beta", 2): 1, (None, 3): 1, ("gamma", 4): 1, ("delta", 5): 1}
+        shapes = {frozenset(("Channel", "EventID", "text", "other", "extra")): {
+            ("Alpha", 1), ("Beta", 2), (None, 3), ("Gamma", 4), ("Delta", 5),
+        }}
+        q_alpha = "SELECT * FROM logs WHERE Channel = 'alpha'"
+        q_beta_text = "SELECT * FROM logs WHERE Channel = 'beta' AND text LIKE '%quiet%'"
+        q_null = "SELECT * FROM logs WHERE EventID = 3 AND Channel IS NULL AND text LIKE '%needle%'"
+        q_gamma = "SELECT * FROM logs WHERE Channel = 'gamma' AND other LIKE '%hit%'"
+        q_delta = "SELECT * FROM logs WHERE Channel = 'delta' AND extra LIKE '%hit%'"
+        queries = [q_alpha, q_beta_text, q_null, q_gamma, q_delta]
+        trace = []
+        conn.set_trace_callback(trace.append)
+        with closing(LiteralPrefilter(conn, [{"rule": queries}],
+                                      census=census, sources_by_shape=shapes)) as index:
+            assert index._constant_channel is None
+            scans = [q for q in trace if q.startswith("SELECT row_id")]
+            assert len(scans) == 5
+            assert all('"Channel"' not in q for q in scans)
+            assert any(q.startswith("SELECT row_id FROM logs INDEXED BY idx_channel_eventid") for q in scans)
+            for query in queries:
+                sql, params = index.rewrite_bound(query)
+                assert Counter(conn.execute(sql, params)) == Counter(conn.execute(query))
+
+    # Channel-only covering scan drops "channel" cleanly when posting budget is exceeded.
+    with closing(_table("Channel TEXT COLLATE NOCASE, EventID INTEGER, text TEXT, other TEXT", rows=())) as conn:
+        conn.execute("CREATE INDEX idx_channel_eventid ON logs(Channel, EventID)")
+        rows = (
+            [("Alpha", 1, None, None)] * 10
+            + [("Beta", 2, None, None)] * 10
+            + [("Gamma", 3, "needle", None)] * 10
+            + [("Delta", 4, None, "other")] * 10
+        )
+        conn.executemany("INSERT INTO logs(Channel, EventID, text, other) VALUES (?, ?, ?, ?)", rows)
+        census = {("alpha", 1): 10, ("beta", 2): 10, ("gamma", 3): 10, ("delta", 4): 10}
+        shapes = {
+            frozenset(("Channel", "EventID")): {("Alpha", 1), ("Beta", 2)},
+            frozenset(("Channel", "EventID", "text")): {("Gamma", 3)},
+            frozenset(("Channel", "EventID", "other")): {("Delta", 4)},
+        }
+        queries = ["SELECT * FROM logs WHERE Channel = 'Alpha'",
+                   "SELECT * FROM logs WHERE Channel = 'Beta'",
+                   "SELECT * FROM logs WHERE Channel = 'Gamma' AND text LIKE '%needle%'",
+                   "SELECT * FROM logs WHERE Channel = 'Delta' AND other LIKE '%other%'"]
+        trace = []
+        conn.set_trace_callback(trace.append)
+        with closing(LiteralPrefilter(conn, [{"rule": queries}], census=census,
+                                      sources_by_shape=shapes, max_postings=5)) as index:
+            assert any(q.startswith("SELECT row_id FROM logs INDEXED BY idx_channel_eventid") for q in trace)
+            assert "channel" in index.skipped_columns
+            for query in queries[:2]:
+                assert index.rewrite(query) == query
+
+
+def test_literal_fast_path_matches_general_path():
+    from zircolite.prefilter import _literal
+
+    def reference(pattern, escape):
+        if "\x00" in pattern or (escape is not None and (len(escape) != 1 or escape == "\x00")):
+            return None
+        runs, run = [], []
+        i = 0
+        while i < len(pattern):
+            char = pattern[i]
+            if char == escape:
+                i += 1
+                if i == len(pattern):
+                    return None
+                run.append(pattern[i])
+            elif char in ("%", "_"):
+                runs.append("".join(run))
+                run = []
+            else:
+                run.append(char)
+            i += 1
+        runs.append("".join(run))
+        best = max(runs, key=lambda c: (len(c) >= 3 or not c.isascii(), len(c)))
+        return best.translate(_ASCII_FOLD) if (len(best) >= 3 or not best.isascii()) else None
+
+    cases = [
+        ("", None), ("ab", None), ("abc", None), ("%ab_CD_efg%", None),
+        ("%foo%barbaz%", None), ("%a%é%", None), ("%ÉCOLE%", None), ("%ß%longascii%", None),
+        ("a\x00b", None), ("%abc%", "\\"), ("%a\\%b%", "\\"), ("%a\\_b%", "\\"),
+        ("%trailing\\", "\\"), ("%abc%", ""), ("%abc%", "ab"), ("%abc%", "\x00"),
+        ("%abc%", "%"), ("%a_b%", "_"), ("NoWildcards", "\\"), ("a_b_c", "z"),
+    ]
+    for pattern, escape in cases:
+        assert _literal(pattern, escape) == reference(pattern, escape), (pattern, escape)
+
+
+def test_prepare_rules_stores_only_changed_normalizations():
+    from zircolite.prefilter import prepare_rules
+
+    clear_prepared_rules()
+    unchanged = "SELECT * FROM logs WHERE Image LIKE '%cmd.exe%'"
+    changed = 'SELECT * FROM logs WHERE "Image" LIKE \'%cmd.exe%\' AND NOT CommandLine LIKE \'%ok%\''
+    only_unchanged = prepare_rules((unchanged,))
+    assert only_unchanged.normalized == {}
+    mixed = prepare_rules((unchanged, changed))
+    assert unchanged not in mixed.normalized
+    assert mixed.normalized[changed] == normalize_rule_sql(changed)
+    assert mixed.normalized[changed] != changed
+    clear_prepared_rules()

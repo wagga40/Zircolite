@@ -59,7 +59,7 @@ from .progress import BoardSlot, Reporter, Steps
 from .results import RowSpool, write_result_json
 from .rule_selection import title_filtered
 from .shutdown import is_shutdown_requested
-from .spellings import FieldSpellings, drop_spellings
+from .spellings import _UNSIGNED, FieldSpellings, drop_spellings
 from .sqlscan import (
     _ASCII_LOWER,
     CensusIndex,
@@ -1138,40 +1138,125 @@ class ZircoliteCore:
             cursor = None
             try:
                 effective_query = query
+                params: tuple[Any, ...] = ()
                 if self._prefilter is not None:
                     try:
-                        effective_query = self._prefilter.rewrite(
-                            query, project=not self.csv_mode and self._db_location == ":memory:")
+                        effective_query, params = self._prefilter.rewrite_bound(
+                            query,
+                            project=not self.csv_mode and (self._db_location == ":memory:" or self._disk_working),
+                        )
                     except Exception as exc:
                         self.logger.debug(f"Literal prefilter bypassed: {exc}")
                         self._prefilter.reason = f"runtime failure: {exc}"
                         self._prefilter.plans.clear()
                         self._prefilter.postings.clear()
                         self._prefilter.uncertain.clear()
+                        effective_query = query
+                        params = ()
                 if effective_query is NO_ROWS:
                     # No event holds what the rule needs. Most rules of a
                     # database end here, so SQLite is not asked to say so.
                     return
                 cursor = self.db_connection.cursor()
                 try:
-                    cursor.execute(effective_query)
+                    if params:
+                        cursor.execute(effective_query, params)
+                    else:
+                        cursor.execute(effective_query)
                 except sqlite3.Error:
-                    if effective_query is query:
+                    if effective_query is query and not params:
                         raise
                     # The rewrite adds expression depth. It must never be what
                     # turns a rule SQLite accepts into one reported as broken.
                     cursor.execute(query)
                 col_names = [d[0] for d in cursor.description]
                 # The searchable text is private to keyword rules.
-                private = next((name for name in col_names if name.translate(_ASCII_LOWER) == FIELD), None)
+                private_indices = {
+                    i for i, name in enumerate(col_names) if name.translate(_ASCII_LOWER) == FIELD
+                }
+                row_id_idx = next(
+                    (i for i, name in enumerate(col_names) if name == "row_id"),
+                    None,
+                )
+                if not private_indices:
+                    base_cols: tuple[str, ...] = tuple(col_names)
+                    col_indices: tuple[int, ...] | None = None
+                else:
+                    base_cols = tuple(name for i, name in enumerate(col_names) if i not in private_indices)
+                    col_indices = tuple(i for i in range(len(col_names)) if i not in private_indices)
                 spellings = self._field_spellings()
+                if spellings is None:
+                    default_cols = base_cols
+                    spellings_any = None
+                    spellings_groups = None
+                    per_group_cols: dict[int, tuple[str, ...]] | None = None
+                    per_group_pairs: dict[int, tuple[tuple[str, int], ...]] | None = None
+                else:
+                    renamed = spellings._renamed
+                    default_cols = (
+                        tuple(renamed.get(name.lower(), name) for name in base_cols)
+                        if renamed
+                        else base_cols
+                    )
+                    spellings_any = spellings._any
+                    spellings_groups = spellings._spellings
+                    if row_id_idx is not None:
+                        per_group_cols = {}
+                        per_group_pairs = {}
+                    else:
+                        per_group_cols = None
+                        per_group_pairs = None
+                default_pairs = (
+                    tuple(zip(default_cols, col_indices, strict=True))
+                    if col_indices is not None
+                    else None
+                )
                 remaining = max_rows
                 while rows := cursor.fetchmany(256 if remaining is None else min(256, remaining)):
-                    for row in rows:
-                        event = {k: v for k, v in zip(col_names, row, strict=True) if v is not None}
-                        if private is not None:
-                            event.pop(private, None)
-                        yield event if spellings is None else spellings.restore(event)
+                    if per_group_cols is None or spellings_any is None or spellings_groups is None or row_id_idx is None:
+                        if default_pairs is None:
+                            for row in rows:
+                                yield {k: v for k, v in zip(default_cols, row, strict=True) if v is not None}
+                        else:
+                            for row in rows:
+                                yield {k: v for k, i in default_pairs if (v := row[i]) is not None}
+                    elif default_pairs is None or per_group_pairs is None or col_indices is None:
+                        for row in rows:
+                            row_id = row[row_id_idx]
+                            cols = default_cols
+                            if isinstance(row_id, int):
+                                identity = row_id & _UNSIGNED
+                                if identity in spellings_any:
+                                    for group_id, (group_rows, group_names) in enumerate(spellings_groups):
+                                        if identity in group_rows:
+                                            cached_cols = per_group_cols.get(group_id)
+                                            if cached_cols is None:
+                                                cached_cols = tuple(
+                                                    group_names.get(name.lower(), name) for name in base_cols
+                                                )
+                                                per_group_cols[group_id] = cached_cols
+                                            cols = cached_cols
+                                            break
+                            yield {k: v for k, v in zip(cols, row, strict=True) if v is not None}
+                    else:
+                        for row in rows:
+                            row_id = row[row_id_idx]
+                            pairs = default_pairs
+                            if isinstance(row_id, int):
+                                identity = row_id & _UNSIGNED
+                                if identity in spellings_any:
+                                    for group_id, (group_rows, group_names) in enumerate(spellings_groups):
+                                        if identity in group_rows:
+                                            cached_pairs = per_group_pairs.get(group_id)
+                                            if cached_pairs is None:
+                                                cached_pairs = tuple(
+                                                    (group_names.get(name.lower(), name), idx)
+                                                    for name, idx in zip(base_cols, col_indices, strict=True)
+                                                )
+                                                per_group_pairs[group_id] = cached_pairs
+                                            pairs = cached_pairs
+                                            break
+                            yield {k: v for k, i in pairs if (v := row[i]) is not None}
                     if remaining is not None:
                         remaining -= len(rows)
                         if remaining <= 0:
