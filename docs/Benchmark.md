@@ -58,9 +58,9 @@ gives the commands.
 
 ## Changes since 4.11.0
 
-The same day, release 4.11.0 ran against `master` at `bac0e63`, the version in the tables
-above, each with the libraries its own lock file pins. Both used the same 4,527 rules and found
-identical detections, row IDs and match order included.
+The same day, release 4.11.0 ran against the 4.12.0 engine (commit `bac0e63`), the version in
+the tables above, each with the libraries its own lock file pins. Both used the same 4,527 rules
+and found identical detections, row IDs and match order included.
 
 | Input | Wall time (s) | Time saved | CPU time (s) | CPU saved | Peak RSS (MiB) |
 |---|---:|---:|---:|---:|---:|
