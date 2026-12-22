@@ -40,8 +40,9 @@ COPY zircolite/ zircolite/
 RUN /tmp/pdm/bin/pdm sync --prod && \
     python -c "from zircolite.streaming import select_flatten_kernel; select_flatten_kernel('cython')"
 
-# Refresh rulesets at build time (needs network); kept in the builder layer only
-RUN python3 zircolite.py -U
+# Refresh rulesets at build time (needs network); kept in the builder layer only.
+# Skip seeding here: the runtime stage builds the cache under the runtime user.
+RUN ZIRCOLITE_NO_CACHE=1 python3 zircolite.py -U
 
 # ---- runtime ----
 FROM python:${PYTHON_VERSION}
@@ -85,7 +86,7 @@ USER zircolite
 # uses. The path is fixed and readable by anyone, so a container started with
 # --user finds it too; only its owner adds to it.
 ENV ZIRCOLITE_CACHE_DIR="${ZIRCOLITE_INSTALL_PREFIX}/zircolite/cache"
-RUN python -c "from pathlib import Path; from zircolite.analysis_cache import seed; seed(Path('rules').rglob('rules_*.json'))" && \
+RUN python3 zircolite.py --build-rule-cache && \
     chmod -R a+rX "${ZIRCOLITE_CACHE_DIR}"
 
 ENTRYPOINT ["python3", "zircolite.py"]

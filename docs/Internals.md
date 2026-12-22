@@ -138,17 +138,27 @@ share one lexing pass. The command line keeps the results in the user's cache di
 (`~/Library/Caches/Zircolite`, `%LOCALAPPDATA%\Zircolite\Cache` or
 `$XDG_CACHE_HOME/zircolite`):
 - one file per selection of statements, keyed by the statements, the Python version and a
-  hash of the analysing code (in a binary, the executable), with a SHA-256 checksum;
-- the eight newest files are kept, and a new selection reuses their statements and
-  analyses only the rest;
-- the Docker image is built with one file holding every bundled statement
-  (`analysis_cache.seed`). No run selects exactly those, so each one recovers its own
-  statements from that file and saves them as its own selection;
+  SHA-256 of the analysing modules (`sqlscan.py`, `prefilter.py`, `analysis_cache.py`), with
+  a payload SHA-256 checksum. PyInstaller builds bake that source digest into
+  `_internal/analysis-fingerprint`, so frozen binaries produce the same portable key across
+  install paths, timestamps and code signatures;
+- the eight newest files are kept in the user's cache directory, and a new selection reuses
+  their statements and analyses only the rest;
+- both the Docker image (`--build-rule-cache`, into `/opt/zircolite/cache`) and the
+  PyInstaller bundle (`analysis_cache.seed`, into `_internal/cache/`) ship with one file
+  holding every bundled statement. No run selects exactly those, so `warm` checks the user's
+  cache first and then falls back read-only to shipped `<root>/cache` directories across
+  `assets.asset_roots()`, recovering its own statements without writing to or evicting the
+  bundled seed;
+- `-U` / `--update-rules` automatically runs incremental seeding over the installed `rules/`
+  directory (reusing unchanged statements and skipping quietly under `ZIRCOLITE_NO_CACHE=1`),
+  and `--build-rule-cache` pre-generates the cache on demand for either the bundled rulesets
+  or explicit `-r` / `-p` / `-Y` rulesets;
 - process workers find the directory through `ZIRCOLITE_ANALYSIS_CACHE`, which the parent
   sets. When no disk cache file exists for the selection (for example under
-  `ZIRCOLITE_NO_CACHE=1` or from library calls), the parent writes
-  `analysis-snapshot.pickle` into the spool directory so process workers still reuse its
-  normalised SQL, scans and prefilter plans.
+  `ZIRCOLITE_NO_CACHE=1`, when the user's cache directory is read-only, or from library
+  calls), the parent writes `analysis-snapshot.pickle` into the spool directory so process
+  workers still reuse its normalised SQL, scans and prefilter plans.
 
 [Usage → Performance](Usage.md#performance) lists the variables that move or disable it.
 Library callers never write one.

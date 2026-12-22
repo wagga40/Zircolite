@@ -186,10 +186,18 @@ class Runner:
     def _execute(
         self, command: list[str], name: str, oracle: bool, check: bool,
         watch_children: bool, executable: Path | None = None,
+        env_extra: dict[str, str | None] | None = None,
     ) -> Run:
         _, cwd, tmp = self.workspace(name)
+        env = self.environment(tmp, oracle)
+        if env_extra:
+            for key, value in env_extra.items():
+                if value is None:
+                    env.pop(key, None)
+                else:
+                    env[key] = value
         process = subprocess.Popen(
-            command, cwd=cwd, env=self.environment(tmp, oracle),
+            command, cwd=cwd, env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         children: set[tuple[int, float]] = set()
@@ -223,12 +231,12 @@ class Runner:
 
     def binary(
         self, *args: str, check: bool = True, watch_children: bool = False,
-        executable: Path | None = None,
+        executable: Path | None = None, env_extra: dict[str, str | None] | None = None,
     ) -> Run:
         target = executable or self.executable
         return self._execute(
             [str(target), *args], "binary", oracle=False, check=check,
-            watch_children=watch_children, executable=target,
+            watch_children=watch_children, executable=target, env_extra=env_extra,
         )
 
     def source(self, *args: str, check: bool = True, watch_children: bool = False) -> Run:
@@ -423,6 +431,64 @@ class TestIdentityAndLayout:
         """A cross-built or emulated leg would ship the wrong CPU under the right name."""
         expected = _MACHINES.get(platform.machine().lower(), platform.machine().lower())
         assert executable_architectures(binary) == {expected}
+
+
+class TestAnalysisCache:
+    """The frozen build carries a portable pre-generated rule analysis cache."""
+
+    def test_bundled_analysis_cache_and_fingerprint_exist(self, dist):
+        from zircolite import analysis_cache
+
+        fingerprint = dist / "_internal" / analysis_cache.FINGERPRINT_FILENAME
+        assert fingerprint.is_file(), f"missing {fingerprint}"
+        assert fingerprint.read_text(encoding="ascii").strip() == analysis_cache.source_digest()
+
+        cache_dir = dist / "_internal" / "cache"
+        seeded = list(cache_dir.glob("analysis-*.json")) if cache_dir.is_dir() else []
+        assert len(seeded) == 1, f"expected one bundled analysis cache file under {cache_dir}, found {seeded}"
+
+    def test_first_run_hits_bundled_cache_without_reanalysis(self, runner, tmp_path):
+        cache_dir = tmp_path / "cache"
+        run = runner.binary(
+            "-e", str(FIXTURES / "sample_bitsadmin.evtx"),
+            "-r", "rules/rules_windows_sysmon.json",
+            "-o", "detected.json",
+            "--debug", "-l", "run.log",
+            env_extra={
+                "ZIRCOLITE_CACHE_DIR": str(cache_dir),
+                "ZIRCOLITE_NO_CACHE": None,
+                "ZIRCOLITE_ANALYSIS_CACHE": None,
+            },
+        )
+        log = (run.cwd / "run.log").read_text(encoding="utf-8")
+        assert len(list(cache_dir.glob("analysis-*.json"))) == 1
+        assert "Rule analysis cache ignored" not in log
+        assert ", 0 analysed" in log, log
+
+    def test_build_rule_cache_cli_in_frozen_binary(self, runner, inputs, tmp_path):
+        single_cache = tmp_path / "single"
+        run_single = runner.binary(
+            "--build-rule-cache", "-r", str(inputs / "marker.json"),
+            env_extra={
+                "ZIRCOLITE_CACHE_DIR": str(single_cache),
+                "ZIRCOLITE_NO_CACHE": None,
+                "ZIRCOLITE_ANALYSIS_CACHE": None,
+            },
+        )
+        assert len(list(single_cache.glob("analysis-*.json"))) == 1
+        assert not (run_single.cwd / "zircolite.log").exists()
+
+        all_cache = tmp_path / "all"
+        run_all = runner.binary(
+            "--build-rule-cache",
+            env_extra={
+                "ZIRCOLITE_CACHE_DIR": str(all_cache),
+                "ZIRCOLITE_NO_CACHE": None,
+                "ZIRCOLITE_ANALYSIS_CACHE": None,
+            },
+        )
+        assert len(list(all_cache.glob("analysis-*.json"))) == 1
+        assert not (run_all.cwd / "zircolite.log").exists()
 
 
 # =============================================================================

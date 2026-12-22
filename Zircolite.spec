@@ -2,6 +2,7 @@
 import hashlib
 import importlib
 import os
+import shutil
 import sys
 from importlib.util import find_spec
 from pathlib import Path
@@ -11,6 +12,7 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules
 # Analysis bundles the zircolite package that sits beside this spec, so the
 # kernel check below has to look at that tree and not at an installed copy.
 sys.path.insert(0, SPECPATH)
+from zircolite import analysis_cache
 
 # gui/ also holds the viewer's sources and their node_modules; only the build ships.
 datas = [('config', 'config'), ('gui/viewer', 'gui/viewer'), ('rules', 'rules'), ('templates', 'templates')]
@@ -76,6 +78,19 @@ elif os.environ.get('ZIRCOLITE_REQUIRE_NATIVE') == '1':
     )
 else:
     print(f'WARNING: {kernel_problem}; the binary will flatten events in Python.')
+
+# Pre-generate the rule SQL analysis cache for every bundled JSON ruleset and
+# record the analyzer source digest so frozen runs match it from any install
+# path or extraction timestamp without writing into _internal/.
+analysis_stage = Path(SPECPATH, 'build', 'pyinstaller')
+analysis_cache_dir = analysis_stage / 'cache'
+if analysis_cache_dir.exists():
+    shutil.rmtree(analysis_cache_dir)
+analysis_cache_dir.mkdir(parents=True, exist_ok=True)
+fingerprint_file = analysis_stage / analysis_cache.FINGERPRINT_FILENAME
+fingerprint_file.write_text(analysis_cache.source_digest() + '\n', encoding='ascii')
+analysis_cache.seed(Path(SPECPATH, 'rules').rglob('rules_*.json'), analysis_cache_dir)
+datas += [(str(fingerprint_file), '.'), (str(analysis_cache_dir), 'cache')]
 
 
 a = Analysis(

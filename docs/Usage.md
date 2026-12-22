@@ -78,7 +78,7 @@ C:\Tools\Zircolite-<version>-windows-x64\Zircolite.exe --events C:\cases\host1\
 ```
 Zircolite-<version>-<target>/
 ├── Zircolite                         Zircolite.exe on Windows
-├── _internal/                        Python, the libraries, built-in copies of the directories below
+├── _internal/                        Python, the libraries, built-in copies of the directories below and the pre-generated rule cache
 ├── config/  rules/  templates/  gui/viewer/     editable; they override the built-in copies
 └── docs/  pics/  README.md  LICENSE  THIRD_PARTY_LICENSES
 ```
@@ -93,8 +93,12 @@ Zircolite-<version>-<target>/
   `--navigator-output`) comes from the working directory, where a stray copy would
   otherwise change mappings, rules or output silently.
   Naming the file yourself silences the warning.
+- **Pre-generated rule cache.** `_internal/cache/` ships with the SQL analysis of every
+  bundled ruleset already computed, so the first scan avoids paying that startup cost even
+  when the package directory is mounted read-only.
 - **Updating rules.** `-U` writes to the `rules/` beside the executable, or to `./rules`,
-  with a warning, when that directory is read-only. It never writes into `_internal/`.
+  with a warning, when that directory is read-only. It never writes into `_internal/`, and
+  it refreshes the user's rule analysis cache automatically after updating.
 - **Pipelines.** A binary applies only the pipelines it was built with (`-pl` lists them).
 - **Provenance.** Every archive has a build provenance attestation, which the
   [GitHub CLI](https://cli.github.com/) verifies:
@@ -135,11 +139,11 @@ docker run --rm --tty --user "$(id -u):$(id -g)" \
   or `--keepflat`, disappear with the container: name a place under `/case/output`, as in
   `--package-dir /case/output`, `--timeline /case/output/timeline.csv` or
   `--keepflat /case/output/flattened.jsonl`.
-- Every bundled rule is [analysed](Internals.md#rule-execution) when the image is built,
-  which saves each run about 2 seconds with the default ruleset. Your own rules are analysed
-  on every run, unless a named volume keeps the result
-  (`-v zircolite-cache:/opt/zircolite/cache`); that needs the image's own user, so not
-  `--user`.
+- Every bundled rule is [analysed](Internals.md#rule-execution) when the image is built
+  (via `--build-rule-cache`), which saves each run about 2 seconds with the default
+  ruleset. Your own rules are analysed on every run, unless a named volume keeps the result
+  (`-v zircolite-cache:/opt/zircolite/cache`, which needs the image's own user, so not
+  `--user`) or a derived image runs `--build-rule-cache -r …` when built.
 - Build the image yourself with `docker build . -t <name>` or `task docker-build`.
 
 ### From source
@@ -167,6 +171,8 @@ cd Zircolite
 - **The `dev` group** holds the tests, the linters and PyInstaller.
 - **[Poetry](https://python-poetry.org/) 2.2+** works too: `poetry install` (add
   `--without dev` to leave the group out), then `poetry run python3 zircolite.py …`.
+- **Pre-generate the rule cache** after installing with `python3 zircolite.py --build-rule-cache`
+  (or `-U`, which refreshes the cache automatically) to skip the first-run analysis cost.
 - **Windows ARM64** has no `evtx` package on PyPI; see
   [Internals → Windows ARM64](Internals.md#windows-arm64), or use a binary.
 
@@ -938,7 +944,7 @@ Command-line arguments override the file, with two exceptions:
 Some options have no equivalent key and must be passed on the command line: `-c`/`--config`,
 `-q`/`--quiet`, `--profile-rules`, `--archive-password`, `--ask-archive-password`,
 `--test-rules`, `--timesketch`, `--navigator-output`, `--transform-list`, `--pipeline-list`,
-`-U`/`--update-rules`, `-v`/`--version`, `--generate-config` and `-Y`/`--yaml-config` itself.
+`--build-rule-cache`, `-U`/`--update-rules`, `-v`/`--version`, `--generate-config` and `-Y`/`--yaml-config` itself.
 
 ## Troubleshooting
 
@@ -1108,6 +1114,7 @@ settings for the runs that write one.
 | `--performance-json` | Report [scan status](#exit-codes), stage timings, kernel, prefilter use per file and sampled memory as JSON |
 | `--flatten-backend` | `auto` (default): compiled kernel if current, else Python; `python`; `cython`: stop when the compiled kernel cannot be used |
 | `--rule-prefilter` | [Literal prefilter](Internals.md#rule-execution): `auto` (default), `literal` (always build it) or `off` |
+| `--build-rule-cache` | Pre-generate the [rule SQL analysis cache](Internals.md#rule-execution) and exit (all bundled JSON rulesets by default, or the rulesets given via `-r` / `-p` / `-Y`) |
 | `--working-db` | `memory` (default) or `disk`: keep working databases in temporary files. Unrelated to `--dbfile` |
 | `--working-db-dir` | Existing directory for those files, and for `--timeline -` spool files (default: the system temporary directory) |
 | `--sqlite-cache-mib` | Page cache per on-disk working database, in MiB (default 64) |
@@ -1124,7 +1131,7 @@ The same variables govern the [viewer-asset cache](Viewer.md#making-a-package) o
 |--------|-------------|
 | `-Y`, `--yaml-config` | [Run configuration](#yaml-configuration) file |
 | `--generate-config` | Write a commented run configuration and exit |
-| `-U`, `--update-rules` | Update the rulesets in `rules/` |
+| `-U`, `--update-rules` | Update the rulesets in `rules/` and refresh the rule SQL analysis cache |
 | `-q`, `--quiet` | Final results, warnings and errors |
 | `--full-file-list` | After a per-file, parallel or multi-database run, [list every file](#terminal), not only the five with the most detections |
 | `--debug` | Debug detail, written to the log file |
