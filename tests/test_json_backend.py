@@ -336,3 +336,95 @@ def test_iter_select_query_keys_stay_sorted_after_field_spelling_rename():
         assert "ProcessID" in rows[1]
     finally:
         core.close()
+
+
+def test_stream_json_events_chunked_recovers_mid_chunk_errors_and_bom(tmp_path):
+    import gzip
+
+    from zircolite.config import ProcessingConfig
+    from zircolite.streaming import StreamingEventProcessor
+
+    # Build a >1.2 MiB JSONL file with a malformed line, a non-dict JSON line,
+    # CRLF + blank lines, and a mid-chunk UTF-8 BOM line.
+    pad = "x" * 1024
+    lines = [b'\xef\xbb\xbf{"EventID":1,"Pad":"' + pad.encode() + b'"}\r\n']
+    for i in range(2, 600):
+        lines.append(f'{{"EventID":{i},"Pad":"{pad}"}}\n'.encode())
+    lines.append(b"\n")
+    lines.append(b"{corrupt json line\n")
+    lines.append(b"[1, 2, 3]\n")  # valid JSON, non-dict -> skipped during flatten
+    lines.append(b'\xef\xbb\xbf{"EventID":999,"Pad":"after-bom"}\n')
+    for i in range(600, 1200):
+        lines.append(f'{{"EventID":{i},"Pad":"{pad}"}}\n'.encode())
+
+    plain_path = tmp_path / "big.jsonl"
+    plain_path.write_bytes(b"".join(lines))
+    gz_path = tmp_path / "big.jsonl.gz"
+    gz_path.write_bytes(gzip.compress(b"".join(lines)))
+
+    for path in (plain_path, gz_path):
+        proc = StreamingEventProcessor(
+            config_file="config/config.yaml",
+            args_config=None,
+            processing_config=ProcessingConfig(),
+        )
+        events = list(proc.stream_json_events(str(path)))
+        assert len(events) == 1200  # 1 + 598 + 1 (999) + 600
+        assert events[0]["EventID"] == 1
+        assert any(e["EventID"] == 999 for e in events)
+        assert events[-1]["EventID"] == 1199
+        assert proc._skipped_records == 2
+        assert proc.ingest_degraded is True
+
+
+def test_stream_json_events_records_oversized_int_in_rounded_fields(tmp_path):
+    from zircolite.config import ProcessingConfig
+    from zircolite.streaming import StreamingEventProcessor
+
+    path = tmp_path / "huge.jsonl"
+    path.write_bytes(b'{"EventID":1,"Huge":99999999999999999999999999999}\n')
+    proc = StreamingEventProcessor(
+        config_file="config/config.yaml",
+        args_config=None,
+        processing_config=ProcessingConfig(),
+    )
+    events = list(proc.stream_json_events(str(path)))
+    assert len(events) == 1
+    assert isinstance(events[0]["Huge"], float)
+    assert "Huge" in proc.rounded_integer_fields
+
+
+def test_stream_json_events_chunked_edge_cases_and_progress(tmp_path):
+    from zircolite.config import ProcessingConfig
+    from zircolite.streaming import StreamingEventProcessor
+
+    # Single line > 1 MiB, followed by a blank-only chunk (>1 MiB of newlines),
+    # followed by an EOF line with no trailing newline.
+    huge_pad = "y" * ((1 << 20) + 128)
+    blank_chunk = b"\n" * ((1 << 20) + 16)
+    content = (
+        f'{{"EventID":1,"Pad":"{huge_pad}"}}\n'.encode()
+        + blank_chunk
+        + b'{"EventID":2,"Pad":"no-trailing-newline"}'
+    )
+    path = tmp_path / "edges.jsonl"
+    path.write_bytes(content)
+
+    proc = StreamingEventProcessor(
+        config_file="config/config.yaml",
+        args_config=None,
+        processing_config=ProcessingConfig(),
+    )
+    gen = proc.stream_json_events(str(path))
+    first = next(gen)
+    done, total = proc.read_progress()
+    assert first["EventID"] == 1
+    assert len(first["Pad"]) == (1 << 20) + 128
+    assert total == len(content)
+    assert 0 < done <= total
+    rest = list(gen)
+    assert [e["EventID"] for e in rest] == [2]
+    assert rest[0]["Pad"] == "no-trailing-newline"
+    assert proc._skipped_records == 0
+    assert proc.ingest_degraded is False
+    assert proc.read_progress() == (total, total)

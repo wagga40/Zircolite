@@ -35,8 +35,7 @@ from typing import (
     Optional,
 )
 
-import orjson as json
-
+from ._json import JSONDecodeError, decode_lines, dumps, loads
 from .config import ProcessingConfig
 from .console import literal
 from .evtx_slices import EvtxSlice, SliceReader
@@ -96,6 +95,7 @@ _XML_WRAPPER_TAG = "ZircoliteXmlDocument"
 # on wrapping it and parses it as it is
 _XML_PROLOG_LIMIT = 1 << 20
 _XML_READ_SIZE = 64 * 1024
+_JSONL_CHUNK_BYTES = 1 << 20
 
 # Once libxml2's recovering parser has met one error, it stops expanding entity
 # references for the rest of the document, so a single malformed record would
@@ -1652,7 +1652,7 @@ class StreamingEventProcessor:
             fulltext = self.fulltext_capture
             flatten_event = self._flatten_event
             flatten_impl = self._flatten_impl
-            json_loads = json.loads
+            json_loads = loads
             filter_active = self._is_filter_active()
             should_process = self._should_process_event  # Local reference for speed
             # Row IDs past a slice's bound would repeat the next slice's.
@@ -1730,7 +1730,7 @@ class StreamingEventProcessor:
 
     @marks_degraded("JSON")
     def stream_json_events(self, json_file: str) -> Generator[dict, None, None]:
-        """Stream and flatten events from a JSONL file, line by line.
+        """Stream and flatten events from a JSONL file in chunks.
 
         Arrays go to :meth:`stream_json_array_chunked`, which isolates errors
         per event instead of losing the whole file to one bad element.
@@ -1741,30 +1741,48 @@ class StreamingEventProcessor:
         flatten_impl = self._flatten_impl
         filter_active = self._is_filter_active()
         should_process = self._should_process_event  # Local reference
+        first_chunk = True
 
         with open_maybe_compressed(json_file, password=self.archive_password) as f:
             self._track_input(f)
-            for line in f:
-                line = line.rstrip(b"\n\r")
-                if not line:
-                    continue
-                if line.startswith(b"\xef\xbb\xbf"):  # UTF-8 BOM (first line)
-                    line = line[3:]
+            while True:
+                chunk = f.read(_JSONL_CHUNK_BYTES)
+                if not chunk:
+                    break
+                if not chunk.endswith(b"\n"):
+                    tail = f.readline()
+                    if tail:
+                        chunk += tail
+                if first_chunk:
+                    chunk = chunk.removeprefix(b"\xef\xbb\xbf")
+                    first_chunk = False
                 try:
-                    event_dict = json.loads(line)
-                    # Early filter check before expensive flattening
-                    if filter_active and not should_process(event_dict):
+                    events = decode_lines(chunk)
+                except JSONDecodeError:
+                    events = []
+                    for line in chunk.splitlines():
+                        if not line:
+                            continue
+                        line = line.removeprefix(b"\xef\xbb\xbf")
+                        try:
+                            events.append(loads(line))
+                        except Exception as exc:
+                            self._note_skipped_record(json_file, exc)
+                for event_dict in events:
+                    try:
+                        # Early filter check before expensive flattening
+                        if filter_active and not should_process(event_dict):
+                            continue
+                        flattened = (
+                            flatten_event(event_dict, filename)
+                            if fulltext
+                            else flatten_impl(self, event_dict, filename)
+                        )
+                        if flattened:
+                            yield flattened
+                    except Exception as exc:
+                        self._note_skipped_record(json_file, exc)
                         continue
-                    flattened = (
-                        flatten_event(event_dict, filename)
-                        if fulltext
-                        else flatten_impl(self, event_dict, filename)
-                    )
-                    if flattened:
-                        yield flattened
-                except Exception as exc:
-                    self._note_skipped_record(json_file, exc)
-                    continue
 
     @marks_degraded("XML")
     def stream_xml_events(
@@ -2148,7 +2166,7 @@ class StreamingEventProcessor:
                 # write() call, so each event must be emitted in a single write.
                 if keepflat_file is not None:
                     exported = {k: v for k, v in event.items() if k != FIELD} if self.fulltext_capture else event
-                    keepflat_file.write(json.dumps(exported) + b"\n")
+                    keepflat_file.write(dumps(exported) + b"\n")
 
                 if len(batch) >= batch_size:
                     insert_batch(db_connection, cursor, batch)
