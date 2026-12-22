@@ -23,13 +23,15 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from . import prefilter, sqlscan
+from . import assets, prefilter, sqlscan
 from ._json import JSONEncodeError, dumps, loads
 from .prefilter import rule_queries
 from .sqlscan import QueryScan
 
 FORMAT = 5
 ENV_DIRECTORY = "ZIRCOLITE_ANALYSIS_CACHE"
+FINGERPRINT_FILENAME = "analysis-fingerprint"
+_HEX_DIGITS = frozenset("0123456789abcdef")
 # Files kept per directory; each holds one ruleset combination.
 KEEP = 8
 
@@ -63,18 +65,82 @@ def enable(directory: Path | None = None) -> Path | None:
     return directory
 
 
+def source_digest() -> str:
+    """SHA-256 hex digest of the source modules that produce cached SQL analysis."""
+    digest = hashlib.sha256()
+    for module in (sqlscan, prefilter, sys.modules[__name__]):
+        digest.update(Path(module.__file__ or "").read_bytes())
+    return digest.hexdigest()
+
+
+def _bundled_source_digest() -> str | None:
+    """The source digest written into a PyInstaller bundle at build time, if valid."""
+    frozen_root = getattr(sys, "_MEIPASS", None)
+    if frozen_root is None:
+        return None
+    try:
+        text = (Path(frozen_root) / FINGERPRINT_FILENAME).read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if len(text) == 64 and all(char in _HEX_DIGITS for char in text):
+        return text
+    return None
+
+
 def _code_fingerprint() -> bytes:
     """Changes whenever the code that produced a cached answer may have."""
     digest = hashlib.sha256()
     try:
-        for module in (sqlscan, prefilter, sys.modules[__name__]):
-            digest.update(Path(module.__file__ or "").read_bytes())
+        digest.update(source_digest().encode("ascii"))
     except OSError:
-        # A frozen build ships no sources; its executable stands for them.
-        stat = Path(sys.executable).stat()
-        digest.update(f"{sys.executable}:{stat.st_size}:{stat.st_mtime_ns}".encode())
+        bundled = _bundled_source_digest()
+        if bundled is not None:
+            digest.update(bundled.encode("ascii"))
+        else:
+            # A frozen build without a bundled digest falls back to its executable.
+            stat = Path(sys.executable).stat()
+            digest.update(f"{sys.executable}:{stat.st_size}:{stat.st_mtime_ns}".encode())
     digest.update(f"{sys.version_info[0]}.{sys.version_info[1]}".encode())
     return digest.digest()
+
+
+def _fallback_directories(active: Path) -> list[Path]:
+    """Read-only cache directories shipped with the installation, excluding ``active``."""
+    try:
+        active_resolved = active.resolve()
+    except OSError:
+        active_resolved = active
+    seen: set[Path] = {active_resolved}
+    directories: list[Path] = []
+    for root in assets.asset_roots():
+        candidate = root / "cache"
+        try:
+            if not candidate.is_dir():
+                continue
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        directories.append(candidate)
+    return directories
+
+
+def _recover(
+    candidates: Iterable[Path], wanted: dict[str, str], fingerprint: bytes,
+) -> tuple[dict[str, str], dict[str, tuple[bytes, bytes]]]:
+    """Load any matching statements from ``candidates``, returning (missing, recovered)."""
+    missing = wanted.copy()
+    recovered: dict[str, tuple[bytes, bytes]] = {}
+    for other in candidates:
+        entries = _load(other, missing, fingerprint)
+        recovered.update(entries)
+        for query_id in entries:
+            del missing[query_id]
+        if not missing:
+            break
+    return missing, recovered
 
 
 def _query_index(queries: tuple[str, ...]) -> dict[str, str]:
@@ -106,25 +172,57 @@ def warm(rules: list[dict[str, Any]] | None) -> bool:
         return False
     wanted = _query_index(queries)
     fingerprint = _code_fingerprint()
-    path = Path(directory) / f"analysis-{_selection_key(fingerprint, wanted)[:40]}.json"
+    active = Path(directory)
+    path = active / f"analysis-{_selection_key(fingerprint, wanted)[:40]}.json"
     if _load(path, wanted, fingerprint, exact=True):
+        logger.debug(f"Rule analysis cache hit ({path.name})")
         return True
 
-    missing = wanted.copy()
-    recovered: dict[str, tuple[bytes, bytes]] = {}
-    for other in _recent_files(path.parent)[:KEEP]:
-        if other == path:
-            continue
-        entries = _load(other, missing, fingerprint)
-        recovered.update(entries)
-        for query_id in entries:
-            del missing[query_id]
-        if not missing:
-            break
+    candidates = [other for other in _recent_files(active)[:KEEP] if other != path]
+    for fallback in _fallback_directories(active):
+        candidates.extend(_recent_files(fallback)[:KEEP])
+    missing, recovered = _recover(candidates, wanted, fingerprint)
     if missing:
         _analyse(tuple(missing.values()))
+    logger.debug(f"Rule analysis cache: {len(recovered)} recovered, {len(missing)} analysed")
     _save(path, wanted, recovered)
     return not missing
+
+
+def seed_rules(
+    rules: Iterable[dict[str, Any]],
+    directory: Path | None = None,
+    *,
+    use_fallbacks: bool | None = None,
+) -> Path:
+    """Analyse every statement of ``rules`` into one file of ``directory``.
+
+    Idempotent when the exact file already exists, and reuses valid statements
+    already cached in ``directory`` (plus shipped read-only fallbacks when
+    ``use_fallbacks`` is enabled, which defaults to ``directory is None``).
+    Raises when nothing can be analysed or written.
+    """
+    target = directory or default_directory()
+    if target is None:
+        raise ValueError("the analysis cache is switched off")
+    queries = rule_queries(list(rules))
+    if not queries:
+        raise ValueError("no rule statements to analyse")
+    index = _query_index(queries)
+    fingerprint = _code_fingerprint()
+    path = target / f"analysis-{_selection_key(fingerprint, index)[:40]}.json"
+    if _load(path, index, fingerprint, exact=True):
+        return path
+
+    candidates = [other for other in _recent_files(target)[:KEEP] if other != path]
+    if (directory is None) if use_fallbacks is None else use_fallbacks:
+        for fallback in _fallback_directories(target):
+            candidates.extend(_recent_files(fallback)[:KEEP])
+    missing, recovered = _recover(candidates, index, fingerprint)
+    if missing:
+        _analyse(tuple(missing.values()))
+    _write(path, index, recovered)
+    return path
 
 
 def seed(rulesets: Iterable[Path], directory: Path | None = None) -> Path:
@@ -132,29 +230,22 @@ def seed(rulesets: Iterable[Path], directory: Path | None = None) -> Path:
 
     No run selects exactly these statements, so none finds the file by its key:
     ``warm`` reads it as a recent file and recovers its own statements from it,
-    whichever of these rulesets and rule filters the run uses. The Docker image
-    calls this when it is built. Unlike a run, it raises when nothing can be
-    analysed or written, so an image never ships without the file.
+    whichever of these rulesets and rule filters the run uses. Both the Docker
+    image and the PyInstaller bundle seed their rules at build time. Unlike a
+    run, this raises when nothing can be analysed or written.
     """
-    directory = directory or default_directory()
-    if directory is None:
+    target = directory or default_directory()
+    if target is None:
         raise ValueError("the analysis cache is switched off")
     rules: list[dict[str, Any]] = []
-    # Sorted, so rebuilding an image from the same rulesets writes the same file.
+    # Sorted, so rebuilding an image or bundle from the same rulesets writes the same file.
     for ruleset in sorted(rulesets):
         # The same decoder as RulesetHandler, so each statement is the same string.
         parsed = json.loads(Path(ruleset).read_text(encoding="utf-8"))
         if not isinstance(parsed, list) or not all(isinstance(rule, dict) for rule in parsed):
             raise ValueError(f"{ruleset} is not a Zircolite ruleset")
         rules.extend(parsed)
-    queries = rule_queries(rules)
-    if not queries:
-        raise ValueError("no rule statements to analyse")
-    index = _query_index(queries)
-    path = directory / f"analysis-{_selection_key(_code_fingerprint(), index)[:40]}.json"
-    _analyse(tuple(index.values()))
-    _write(path, index, {})
-    return path
+    return seed_rules(rules, target, use_fallbacks=(directory is None))
 
 
 def _load(

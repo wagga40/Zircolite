@@ -2,12 +2,13 @@
 
 import hashlib
 import os
+import sys
 from collections import Counter
 from pathlib import Path
 
 import pytest
 
-from zircolite import analysis_cache, prefilter, sqlscan
+from zircolite import analysis_cache, assets, prefilter, sqlscan
 from zircolite._json import dumps, loads
 
 RULESET = Path(__file__).resolve().parent.parent / "rules" / "rules_windows_merged.json"
@@ -273,3 +274,144 @@ def test_seeding_raises_instead_of_shipping_no_file(cache_dir, tmp_path_factory,
     with pytest.raises((ValueError, OSError)):
         analysis_cache.seed([ruleset], directory)
     assert not list(cache_dir.glob("analysis-*.json"))
+
+
+def test_bundled_source_digest_matches_source_fingerprint(tmp_path, monkeypatch):
+    expected = analysis_cache._code_fingerprint()
+    digest = analysis_cache.source_digest()
+    assert len(digest) == 64
+    assert all(char in "0123456789abcdef" for char in digest)
+
+    (tmp_path / analysis_cache.FINGERPRINT_FILENAME).write_text(digest + "\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    monkeypatch.setattr(analysis_cache, "source_digest", lambda: (_ for _ in ()).throw(OSError("frozen")))
+
+    assert analysis_cache._code_fingerprint() == expected
+
+
+@pytest.mark.parametrize("content", [None, "", "not-hex", "A" * 64, "0" * 63])
+def test_missing_or_corrupt_bundled_fingerprint_falls_back_to_executable(tmp_path, monkeypatch, content):
+    source_fp = analysis_cache._code_fingerprint()
+    if content is not None:
+        (tmp_path / analysis_cache.FINGERPRINT_FILENAME).write_text(content, encoding="utf-8")
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    monkeypatch.setattr(analysis_cache, "source_digest", lambda: (_ for _ in ()).throw(OSError("frozen")))
+
+    assert analysis_cache._bundled_source_digest() is None
+    fallback = analysis_cache._code_fingerprint()
+    assert len(fallback) == 32
+    assert fallback != source_fp
+
+
+def test_warm_recovers_from_readonly_fallback_without_mutating_it(cache_dir, tmp_path_factory, monkeypatch):
+    a = "SELECT * FROM logs WHERE Image LIKE '%editor.exe'"
+    b = "SELECT * FROM logs WHERE EventID=2"
+    shipped_root = tmp_path_factory.mktemp("shipped")
+    shipped_cache = shipped_root / "cache"
+    ruleset = write_ruleset(tmp_path_factory.mktemp("rules") / "rules_one.json", [a, b])
+    seeded = analysis_cache.seed([ruleset], shipped_cache)
+    before_bytes = seeded.read_bytes()
+    before_mtime = seeded.stat().st_mtime_ns
+    forget()
+
+    monkeypatch.setattr(assets, "asset_roots", lambda: [shipped_root])
+    monkeypatch.setattr(analysis_cache, "_analyse", lambda q: (_ for _ in ()).throw(AssertionError(f"analysed {q}")))
+
+    assert analysis_cache.warm([{"rule": [a]}]) is True
+    assert len(list(cache_dir.glob("analysis-*.json"))) == 1
+    assert list(shipped_cache.iterdir()) == [seeded]
+    assert seeded.read_bytes() == before_bytes
+    assert seeded.stat().st_mtime_ns == before_mtime
+
+
+def test_warm_recovers_from_fallback_when_active_cache_is_unwritable(tmp_path_factory, monkeypatch):
+    a = "SELECT * FROM logs WHERE EventID=1"
+    shipped_root = tmp_path_factory.mktemp("shipped")
+    ruleset = write_ruleset(tmp_path_factory.mktemp("rules") / "rules_one.json", [a])
+    analysis_cache.seed([ruleset], shipped_root / "cache")
+    forget()
+
+    blocked = tmp_path_factory.mktemp("blocked") / "not-a-dir"
+    blocked.write_bytes(b"")
+    monkeypatch.delenv("ZIRCOLITE_NO_CACHE", raising=False)
+    monkeypatch.setenv("ZIRCOLITE_CACHE_DIR", str(blocked))
+    analysis_cache.enable()
+    monkeypatch.setattr(assets, "asset_roots", lambda: [shipped_root])
+    monkeypatch.setattr(analysis_cache, "_analyse", lambda q: (_ for _ in ()).throw(AssertionError(f"analysed {q}")))
+
+    assert analysis_cache.warm([{"rule": [a]}]) is True
+    assert sqlscan.scan_query(a).eventids == {1}
+
+
+def test_warm_ignores_damaged_fallback_file_and_recomputes(cache_dir, tmp_path_factory, monkeypatch):
+    shipped_root = tmp_path_factory.mktemp("shipped")
+    shipped_cache = shipped_root / "cache"
+    shipped_cache.mkdir()
+    (shipped_cache / "analysis-0000.json").write_bytes(b"corrupt")
+    forget()
+
+    monkeypatch.setattr(assets, "asset_roots", lambda: [shipped_root])
+    query = "SELECT * FROM logs WHERE EventID=1"
+
+    assert analysis_cache.warm([{"rule": [query]}]) is False
+    assert sqlscan.scan_query(query).eventids == {1}
+
+
+def test_warm_respects_no_cache_and_library_mode_even_with_fallback(tmp_path_factory, monkeypatch):
+    a = "SELECT * FROM logs WHERE EventID=1"
+    shipped_root = tmp_path_factory.mktemp("shipped")
+    ruleset = write_ruleset(tmp_path_factory.mktemp("rules") / "rules_one.json", [a])
+    analysis_cache.seed([ruleset], shipped_root / "cache")
+    forget()
+    monkeypatch.setattr(assets, "asset_roots", lambda: [shipped_root])
+
+    monkeypatch.delenv(analysis_cache.ENV_DIRECTORY, raising=False)
+    assert analysis_cache.warm([{"rule": [a]}]) is False
+    assert not sqlscan._SCANS
+
+    monkeypatch.setenv("ZIRCOLITE_NO_CACHE", "1")
+    assert analysis_cache.enable() is None
+    assert analysis_cache.warm([{"rule": [a]}]) is False
+    assert not sqlscan._SCANS
+
+
+def test_seed_is_idempotent_and_incremental(cache_dir, tmp_path_factory, monkeypatch):
+    a = "SELECT * FROM logs WHERE EventID=1"
+    b = "SELECT * FROM logs WHERE EventID=2"
+    c = "SELECT * FROM logs WHERE EventID=3"
+    rules_dir = tmp_path_factory.mktemp("rules")
+    one = write_ruleset(rules_dir / "rules_one.json", [a, b])
+    two = write_ruleset(rules_dir / "rules_two.json", [c])
+
+    first_path = analysis_cache.seed([one])
+    forget()
+
+    analysed = []
+    real_analyse = analysis_cache._analyse
+
+    def counted(queries):
+        analysed.extend(queries)
+        return real_analyse(queries)
+
+    monkeypatch.setattr(analysis_cache, "_analyse", counted)
+    assert analysis_cache.seed([one]) == first_path
+    assert analysed == []
+
+    forget()
+    second_path = analysis_cache.seed([one, two])
+    assert second_path != first_path
+    assert analysed == [c]
+    forget()
+    assert analysis_cache.warm([{"rule": [a, b, c]}]) is True
+
+
+def test_seed_rules_accepts_rule_dicts_and_validates(cache_dir):
+    query = "SELECT * FROM logs WHERE EventID=7"
+    path = analysis_cache.seed_rules([{"title": "t", "rule": [query]}])
+    assert path.parent == cache_dir
+    forget()
+    assert analysis_cache.warm([{"rule": [query]}]) is True
+    assert sqlscan.scan_query(query).eventids == {7}
+
+    with pytest.raises(ValueError, match="no rule statements"):
+        analysis_cache.seed_rules([])
