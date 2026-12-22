@@ -120,10 +120,11 @@ filter to two global axes, each filtering only when every rule constrains it, so
 bounding neither turns the filter off. So does a correlation plan (backend 2), or a legacy
 (backend 1) correlation with no channel in its SQL.
 
-The filter reads its values from the raw event, before flattening, through the compiled
-kernel (`event_filter_values`, about 0.8 µs an event). An event carrying several of the
-configured fields with different values is kept, since the flattener decides which value
-lands in the column.
+The filter reads and judges the raw event, before flattening, in the compiled kernel
+(`event_is_wanted`, 0.3 to 0.5 µs an event). An EVTX record is read straight from
+`Event.System`; anything else goes through every configured path (`event_filter_values`). An
+event carrying several of the configured fields with different values is kept, since the
+flattener decides which value lands in the column.
 
 ## Rule execution
 
@@ -301,11 +302,12 @@ reclaim freelist pages and statement caches, falling back to `PRAGMA shrink_memo
 to a temporary file, avoiding temp-file overhead for rules with few matches. `--dbfile`
 exports through SQLite's backup API either way.
 
-**Kernel.** Flattening, the event filter's reading of Channel and EventID
-(`event_filter_values`) and the keyword-search text (`source_values`) use the compiled
-kernel when it was built from the current `flatten_kernel.py`. Otherwise they run the same
-source as Python, unless `--flatten-backend cython` asked for the compiled one, which stops
-the run.
+**Kernel.** Flattening, the event filter (`event_is_wanted`) and the keyword-search text
+(`source_values`) use the compiled kernel when it was built from the current
+`flatten_kernel.py`. Otherwise they run the same source as Python, unless
+`--flatten-backend cython` asked for the compiled one, which stops the run. Cython reads the
+kernel's annotations as C types and accepts no subclass for them, so they name only
+containers the package makes; values that come from an event are `Any`.
 
 **Timers.** Nested stage timers pause their parent, so index and output time does not also
 count as ingestion or detection. Worker stage times are summed apart from wall time. RSS is
@@ -690,7 +692,7 @@ All the logic lives in the `zircolite/` package. `zircolite.py` is a shim that c
 | `__main__.py` | Entry point for `python -m zircolite` |
 | `assets.py` | Resolution of the shipped `config/`, `rules/`, `templates/` and `gui/viewer/` |
 | `streaming.py` | `StreamingEventProcessor`: single-pass read, flatten, transform, insert |
-| `flatten_kernel.py` | Flattening kernel, the event filter's value reader (`event_filter_values`) and the keyword text (`source_values`); the Python reference, also compiled as `_flatten_native` |
+| `flatten_kernel.py` | Flattening kernel, the event filter's verdict (`event_is_wanted`) and the keyword text (`source_values`); the Python reference, also compiled as `_flatten_native` |
 | `jsonstream.py` | Validating JSON-array reader with an optional C parser |
 | `results.py` | Temporary detection row storage, incremental JSON output, and the per-file merge of sliced results (`merge_result_spools`) |
 | `spellings.py` | Field spellings a column does not carry, recorded and restored on output |

@@ -53,6 +53,7 @@ class EventFilter:
         '_has_filter_data',
         '_rules_with_filter',
         '_rules_without_filter',
+        'bounds',
         'channels',
         'eventids',
         'logger'
@@ -91,6 +92,11 @@ class EventFilter:
         self._eventid_bounded = False
 
         self._extract_filter_data(rulesets)
+        # What ``should_process_event`` decides on, for the ingestion kernel,
+        # which reads an event and applies this in one call: the bounds of each
+        # channel, and the eventIDs that apply when no channel is bounded.
+        self.bounds: tuple[dict[str, frozenset[int] | bool], frozenset[int] | None] = (
+            self._channel_map, self.eventids if self._eventid_filter else None)
 
     @staticmethod
     def _rule_channels(rule: dict[str, Any], queries: list[str]) -> list[str]:

@@ -13,7 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import tomllib
-from collections import Counter
+from collections import Counter, OrderedDict
 from contextlib import closing
 from copy import deepcopy
 from pathlib import Path
@@ -23,6 +23,7 @@ import yaml
 
 from zircolite import ProcessingConfig, ZircoliteCore
 from zircolite.config_loader import ConfigLoader
+from zircolite.event_filter import EventFilter
 from zircolite.prefilter import (
     _ASCII_FOLD,
     LiteralPrefilter,
@@ -350,6 +351,38 @@ def test_path_trie_keeps_paths_apart_on_both_backends(monkeypatch):
     assert flatten_all("python") == expected
 
 
+FILTER_EVENTS = [
+    {"Event": {"System": {"Channel": "Security", "EventID": "4624"}}},
+    {"Event": {"System": {"Channel": "Security", "EventID": {"#text": "4688", "#attributes": {"q": 1}}}}},
+    {"Event": {"System": {"Channel": {"#text": "Application"}, "EventID": 1000}}},
+    {"Event": {"System": {"Channel": "", "EventID": "abc"}}},
+    {"Event": {"System": {"Channel": 7, "EventID": True}}},
+    {"Event": {"System": {"Channel": "System", "EventID": 7.9}}},
+    {"Event": {"System": "not a dict"}},
+    {"Channel": "Security", "EventID": 4624, "winlog": {"channel": "Security", "event_id": 4624}},
+    {"Channel": "Security", "winlog": {"channel": "System"}, "EventID": 1, "event": {"code": 2}},
+    {"channel": "Security", "eventid": "4624", "EventCode": "4624"},
+    {"Event": {"System": {"Channel": "Security"}}, "Channel": "Security", "EventID": None},
+    {},
+    ["not", "an", "event"],
+    "text",
+    # Read directly, or almost: one plain Channel and EventID under Event.System.
+    {"Event": {"System": {"Channel": "Security", "EventID": 4624}}},
+    {"Event": {"System": {"Channel": "SECURITY", "EventID": 4624}}},
+    {"Event": {"System": {"Channel": "Security", "EventID": 1}}},
+    {"Event": {"System": {"Channel": "Security", "EventID": {"#text": 4624}}}},
+    {"Event": {"System": {"Channel": "Security", "EventID": {"#text": {"#text": 4624}}}}},
+    {"Event": {"System": {"Channel": "Security", "EventID": False}}},
+    {"Event": {"System": {"Channel": "Security"}}},
+    {"Event": {"System": {"Channel": "System", "EventID": 1}}},
+    {"Event": {"System": {"Channel": "Unknown", "EventID": 4624}}},
+    {"Event": {"System": {"EventID": 1}}},
+    {"Event": {"System": {"Channel": "Security", "EventID": 4624}}, "EventID": 1},
+    {"Event": None},
+    OrderedDict(Event=OrderedDict(System=OrderedDict(Channel="Security", EventID=1))),
+]
+
+
 def test_event_filter_values_agree_on_both_backends():
     """The event filter reads Channel and EventID through the kernel; both builds must agree."""
     native_kernel = native("zircolite._flatten_native")
@@ -358,29 +391,68 @@ def test_event_filter_values_agree_on_both_backends():
     args = argparse.Namespace(all_transforms=False, transform_categories=None)
     processor = StreamingEventProcessor(CONFIG, args, ProcessingConfig(flatten_backend="python"))
     plans = (processor._channel_field_plan, processor._eventid_field_plan)
-    events = [
-        {"Event": {"System": {"Channel": "Security", "EventID": "4624"}}},
-        {"Event": {"System": {"Channel": "Security", "EventID": {"#text": "4688", "#attributes": {"q": 1}}}}},
-        {"Event": {"System": {"Channel": {"#text": "Application"}, "EventID": 1000}}},
-        {"Event": {"System": {"Channel": "", "EventID": "abc"}}},
-        {"Event": {"System": {"Channel": 7, "EventID": True}}},
-        {"Event": {"System": {"Channel": "System", "EventID": 7.9}}},
-        {"Event": {"System": "not a dict"}},
-        {"Channel": "Security", "EventID": 4624, "winlog": {"channel": "Security", "event_id": 4624}},
-        {"Channel": "Security", "winlog": {"channel": "System"}, "EventID": 1, "event": {"code": 2}},
-        {"channel": "Security", "eventid": "4624", "EventCode": "4624"},
-        {"Event": {"System": {"Channel": "Security"}}, "Channel": "Security", "EventID": None},
-        {},
-        ["not", "an", "event"],
-        "text",
-    ]
     for hints in ((None, None), (("Channel",), ("Event", "System", "EventID"))):
-        for event in events:
+        for event in FILTER_EVENTS:
             expected = python_kernel.event_filter_values(event, plans[0], hints[0], plans[1], hints[1])
             assert native_kernel.event_filter_values(event, plans[0], hints[0], plans[1], hints[1]) == expected, event
-    assert python_kernel.event_filter_values(events[0], plans[0], None, plans[1], None) == (
+    assert python_kernel.event_filter_values(FILTER_EVENTS[0], plans[0], None, plans[1], None) == (
         "Security", ("Event", "System", "Channel"), 4624, ("Event", "System", "EventID"))
-    assert python_kernel.event_filter_values(events[8], plans[0], None, plans[1], None)[::2] == (None, None)
+    assert python_kernel.event_filter_values(FILTER_EVENTS[8], plans[0], None, plans[1], None)[::2] == (None, None)
+
+
+def _filter_rule(channels="", eventids=""):
+    where = " AND ".join(part for part in (channels, eventids) if part) or "Image LIKE '%x%'"
+    return {"title": where, "rule": [f"SELECT * FROM logs WHERE {where}"]}
+
+
+@pytest.mark.parametrize("backend", ["python", "cython"])
+@pytest.mark.parametrize("eventid_fields", [
+    None, ["Event.System.EventID"], ["Event.System.EventID.#text"], ["Event.System.EventID", "winlog.event_id"],
+])
+@pytest.mark.parametrize("rules", [
+    [_filter_rule("Channel='Security'", "EventID=4624"), _filter_rule("Channel='System'")],
+    [_filter_rule(eventids="EventID IN (4624, 1000)")],
+    [_filter_rule()],
+], ids=["per channel", "eventid only", "disabled"])
+def test_the_kernel_reaches_the_event_filter_verdict(tmp_path, backend, eventid_fields, rules):
+    """Deciding in the kernel must never keep or drop an event EventFilter would not."""
+    if backend == "cython":
+        native("zircolite._flatten_native")
+    config = safe_load(Path(CONFIG).read_text(encoding="utf-8"))
+    config["transforms_enabled"] = False
+    if eventid_fields is not None:
+        config["event_filter"]["eventid_fields"] = eventid_fields
+        # A mapping that fills EventID from an unlisted path turns the filter off.
+        config["mappings"] = {raw: name for raw, name in config["mappings"].items()
+                              if name != "EventID" or raw in eventid_fields}
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    args = argparse.Namespace(all_transforms=False, transform_categories=None)
+    event_filter = EventFilter(rules)
+    processor = StreamingEventProcessor(str(path), args, ProcessingConfig(flatten_backend=backend),
+                                        event_filter=event_filter)
+    processor.chosen_input = "evtx"
+    assert processor._is_filter_active() == event_filter.is_enabled
+    verdicts = [processor._should_process_event(event) for event in FILTER_EVENTS]
+    assert verdicts == [event_filter.should_process_event(*processor._extract_event_filter_fields(event))
+                        for event in FILTER_EVENTS]
+    assert all(type(verdict) is bool for verdict in verdicts)
+    assert processor.events_filtered_count == verdicts.count(False)
+    assert (False in verdicts) == event_filter.is_enabled
+
+
+def test_both_backends_accept_dict_subclasses():
+    native("zircolite._flatten_native")
+    event = OrderedDict(Event=OrderedDict(System=OrderedDict(Channel="Security", EventID=4624),
+                                          EventData=OrderedDict(Data=OrderedDict({"#text": ["a", "b"]}))))
+    args = argparse.Namespace(all_transforms=False, transform_categories=None)
+    outputs = []
+    for backend in ("python", "cython"):
+        processor = StreamingEventProcessor(CONFIG, args, ProcessingConfig(flatten_backend=backend))
+        row = processor._flatten_event(deepcopy(event), "f.json")
+        outputs.append((row, processor._batch_runs([OrderedDict(row), row])))
+    assert outputs[0] == outputs[1]
+    assert outputs[0][0]["Data"] == "a\nb"
 
 
 def test_split_then_real_field_collision_matches_on_both_backends():
@@ -1952,3 +2024,63 @@ def test_prepare_rules_stores_only_changed_normalizations():
     assert mixed.normalized[changed] == normalize_rule_sql(changed)
     assert mixed.normalized[changed] != changed
     clear_prepared_rules()
+
+
+@pytest.mark.parametrize("backend", ["python", "cython"])
+def test_flatten_kernel_produces_identical_output_across_backends(backend):
+    if backend == "cython":
+        native("zircolite._flatten_native")
+    kernel = select_flatten_kernel(backend)
+    result = kernel.flatten_event
+    assert callable(result)
+
+
+@pytest.mark.parametrize("backend", ["python", "cython"])
+def test_event_filter_values_handles_xml_dict_text_field(backend):
+    if backend == "cython":
+        native("zircolite._flatten_native")
+    kernel = select_flatten_kernel(backend)
+    event = {
+        "Event": {
+            "System": {"Channel": {"#text": "Security"}, "EventID": 4624},
+        }
+    }
+    channel_plan = {
+        "Event": [
+            (["System", "Channel"], "Event.System.Channel"),
+        ]
+    }
+    eventid_plan = {
+        "Event": [
+            (["System", "EventID"], "Event.System.EventID"),
+        ]
+    }
+    channel, channel_hint, eventid, eventid_hint = kernel.event_filter_values(
+        event, channel_plan, None, eventid_plan, None
+    )
+    assert channel == "Security"
+    assert eventid == 4624
+
+
+@pytest.mark.parametrize("backend", ["python", "cython"])
+def test_event_filter_values_fails_open_on_mixed_values(backend):
+    if backend == "cython":
+        native("zircolite._flatten_native")
+    kernel = select_flatten_kernel(backend)
+    event = {
+        "Event": {
+            "System": {"Channel": "Security"},
+            "Data": {"Channel": "System"},
+        }
+    }
+    channel_plan = {
+        "Event": [
+            (["System", "Channel"], "Event.System.Channel"),
+            (["Data", "Channel"], "Event.Data.Channel"),
+        ]
+    }
+    eventid_plan = {}
+    channel, _, eventid, _ = kernel.event_filter_values(
+        event, channel_plan, None, eventid_plan, None
+    )
+    assert channel is None

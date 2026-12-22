@@ -2,6 +2,10 @@
 
 The Python module is the reference implementation. Both builds use the same
 scalar rules and keep transforms in the existing RestrictedPython sandbox.
+
+Annotations are C types in the compiled build, which takes no subclass for them.
+Only containers this package makes carry one; whatever comes from an event is
+``Any``, or a reader's OrderedDict would fail in one build and not the other.
 """
 
 from typing import Any
@@ -18,7 +22,7 @@ from .utils import (
 _MAX_PATH_TRIE_ENTRIES = 10000
 
 
-def batch_runs(batch: list[dict]) -> tuple[frozenset[str], list[tuple[frozenset[str], list[dict]]]]:
+def batch_runs(batch: list[Any]) -> tuple[frozenset[str], list[tuple[frozenset[str], list[Any]]]]:
     """Discover the schema and consecutive runs of like fields together.
 
     The nonempty batch is already bounded. Its order determines both row IDs
@@ -78,7 +82,7 @@ def join_unnamed_event_data(event_dict: Any) -> None:
 def _process_leaf(
     self,
     cached: Any,
-    last_part: str,
+    last_part: Any,
     obj: Any,
     json_line: dict[str, Any],
     split_fields: dict[str, Any] | None,
@@ -213,7 +217,7 @@ def _process_leaf(
     return split_fields
 
 
-def flatten_event(self, event_dict: dict, filename: str) -> dict | None:
+def flatten_event(self, event_dict: Any, filename: str) -> dict | None:
     """
     Flatten a single event dictionary and track discovered fields.
     Returns flattened dict or None if filtered out.
@@ -265,7 +269,9 @@ def flatten_event(self, event_dict: dict, filename: str) -> dict | None:
     # and is stored here rather than through a call. The fifth slot remembers
     # that schema and real-field bookkeeping already ran for that trie entry.
     # Only dicts are ever pushed, so every popped node is one.
-    stack: list[tuple[dict[str, Any], dict, str]] = [(event_dict, trie, "")]
+    node: dict
+    entry: list | None
+    stack: list[tuple[Any, dict, str]] = [(event_dict, trie, "")]
     while stack:
         obj, node, raw_path = stack.pop()
         for k, v in obj.items():
@@ -459,7 +465,46 @@ def event_filter_values(event_dict: Any, channel_plan: dict, channel_hint: Any,
     return channel, channel_hint, eventid, eventid_hint
 
 
-def _filter_value(event_dict: dict, field_plan: dict, hint: Any, eventid: bool) -> tuple:
+def event_is_wanted(event_dict: Any, evtx_paths: bool, channel_plan: dict, eventid_plan: dict,
+                    bounds: tuple) -> bool:
+    """``EventFilter.should_process_event`` for a raw event, read and decided in one call.
+
+    ``bounds`` is ``EventFilter.bounds``. ``evtx_paths`` says that below
+    ``Event`` only the usual ``System`` paths are configured, so an event with
+    no other top-level key can be read there directly. Anything but a plain
+    Channel and EventID takes the general reader.
+    """
+    channel: Any = None
+    eventid: Any = None
+    if evtx_paths and type(event_dict) is dict and len(event_dict) == 1:
+        event = event_dict.get("Event")
+        system = event.get("System") if type(event) is dict else None
+        if type(system) is dict:
+            channel = system.get("Channel")
+            eventid = system.get("EventID")
+            if type(eventid) is dict:
+                eventid = eventid.get("#text")
+            if type(eventid) is str:
+                try:
+                    eventid = int(eventid)
+                except ValueError:
+                    eventid = None
+    if type(channel) is not str or not channel or type(eventid) is not int:
+        channel, _, eventid, _ = event_filter_values(event_dict, channel_plan, None, eventid_plan, None)
+    channels, eventids = bounds
+    if channels:
+        if channel is None:
+            return True
+        allowed = channels.get(channel)
+        if allowed is None:
+            allowed = channels.get(channel.lower())
+            if allowed is None:
+                return False
+        return allowed is True or eventid is None or eventid in allowed
+    return eventids is None or eventid is None or eventid in eventids
+
+
+def _filter_value(event_dict: Any, field_plan: dict, hint: Any, eventid: bool) -> tuple:
     """A value read from every configured path, failing open.
 
     ``field_plan`` holds the configured paths grouped by top-level key. The

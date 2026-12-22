@@ -33,7 +33,8 @@ def native_kernel() -> list[Extension]:
     extensions = cythonize(
         [Extension("zircolite._flatten_native", [str(staged)])],
         build_dir=str(STAGING / "c"),
-        compiler_directives={"language_level": 3, "annotation_typing": False},
+        # The kernel's annotations name exact types for the containers it makes.
+        compiler_directives={"language_level": 3, "annotation_typing": True},
     )
     # Without a C compiler the install still succeeds and Zircolite runs the same
     # code as Python. CI, the Docker image and the release binaries set

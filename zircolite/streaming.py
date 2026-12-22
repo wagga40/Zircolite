@@ -796,12 +796,14 @@ class StreamingEventProcessor:
         "_db_columns",
         "_detected_time_field",
         "_event_filter_config_enabled",
+        "_event_is_wanted",
         "_eventid_field_paths",
         "_eventid_field_plan",
         "_eventid_path_hint",
         "_events_filtered_count",
         "_events_time_filtered_count",
         "_evtx_eventid_text_only",
+        "_evtx_filter_paths",
         "_evtx_progress_path",
         "_evtx_struct_filter_eligible",
         "_failed_splits",
@@ -940,6 +942,7 @@ class StreamingEventProcessor:
         self._batch_runs = kernel.batch_runs
         self._source_values = kernel.source_values
         self._filter_values = kernel.event_filter_values
+        self._event_is_wanted = kernel.event_is_wanted
         self.archive_password = proc.archive_password
         self.strict_evtx = proc.strict_evtx
         self.evtx_threads = proc.evtx_threads
@@ -1177,6 +1180,8 @@ class StreamingEventProcessor:
             and ev_eid <= {("Event", "System", "EventID"), ("Event", "System", "EventID", "#text")}
         )
         self._evtx_eventid_text_only = ev_eid == {("Event", "System", "EventID", "#text")}
+        # A plain EventID is not one of the configured values when only its #text is.
+        self._evtx_filter_paths = self._evtx_struct_filter_eligible and not self._evtx_eventid_text_only
 
         # Load timestamp detection config (defaults provided by load_field_mappings)
         timestamp = config.get("timestamp_detection", {})
@@ -1426,17 +1431,11 @@ class StreamingEventProcessor:
         # opts in (filter_all_sources), skip filtering for non-Windows inputs
         if not self._filter_all_sources and self.chosen_input in _NON_WINDOWS_INPUTS:
             return True
-
-        channel, self._channel_path_hint, eventid, self._eventid_path_hint = self._filter_values(
-            event_dict, self._channel_field_plan, self._channel_path_hint,
-            self._eventid_field_plan, self._eventid_path_hint,
-        )
-        should_process = self.event_filter.should_process_event(channel, eventid)
-
-        if not should_process:
-            self._events_filtered_count += 1
-
-        return should_process
+        if self._event_is_wanted(event_dict, self._evtx_filter_paths, self._channel_field_plan,
+                                 self._eventid_field_plan, self.event_filter.bounds):
+            return True
+        self._events_filtered_count += 1
+        return False
 
     def _evtx_early_filter_allows(self, raw_data: str | bytes) -> bool | None:
         """Early-filter an EVTX JSON record using a typed msgspec struct.
