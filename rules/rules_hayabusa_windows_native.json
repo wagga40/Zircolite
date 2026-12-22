@@ -2631,7 +2631,7 @@
     "title": "Computer Startup"
   },
   {
-    "author": "Rory Wagner",
+    "author": "Rory Wagner, Zach Mathis (@yamatosecurity)",
     "channel": [
       "Security"
     ],
@@ -3827,6 +3827,48 @@
     "title": "RDS GTW Logon Error"
   },
   {
+    "author": "Zach Mathis (@yamatosecurity), Axon Consulting Services (IIS2heal)",
+    "channel": [
+      "Application"
+    ],
+    "description": "ASP.NET rejected a posted ViewState whose signature didn't match the machine keys (event code 4009). A ViewState signed with valid keys passes verification and leaves no event, so this rule cannot see an attacker who already holds the keys, for example after a NemesIIS (CVE-2026-142748) or IIS2Bleed (CVE-2026-145705) compromise. It does catch ViewState deserialization attempts with wrong or guessed keys, and forged ViewState that is still being sent after the keys were rotated. With the default health monitoring settings ASP.NET logs at most one of these events a minute, so investigate repeated failures alongside the IIS logs. %Data[1]%: Web event code (4009 = ViewState verification failed) %Data[2]%: Reason %Data[18]%: Request URL %Data[26]%: Client IP address %Data[28]%: User agent %Data[29]%: The posted ViewState (base64) %Data[30]%: Referer",
+    "eventid": [
+      1316
+    ],
+    "falsepositives": [
+      "Pages posted back after the application pool's auto-generated keys changed, for example right after a machine key rotation",
+      "Web farms whose servers don't share the same machine key",
+      "Bots or clients replaying old forms"
+    ],
+    "filename": "hayabusa/builtin/Application/App_1316_Low_ASPNET-ViewStateVerificationFailed.yml",
+    "id": "269993da-cc32-4536-b0e0-8a10bdb92c7c",
+    "level": "low",
+    "license": "DRL-1.1",
+    "logsource": {
+      "product": "windows",
+      "service": "application"
+    },
+    "required_fields": [
+      "Channel",
+      "Data",
+      "EventID",
+      "Provider_Name"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE Channel='Application' AND Provider_Name LIKE 'ASP.NET%' ESCAPE '\\' AND EventID=1316 AND Data='4009'"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "test",
+    "tags": [
+      "attack.initial-access",
+      "attack.t1190"
+    ],
+    "title": "ASP.NET ViewState Verification Failed"
+  },
+  {
     "author": "Zach Mathis",
     "channel": [
       "Microsoft-Windows-VHDMP-Operational"
@@ -4078,6 +4120,46 @@
     "status": "stable",
     "tags": [],
     "title": "Possible LOLBIN"
+  },
+  {
+    "author": "Zach Mathis (@yamatosecurity), Axon Consulting Services (IIS2heal)",
+    "channel": [
+      "Application"
+    ],
+    "description": "ASP.NET failed to compile a VB page (Visual Basic compiler error BC3xxxx or BC4xxxx). NemesIIS (CVE-2026-142748) payloads are VB code that ASP.NET compiles, and a malformed payload ends in a VB compilation error. On a server that runs no VB pages, any VB compilation error is worth a look: compare its time with the IIS logs. Errors that carry known NemesIIS strings are covered by the high-level rule instead. The check looks for an uppercase VB error code followed by the compiler message separator. %Data[1]%: Web event code (3005 = unhandled exception, 3007 = compilation error) %Data[17]%: Application pool account %Data[18]%: Exception type %Data[19]%: Exception message (a compilation error names the file and the BCxxxxx error) %Data[20]%: Request URL (decoded) %Data[22]%: Client IP address %Data[23]%: Signed-in user, if any",
+    "eventid": [
+      1310
+    ],
+    "falsepositives": [
+      "Deploying or developing VB pages"
+    ],
+    "filename": "hayabusa/builtin/Application/App_1310_Low_ASPNET-VBCompileError.yml",
+    "id": "7fe6fb6e-3d0e-44e3-aa61-8ae53efa9463",
+    "level": "low",
+    "license": "DRL-1.1",
+    "logsource": {
+      "product": "windows",
+      "service": "application"
+    },
+    "required_fields": [
+      "Channel",
+      "Data",
+      "EventID",
+      "Provider_Name"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (Channel='Application' AND Provider_Name LIKE 'ASP.NET%' ESCAPE '\\' AND EventID=1310 AND Data='3007' AND Data REGEXP '\\bBC[34][0-9]{4}\\s*:') AND (NOT COALESCE((Data REGEXP '(?i)^https?://[^/?#\\s]+/[^?#\\r\\n]*aspnet_webadmin' OR Data REGEXP '(?i)^https?://[^/?#\\s]+/[^\\r\\n]*(?:winsxs[^\\r\\n]*aspnet_webadmin|aspnet_webadmin[^\\r\\n]*winsxs)' OR Data REGEXP '(?i)^https?://[^/?#\\s]+/[^\\r\\n]*(?:shared[+\\s]+sub[+\\s]+new\\b|\\(x\\(a\\)\\)|#const[+\\s]+p=1\\b|#if[+\\s]+p=0\\b)' OR Data REGEXP '(?i)^[a-z]:[\\\\/]windows[\\\\/]winsxs[\\\\/][^\\\\/\\r\\n]*aspnet_webadmin[^\\\\/\\r\\n]*[\\\\/]default\\.aspx\\b'), 0))"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "test",
+    "tags": [
+      "attack.initial-access",
+      "attack.t1190"
+    ],
+    "title": "ASP.NET VB Compilation Error"
   },
   {
     "author": "Zach Mathis",
@@ -4594,7 +4676,7 @@
     "title": "Sysmon Error"
   },
   {
-    "author": "Swachchhanda Shrawan Poudel (Nextron Systems)",
+    "author": "Swachchhanda Shrawan Poudel (Nextron Systems), Zach Mathis (@yamatosecurity)",
     "channel": [
       "Security"
     ],
@@ -4636,7 +4718,7 @@
     "title": "VBC.EXE Spawned by IIS Worker Process"
   },
   {
-    "author": "Andrew Schwartz (@4ndr3w6), Huntress Labs",
+    "author": "Andrew Schwartz (@4ndr3w6), Huntress Labs, Zach Mathis (@yamatosecurity)",
     "channel": [
       "Security"
     ],
@@ -4831,6 +4913,47 @@
       "attack.t1543.003"
     ],
     "title": "Possible Hidden Service Created"
+  },
+  {
+    "author": "Zach Mathis (@yamatosecurity), Axon Consulting Services (IIS2heal)",
+    "channel": [
+      "Application"
+    ],
+    "description": "ASP.NET logged an unhandled exception (event code 3005) for a request carrying NemesIIS (CVE-2026-142748) exploit strings, for example the aspnet_webadmin carrier page, the (X(A)) cookieless token or the VB code the exploit smuggles in. The request reached ASP.NET but failed, for instance on request validation. Check what else the client sent and whether the server is patched. A compilation error for such a request is logged as event 1310 and has its own rule. %Data[1]%: Web event code (3005 = unhandled exception, 3007 = compilation error) %Data[17]%: Application pool account %Data[18]%: Exception type %Data[19]%: Exception message (a compilation error names the file and the BCxxxxx error) %Data[20]%: Request URL (decoded) %Data[22]%: Client IP address %Data[23]%: Signed-in user, if any",
+    "eventid": [
+      1309
+    ],
+    "falsepositives": [
+      "Vulnerability scanners testing for NemesIIS"
+    ],
+    "filename": "hayabusa/builtin/Application/App_1309_Med_ASPNET-UnhandledException-NemesIIS.yml",
+    "id": "17f497d9-0d3f-4197-8346-17dde511ab8c",
+    "level": "medium",
+    "license": "DRL-1.1",
+    "logsource": {
+      "product": "windows",
+      "service": "application"
+    },
+    "required_fields": [
+      "Channel",
+      "Data",
+      "EventID",
+      "Provider_Name"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (Channel='Application' AND Provider_Name LIKE 'ASP.NET%' ESCAPE '\\' AND EventID=1309 AND Data='3005') AND (Data REGEXP '(?i)^https?://[^/?#\\s]+/[^?#\\r\\n]*aspnet_webadmin' OR Data REGEXP '(?i)^https?://[^/?#\\s]+/[^\\r\\n]*(?:winsxs[^\\r\\n]*aspnet_webadmin|aspnet_webadmin[^\\r\\n]*winsxs)' OR Data REGEXP '(?i)^https?://[^/?#\\s]+/[^\\r\\n]*(?:shared[+\\s]+sub[+\\s]+new\\b|\\(x\\(a\\)\\)|#const[+\\s]+p=1\\b|#if[+\\s]+p=0\\b)' OR Data REGEXP '(?i)^[a-z]:[\\\\/]windows[\\\\/]winsxs[\\\\/][^\\\\/\\r\\n]*aspnet_webadmin[^\\\\/\\r\\n]*[\\\\/]default\\.aspx\\b')"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "test",
+    "tags": [
+      "attack.initial-access",
+      "attack.t1190",
+      "cve.2026-142748"
+    ],
+    "title": "ASP.NET Unhandled Exception From NemesIIS Exploit Request"
   },
   {
     "author": "Zach Mathis",
@@ -5480,16 +5603,17 @@
     "title": "File Deleted (Sysmon Alert)"
   },
   {
-    "author": "Andrew Schwartz (@4ndr3w6), Huntress Labs",
+    "author": "Andrew Schwartz (@4ndr3w6), Huntress Labs, Zach Mathis (@yamatosecurity)",
     "channel": [
       "Security"
     ],
-    "description": "Detects command-line and scripting utilities reading or enumerating ASP.NET registry locations that store auto-generated machine keys. This behavior was observed during NemesIIS (CVE-2026-142748) post-exploitation but may follow other successful IIS code-execution paths.",
+    "description": "Detects command-line and scripting utilities reading or enumerating ASP.NET registry locations that store auto-generated machine keys. This behavior was observed during NemesIIS (CVE-2026-142748) post-exploitation but may follow other successful IIS code-execution paths. ASP.NET keeps the keys of an application pool under HKLM\\SOFTWARE\\Microsoft\\ASP.NET\\<version>\\AutoGenKeys\\<pool SID>, or in the pool account's own profile (HKU\\<SID>\\Software\\Microsoft\\ASP.NET\\<version>) when the pool loads its user profile (loadUserProfile=true).",
     "eventid": [
       4663
     ],
     "falsepositives": [
-      "An administrator or authorized diagnostic tool inspecting ASP.NET machine-key configuration"
+      "An administrator or authorized diagnostic tool inspecting ASP.NET machine-key configuration",
+      "WELA checking an application pool profile for machine keys (one PowerShell read per run, by an administrator)"
     ],
     "filename": "hayabusa/temp/builtin/win_security_aspnet_autogenkeys_registry_access.yml",
     "id": "8a02565f-8de3-49f1-a0cf-9e10a797632e",
@@ -5509,7 +5633,7 @@
     ],
     "result_type": "event",
     "rule": [
-      "SELECT * FROM logs WHERE Channel='Security' AND (EventID=4663 AND ObjectType='Key' AND (AccessList LIKE '%\\%\\%4432%' ESCAPE '\\' OR AccessList LIKE '%\\%\\%4435%' ESCAPE '\\') AND (ProcessName LIKE '%\\\\powershell.exe' ESCAPE '\\' OR ProcessName LIKE '%\\\\pwsh.exe' ESCAPE '\\' OR ProcessName LIKE '%\\\\reg.exe' ESCAPE '\\') AND (ObjectName LIKE '%\\\\Microsoft\\\\ASP.NET\\\\%' ESCAPE '\\' AND ObjectName LIKE '%AutoGenKey%' ESCAPE '\\'))"
+      "SELECT * FROM logs WHERE Channel='Security' AND (EventID=4663 AND ObjectType='Key' AND (AccessList LIKE '%\\%\\%4432%' ESCAPE '\\' OR AccessList LIKE '%\\%\\%4435%' ESCAPE '\\') AND (ProcessName LIKE '%\\\\powershell.exe' ESCAPE '\\' OR ProcessName LIKE '%\\\\pwsh.exe' ESCAPE '\\' OR ProcessName LIKE '%\\\\reg.exe' ESCAPE '\\')) AND (((ObjectName LIKE '\\\\REGISTRY\\\\MACHINE\\\\%' ESCAPE '\\' OR ObjectName LIKE 'HKLM\\\\%' ESCAPE '\\' OR ObjectName LIKE 'HKEY\\_LOCAL\\_MACHINE\\\\%' ESCAPE '\\') AND (ObjectName LIKE '%\\\\Microsoft\\\\ASP.NET\\\\%' ESCAPE '\\' AND ObjectName LIKE '%AutoGenKey%' ESCAPE '\\')) OR ObjectName REGEXP '(?i)^\\\\REGISTRY\\\\USER\\\\S-1-(?:5|12-1)(?:-[0-9]+)+\\\\Software\\\\Microsoft\\\\ASP\\.NET\\\\v?[0-9]+(?:\\.[0-9]+){2,3}$')"
     ],
     "schema_version": 2,
     "source": "hayabusa",
@@ -5963,7 +6087,7 @@
     "title": "Driver Loaded (Expired/Revoked Cert)"
   },
   {
-    "author": "Swachchhanda Shrawan Poudel (Nextron Systems)",
+    "author": "Swachchhanda Shrawan Poudel (Nextron Systems), Zach Mathis (@yamatosecurity)",
     "channel": [
       "Microsoft-Windows-Sysmon/Operational"
     ],
@@ -6348,7 +6472,7 @@
     "title": "Driver Loaded (Invalid Signature)"
   },
   {
-    "author": "David Ramos Parihuaman",
+    "author": "David Ramos Parihuaman, Zach Mathis (@yamatosecurity)",
     "channel": [
       "Microsoft-Windows-Sysmon/Operational"
     ],
@@ -6392,7 +6516,7 @@
     "title": "Potential NemesIIS CVE-2026-142748 Exploitation Indicators"
   },
   {
-    "author": "Andrew Schwartz (@4ndr3w6), Huntress Labs",
+    "author": "Andrew Schwartz (@4ndr3w6), Huntress Labs, Zach Mathis (@yamatosecurity)",
     "channel": [
       "Security"
     ],
@@ -6438,7 +6562,7 @@
     "title": "ASP.NET Machine Key Discovery From IIS Worker Process"
   },
   {
-    "author": "Andrew Schwartz (@4ndr3w6), Huntress Labs",
+    "author": "Andrew Schwartz (@4ndr3w6), Huntress Labs, Zach Mathis (@yamatosecurity)",
     "channel": [
       "Microsoft-Windows-Sysmon/Operational"
     ],
@@ -6746,6 +6870,47 @@
     "title": "File Shredding Tool Blocked"
   },
   {
+    "author": "Zach Mathis (@yamatosecurity), Axon Consulting Services (IIS2heal)",
+    "channel": [
+      "Application"
+    ],
+    "description": "ASP.NET logged a compilation error (event code 3007) while compiling the legacy ASP.NET Web Administration page (aspnet_webadmin) or for a request carrying NemesIIS (CVE-2026-142748) exploit strings. NemesIIS smuggles VB code into a page that ASP.NET compiles, and public exploits use the WinSxS aspnet_webadmin default.aspx as the carrier, so this error means the request reached the compiler. A payload that compiled cleanly leaves no event, so also check the IIS logs, process creation and the other NemesIIS rules. Compilation errors are event 1310; unhandled exceptions are 1309. %Data[1]%: Web event code (3005 = unhandled exception, 3007 = compilation error) %Data[17]%: Application pool account %Data[18]%: Exception type %Data[19]%: Exception message (a compilation error names the file and the BCxxxxx error) %Data[20]%: Request URL (decoded) %Data[22]%: Client IP address %Data[23]%: Signed-in user, if any",
+    "eventid": [
+      1310
+    ],
+    "falsepositives": [
+      "A vulnerability scanner testing for NemesIIS. The error still shows that its request reached the compiler, so confirm that the server is patched."
+    ],
+    "filename": "hayabusa/builtin/Application/App_1310_High_ASPNET-CompileError-NemesIIS.yml",
+    "id": "8b45a14b-50ad-4697-89de-e996b9b4eeb7",
+    "level": "high",
+    "license": "DRL-1.1",
+    "logsource": {
+      "product": "windows",
+      "service": "application"
+    },
+    "required_fields": [
+      "Channel",
+      "Data",
+      "EventID",
+      "Provider_Name"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (Channel='Application' AND Provider_Name LIKE 'ASP.NET%' ESCAPE '\\' AND EventID=1310 AND Data='3007') AND (Data REGEXP '(?i)^https?://[^/?#\\s]+/[^?#\\r\\n]*aspnet_webadmin' OR Data REGEXP '(?i)^https?://[^/?#\\s]+/[^\\r\\n]*(?:winsxs[^\\r\\n]*aspnet_webadmin|aspnet_webadmin[^\\r\\n]*winsxs)' OR Data REGEXP '(?i)^https?://[^/?#\\s]+/[^\\r\\n]*(?:shared[+\\s]+sub[+\\s]+new\\b|\\(x\\(a\\)\\)|#const[+\\s]+p=1\\b|#if[+\\s]+p=0\\b)' OR Data REGEXP '(?i)^[a-z]:[\\\\/]windows[\\\\/]winsxs[\\\\/][^\\\\/\\r\\n]*aspnet_webadmin[^\\\\/\\r\\n]*[\\\\/]default\\.aspx\\b')"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "test",
+    "tags": [
+      "attack.initial-access",
+      "attack.t1190",
+      "cve.2026-142748"
+    ],
+    "title": "ASP.NET Compilation Error From NemesIIS Exploit Request"
+  },
+  {
     "author": "Zach Mathis",
     "channel": [
       "Microsoft-Windows-Sysmon/Operational"
@@ -6782,6 +6947,47 @@
       "attack.defense-evasion"
     ],
     "title": "Proc Exec (Non-Exe Filetype)"
+  },
+  {
+    "author": "Zach Mathis (@yamatosecurity)",
+    "channel": [
+      "Application"
+    ],
+    "description": "ASP.NET logged an aborted request (web event code 3001). A single URL path contains a Visual Basic compiler directive followed by script shell object creation markers associated with NemesIIS (CVE-2026-142748). Check the IIS request log and worker process children to determine whether code ran. %Data[1]%: Web event code %Data[17]%: Application pool account %Data[18]%: Exception type %Data[22]%: Client IP address",
+    "eventid": [
+      1309
+    ],
+    "falsepositives": [
+      "Authorized vulnerability testing"
+    ],
+    "filename": "hayabusa/builtin/Application/App_1309_High_ASPNET-NemesIIS-AbortedRequest.yml",
+    "id": "a3d88370-012b-45cb-8539-a7bca08a29b0",
+    "level": "high",
+    "license": "DRL-1.1",
+    "logsource": {
+      "product": "windows",
+      "service": "application"
+    },
+    "required_fields": [
+      "Channel",
+      "Data",
+      "EventID",
+      "Provider_Name"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (Channel='Application' AND Provider_Name LIKE 'ASP.NET%' ESCAPE '\\' AND EventID=1309 AND Data='3001') AND Data REGEXP '(?i)^https?://[^/?#\\s]+/[^?\\r\\n]*#end(?:[+\\s]|%20)+externalsource\\b[^?\\r\\n]*\\bcreateobject\\s*\\([^?\\r\\n]*\\bwscript\\.shell\\b'"
+    ],
+    "schema_version": 2,
+    "source": "hayabusa",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.initial-access",
+      "attack.t1190",
+      "cve.2026-142748"
+    ],
+    "title": "ASP.NET Aborted Request With NemesIIS Compilation and Shell Indicators"
   },
   {
     "author": "Zach Mathis",
@@ -6896,7 +7102,7 @@
     "title": "Log Cleared"
   },
   {
-    "author": "David Ramos Parihuaman",
+    "author": "David Ramos Parihuaman, Zach Mathis (@yamatosecurity)",
     "channel": [
       "Security"
     ],
