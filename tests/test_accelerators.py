@@ -1652,7 +1652,8 @@ def test_the_candidates_of_a_rule_are_looked_up_once(tmp_path, monkeypatch):
                         for word in ("needle", "absent", "thread")]
         core.execute_ruleset(str(tmp_path / "unused.json"), keep_results=True, disable_progress=True)
         assert [r["title"] for r in core.full_results] == ["needle", "thread"]
-    assert evaluated == ["needle", "absent", "thread"]
+    # The index answers for "absent" without reading its candidates.
+    assert evaluated == ["needle", "thread"]
 
 
 def test_a_filter_that_fails_mid_run_leaves_every_rule_to_sqlite(tmp_path, monkeypatch):
@@ -1671,6 +1672,33 @@ def test_a_filter_that_fails_mid_run_leaves_every_rule_to_sqlite(tmp_path, monke
         core.execute_ruleset(str(tmp_path / "unused.json"), keep_results=True, disable_progress=True)
         assert [r["title"] for r in core.full_results] == ["needle"]
         assert "no room" in core.metrics.data["prefilter"][0]["reason"]
+
+
+def test_a_filter_switched_off_mid_run_settles_no_further_rule(tmp_path, monkeypatch):
+    native("ahocorasick")
+    native("pyroaring")
+
+    def failing(self, *args, **kwargs):
+        raise MemoryError("no room")
+
+    rules = [_rule(word, f"SELECT * FROM logs WHERE text LIKE '%{word}%'") for word in ("absent", "needle", "missing")]
+    with closing(ZircoliteCore(CONFIG, ProcessingConfig(rule_prefilter="literal", no_output=True))) as core:
+        core.create_db("text TEXT")
+        core.insert_data_to_db([{"text": "a needle"}, *[{"text": "quiet"} for _ in range(30)]])
+        core.ruleset = rules
+        monkeypatch.setattr(LiteralPrefilter, "rewrite_bound", failing)
+        assert _executed_rules(core, tmp_path, monkeypatch) == ["needle", "missing"]
+        assert [r["title"] for r in core.full_results] == ["needle"]
+
+
+def test_a_closed_index_settles_nothing():
+    """The core closes one whose events changed under it, and goes on asking."""
+    absent = "SELECT * FROM logs WHERE text LIKE '%absent-needle%'"
+    with closing(_table("text TEXT")) as conn:
+        index = LiteralPrefilter(conn, [{"rule": [absent]}])
+        assert index.settles([absent]) and index.excludes([absent])
+        index.close()
+        assert not index.settles([absent]) and not index.excludes([absent])
 
 
 def test_a_broken_regex_is_reported_even_without_candidates(tmp_path):
@@ -1762,6 +1790,84 @@ def test_random_literal_candidates_match_sqlite_across_budgets():
             with closing(LiteralPrefilter(conn, [{"rule": queries}], max_postings=limit)) as index:
                 for sql in queries:
                     assert Counter(conn.execute(index.rewrite(sql))) == Counter(conn.execute(sql)), sql
+
+
+def _settled(index, queries):
+    """The statements ``index`` settles, each checked against its candidates."""
+    settled = [sql for sql in queries if index.settles([sql])]
+    for sql in settled:
+        candidates = index._candidates(index.plans[index._statements[sql]])
+        assert candidates is not None and not candidates, sql
+        assert index.connection.execute(sql).fetchall() == [], sql
+    return settled
+
+
+def test_random_statements_settled_at_once_match_nothing():
+    rng = random.Random(41)  # noqa: S311 -- reproducible test inputs
+    words = [f"needle{i:02}" for i in range(24)]
+    atoms = [f"{column} LIKE '%{word}%'" for column in ("text", "other", "num") for word in words]
+    atoms += [f"text = '{word}'" for word in words]
+    atoms += ["(" + " OR ".join(f"text LIKE '%{word}%'" for word in words[start:start + 18]) + ")" for start in (0, 6)]
+    atoms += ["Channel = 'Security'", "Channel = 'System'", "text IS NULL", "NOT text LIKE '%needle01%'"]
+
+    def expression(depth):
+        if not depth or rng.randrange(4) == 0:
+            return rng.choice(atoms)
+        return f"({expression(depth - 1)} {rng.choice(['AND', 'AND', 'OR'])} {expression(depth - 1)})"
+
+    totals = Counter()
+    for case in range(60):
+        held = rng.sample(words, 4)
+        # A value no scan can read as text leaves its row possible for every literal.
+        values = [None, "quiet", *held, *([b"needle00"] if case % 3 == 0 else [])]
+        channels = ["Security"] if case % 2 else ["Security", "System"]
+        with closing(_table("Channel TEXT COLLATE NOCASE, EventID INTEGER, text TEXT COLLATE NOCASE, "
+                            "other TEXT COLLATE NOCASE, num NUMERIC", rows=())) as conn:
+            rows = [(rng.choice(channels), 1, rng.choice(values), rng.choice(values), rng.choice([None, 5, *held]))
+                    for _ in range(40)]
+            conn.executemany("INSERT INTO logs(Channel, EventID, text, other, num) VALUES (?, ?, ?, ?, ?)", rows)
+            queries = list(dict.fromkeys("SELECT * FROM logs WHERE " + expression(3) for _ in range(60)))
+            limits = rng.choice([{}, {"max_postings": 70}, {"max_pattern_chars": 450}])
+            with closing(LiteralPrefilter(conn, [{"rule": queries}], census=Counter(row[:2] for row in rows),
+                                          **limits)) as index:
+                settled = _settled(index, queries)
+                totals[bool(limits), bool(case % 2)] += len(settled)
+                if settled:
+                    assert index.settles(settled)
+                    assert not index.settles([*settled, "SELECT * FROM logs"])
+    assert all(totals[kind] > 20 for kind in ((False, False), (False, True), (True, False), (True, True))), totals
+
+
+def test_most_shipped_rules_are_settled_at_once():
+    native("ahocorasick")
+    native("pyroaring")
+    rules = json.loads((ROOT / "rules" / "rules_windows_merged.json").read_text(encoding="utf-8"))
+    names = {column.lower(): column for rule in rules for query in rule.get("rule", []) if isinstance(query, str)
+             for column in column_refs(query)}
+    declared = ", ".join(f'"{name}" TEXT COLLATE NOCASE' for low, name in names.items() if low != "row_id")
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
+        conn.create_function("regexp", 2, lambda pattern, value: 0)
+        conn.execute(f"CREATE TABLE logs(row_id INTEGER PRIMARY KEY, {declared})")
+        conn.executemany("INSERT INTO logs(Channel, EventID, Image, CommandLine) VALUES (?, ?, ?, ?)",
+                         [("Security", "4688", r"C:\Windows\System32\cmd.exe", "cmd.exe /c whoami")] * 20)
+        with closing(LiteralPrefilter(conn, rules)) as index:
+            queries = list(index._statements)
+            excluded = [sql for sql in queries if index.excludes([sql])]
+            settled = _settled(index, queries)
+    assert set(settled) <= set(excluded)
+    assert len(settled) > 0.85 * len(excluded) > 2000
+
+
+def test_a_statement_with_a_regex_is_never_settled_at_once():
+    """Whoever runs the rule still has to report a pattern that does not compile."""
+    plain = "SELECT * FROM logs WHERE text LIKE '%absent-needle%'"
+    regex = plain + " AND text REGEXP 'a+'"
+    with closing(_table("text TEXT")) as conn:
+        conn.create_function("regexp", 2, lambda pattern, value: 0)
+        with closing(LiteralPrefilter(conn, [{"rule": [plain, regex]}])) as index:
+            assert index.settles([plain])
+            assert not index.settles([regex]) and not index.settles([plain, regex])
+            assert index.excludes([plain, regex])
 
 
 def test_grouped_scan_only_reads_fields_used_on_that_source():

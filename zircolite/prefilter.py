@@ -677,6 +677,25 @@ def _collect_patterns(expression: Any, patterns: dict[str, set[str]]) -> None:
             _collect_patterns(node, patterns)
 
 
+def _necessary(expression: Any) -> frozenset[tuple[str, str]]:
+    """Fields and literals of which every row matching ``expression`` holds at least one.
+
+    Of an AND one side is enough: the one rows are least likely to hold,
+    taken to be the one whose shortest literal is longest. Nearly every row
+    holds a channel some rule names.
+    """
+    kind, value = expression
+    if kind == "literal":
+        return frozenset((value,))
+    if kind == "any":
+        return value[1]
+    sides = [_necessary(node) for node in value]
+    if kind == "or":
+        return frozenset().union(*sides)
+    return max(sides, key=lambda side: (all(column != "channel" for column, _ in side),
+                                        min(len(literal) for _, literal in side)))
+
+
 def _bind_equalities(expression: Any, text_columns: set[str]) -> Any:
     """Use equality's necessary substring only where SQLite compares text.
 
@@ -723,6 +742,11 @@ class _Bound(NamedTuple):
     columns: frozenset[str]
     # The columns the plan's literals are looked for in, each with its literals.
     literals: tuple[tuple[str, tuple[str, ...]], ...]
+    # Those columns alone.
+    searched: frozenset[str]
+    # A row holding none of these cannot match. None for a statement with a
+    # REGEXP: whoever runs the rule reports a pattern that does not compile.
+    necessary: frozenset[tuple[str, str]] | None
 
 
 # A worker meets the same statements on every file or slice it is handed, so
@@ -789,7 +813,9 @@ def _binding(plan: LiteralPlan, text_columns: set[str],
         patterns: dict[str, set[str]] = defaultdict(set)
         _collect_patterns(expression, patterns)
         literals = tuple(_shared((column, tuple(sorted(found)))) for column, found in patterns.items())
-        bound = _Bound(bound_plan, _shared(_folded_columns(plan.sql)), literals)
+        necessary = None if scan_query(plan.sql).regex_patterns else _shared(_necessary(expression))
+        bound = _Bound(bound_plan, _shared(_folded_columns(plan.sql)), literals,
+                       _shared(frozenset(patterns)), necessary)
     _BINDINGS[key] = bound
     return bound
 
@@ -1048,6 +1074,8 @@ class LiteralPrefilter:
         self._projections: dict[Any, str | None] = {}
         self._constant_channel: str | None = None
         self._empty_bitmap: Any = None
+        # Statements as written that no event can match, by one lookup for them all.
+        self._settled: set[str] = set()
         # Plan SQL -> candidates, for the rule ``excludes`` was last asked about.
         self._read: dict[str, Any] = {}
         self.reason = None
@@ -1063,9 +1091,7 @@ class LiteralPrefilter:
             self._build(rules, max_postings, max_pattern_chars, automatic, max_cache_bytes, sources_by_shape)
         except (sqlite3.Error, ValueError, TypeError, OverflowError, MemoryError, RecursionError) as exc:
             self.reason = str(exc)
-            self.plans.clear()
-            self.postings.clear()
-            self.uncertain.clear()
+            self.close()
 
     def _scan_groups(self, selected: tuple[str, ...], sources_by_shape: dict[frozenset[str], set[tuple]] | None,
                      demands: dict[Any, set[str]],
@@ -1157,6 +1183,9 @@ class LiteralPrefilter:
         here = frozenset(known)
         bound_here: set[tuple[str, frozenset[str]]] = set()
         demands: dict[Any, set[str]] = defaultdict(set)
+        bounds: dict[str, _Bound] = {}
+        # Many statements look for the same literals, so they are merged once.
+        wanted: set[tuple[str, tuple[str, ...]]] = set()
         for query in queries:
             text = normalized.get(query) or normalize_rule_sql(query)
             plan = _plan_for(text)
@@ -1171,7 +1200,7 @@ class LiteralPrefilter:
             if bound is None:
                 continue
             complete = bound.columns <= here
-            if not complete and not all(column in here for column, _ in bound.literals):
+            if not complete and not bound.searched <= here:
                 continue
             # A check that passed on another database stands for one here when
             # every column the statement names exists: it compiles the same.
@@ -1180,19 +1209,22 @@ class LiteralPrefilter:
                 continue
             if runnable is not plan:
                 bound = _binding(runnable, text_columns, bound_here)
-                if bound is None or not all(column in here for column, _ in bound.literals):
+                if bound is None or not bound.searched <= here:
                     continue
             plan = bound.plan
             self.plans[plan.sql] = plan
             self._statements[query] = plan.sql
-            for column, wanted in bound.literals:
-                patterns[column].update(wanted)
+            bounds[plan.sql] = bound
+            wanted.update(bound.literals)
             if sources_by_shape and self.census and len(self.census) <= 128:
-                demands[census_bounds(plan.sql)].update(column for column, _ in bound.literals)
+                demands[census_bounds(plan.sql)].update(bound.searched)
+        for column, group in wanted:
+            patterns[column].update(group)
         for stale in _BINDINGS.keys() - bound_here:
             # Thread workers share the memo; another may have dropped it.
             _BINDINGS.pop(stale, None)
         self.eligible_queries = len(self.plans)
+        channel_literals: set[str] = set()
         if max_postings is None:
             max_postings = _posting_budget(self.total_rows)
         if automatic and len(self.plans) < AUTO_MIN_QUERIES:
@@ -1207,7 +1239,7 @@ class LiteralPrefilter:
                 if isinstance(only_channel, str) and only_channel.isascii() and "\x00" not in only_channel:
                     self._constant_channel = only_channel.lower()
                     self._empty_bitmap = self.bitmap_factory()
-                    patterns.pop("channel", None)
+                    channel_literals = patterns.pop("channel", channel_literals)
         # A bitmap per literal would allocate thousands of empty ones per
         # database. Only the scan creates postings, on the first hit.
         automata = {}
@@ -1338,6 +1370,17 @@ class LiteralPrefilter:
             for column, scan in scans.items():
                 for literal, rows in scan.postings.items():
                     postings[(column, literal)] = rows
+            # What some event holds, or may hold: a field over budget says
+            # nothing of its literals, nor does a value that is not text.
+            held = set(postings)
+            for column, literals in patterns.items():
+                if column not in self.uncertain or self.uncertain[column]:
+                    held.update((column, literal) for literal in literals)
+            only = self._constant_channel or ""
+            held.update(("channel", literal) for literal in channel_literals if literal in only)
+            settled = {sql for sql, bound in bounds.items()
+                       if bound.necessary is not None and bound.necessary.isdisjoint(held)}
+            self._settled = {query for query, sql in self._statements.items() if sql in settled}
 
     def _runnable_plan(self, plan: LiteralPlan, text: str, comparable: bool) -> LiteralPlan | None:
         """The plan SQLite will execute for this rule, or None if it cannot run.
@@ -1422,6 +1465,16 @@ class LiteralPrefilter:
         return _evaluate(plan.expression, self.postings, self.uncertain,
                          constant_channel=self._constant_channel, empty=self._empty_bitmap)
 
+    def settles(self, queries: Sequence[str]) -> bool:
+        """Whether no event matches any of a rule's statements, for most rules where that is so.
+
+        One set lookup, where ``excludes`` combines the rows of every literal.
+        """
+        if not self._settled.issuperset(queries):
+            return False
+        self.accelerated += len(queries)
+        return True
+
     def excludes(self, queries: Sequence[str]) -> bool:
         """Whether the index alone settles that no event matches any of a rule's statements.
 
@@ -1495,11 +1548,12 @@ class LiteralPrefilter:
         }
 
     def close(self):
-        """Release the index; it holds no database state."""
+        """Release the index, which then bounds and settles nothing."""
         self._source_fields.clear()
         self._projections.clear()
         self._constant_channel = None
         self._empty_bitmap = None
+        self._settled.clear()
         self._read.clear()
         self._statements.clear()
         self.plans.clear()

@@ -246,9 +246,14 @@ detections are identical with the filter on or off.
 - Candidates reach SQLite ahead of the original predicate through parameterized
   `rewrite_bound`: `logs.row_id = ?` for a single candidate, or
   `logs.row_id IN (SELECT value FROM json_each(?))` with the JSON array bound as a parameter
-  (the non-parameterized `rewrite()` helper embeds `json_each('[...]')`). A rule with no
-  candidates is not sent to SQLite at all. A candidate set holding at least half the rows
-  the rule's bounds select is bypassed.
+  (the non-parameterized `rewrite()` helper embeds `json_each('[...]')`). A candidate set
+  holding at least half the rows the rule's bounds select is bypassed.
+- A rule with no candidates is not sent to SQLite at all, and in most files that is nearly
+  every rule. Each plan therefore keeps one set of literals of which any matching event
+  holds at least one (of an AND, the side with the longest literals). Once the index is
+  built, comparing these sets with the literals found settles about nine in ten of those
+  rules at once; the others have their candidates combined. A rule with a `REGEXP` always
+  takes the second path, which reports a pattern that does not compile.
 - For plain per-event queries on a fresh working EVTX table (in-memory or
   `--working-db disk`), the same source information can shorten `SELECT *`: for candidate
   sets of at least 32 rows (including broad bypasses) and for unbounded bypasses under

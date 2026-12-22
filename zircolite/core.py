@@ -1163,9 +1163,7 @@ class ZircoliteCore:
                     except Exception as exc:
                         self.logger.debug(f"Literal prefilter bypassed: {exc}")
                         self._prefilter.reason = f"runtime failure: {exc}"
-                        self._prefilter.plans.clear()
-                        self._prefilter.postings.clear()
-                        self._prefilter.uncertain.clear()
+                        self._prefilter.close()
                         effective_query = query
                         params = ()
                 if effective_query is NO_ROWS:
@@ -1463,10 +1461,12 @@ class ZircoliteCore:
         if (self._prefilter is None or not queries or not isinstance(queries, list)
                 or rule.get("schema_version") == 3 or is_correlation_plan_rule(rule)):
             return False
-        # A regex that cannot compile is reported whatever the events hold.
-        if any(not isinstance(query, str) or _uncompilable_regex(query) is not None for query in queries):
-            return False
         try:
+            if self._prefilter.settles(queries):
+                return True
+            # A regex that cannot compile is reported whatever the events hold.
+            if any(not isinstance(query, str) or _uncompilable_regex(query) is not None for query in queries):
+                return False
             return self._prefilter.excludes(queries)
         except Exception:
             # The rule's own lookup fails the same way, and turns the filter off.
