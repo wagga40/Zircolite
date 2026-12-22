@@ -60,6 +60,10 @@
         --button-color: #0b1315;
       }
     }
+
+    /* A ligature joins "fi" or "--" into one glyph, which bends boxes and hides a dash. */
+    pre, code { font-variant-ligatures: none; }
+    .markdown-section code.option { white-space: nowrap; }
   </style>
 </head>
 <body>
@@ -119,6 +123,10 @@
       plugins: [
         function(hook) {
           hook.doneEach(async function() {
+            // A browser breaks a line at the hyphens of an option name.
+            for (const code of document.querySelectorAll('td:first-child code')) {
+              code.classList.toggle('option', code.textContent.startsWith('-'));
+            }
             if (document.querySelector('.mermaid')) {
               await loadMermaid();
               mermaid.run({ querySelector: '.mermaid' });

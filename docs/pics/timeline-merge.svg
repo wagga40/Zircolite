@@ -28,7 +28,7 @@
         --danger: #f2568e;
         --sev-1: #5ac38e;
         --sev-2: #e0b43f;
-        --sev-unknown: #9a74d1;
+        --sev-unknown: #a481d8;
         --signal-tint: rgb(83 194 207 / 0.14);
       }
     }
@@ -45,7 +45,7 @@
     .line { stroke: var(--rule); }
     .live { fill: var(--signal); }
     .vss { fill: var(--sev-unknown); }
-    .gone { opacity: 0.45; }
+    .gone { opacity: 0.65; }
     .strike { fill: none; stroke: var(--danger); stroke-width: 1.5; stroke-dasharray: 200; }
     .drop { fill: var(--danger); font-weight: 600; }
     .low { fill: var(--sev-1); }
@@ -100,9 +100,9 @@
     @keyframes merge { 0%, 28.33% { opacity: 0; transform: translateX(-8px); } 32.5%, 100% { opacity: 1; transform: none; } }
     @keyframes m1 { 0%, 33.33% { opacity: 0; transform: translateX(-10px); } 35.83%, 100% { opacity: 1; transform: none; } }
     @keyframes m2 { 0%, 35.83% { opacity: 0; transform: translateX(-10px); } 38.33%, 100% { opacity: 1; transform: none; } }
-    @keyframes m3 { 0%, 38.33% { opacity: 0; transform: translateX(-10px); } 40.83%, 57.5% { opacity: 1; transform: none; } 60%, 100% { opacity: 0.45; transform: none; } }
+    @keyframes m3 { 0%, 38.33% { opacity: 0; transform: translateX(-10px); } 40.83%, 57.5% { opacity: 1; transform: none; } 60%, 100% { opacity: 0.65; transform: none; } }
     @keyframes m4 { 0%, 40.83% { opacity: 0; transform: translateX(-10px); } 43.33%, 100% { opacity: 1; transform: none; } }
-    @keyframes m5 { 0%, 43.33% { opacity: 0; transform: translateX(-10px); } 45.83%, 59.17% { opacity: 1; transform: none; } 61.67%, 100% { opacity: 0.45; transform: none; } }
+    @keyframes m5 { 0%, 43.33% { opacity: 0; transform: translateX(-10px); } 45.83%, 59.17% { opacity: 1; transform: none; } 61.67%, 100% { opacity: 0.65; transform: none; } }
     @keyframes m6 { 0%, 45.83% { opacity: 0; transform: translateX(-10px); } 48.33%, 100% { opacity: 1; transform: none; } }
     @keyframes why { 0%, 50% { opacity: 0; } 53.33%, 100% { opacity: 1; } }
     @keyframes s3 { 0%, 53.33% { stroke-dashoffset: 200; opacity: 0; } 53.75% { opacity: 1; } 57.5%, 100% { stroke-dashoffset: 0; opacity: 1; } }

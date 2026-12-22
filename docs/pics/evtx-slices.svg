@@ -27,7 +27,7 @@
         --strip: #5f7570;
         --danger: #f2568e;
         --sev-0: #93a6b4;
-        --sev-unknown: #9a74d1;
+        --sev-unknown: #a481d8;
         --amber: #e0a93a;
         --olive: #8cc152;
       }
