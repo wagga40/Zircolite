@@ -98,9 +98,10 @@ python3 config/transform_tester.py --list-builtins
 
 Return an empty string when nothing matches (so `!= ''` filters) and prefer `alias: true`.
 
-Zircolite remembers a transform's results, so a value that repeats is not transformed again. A
-transform that keeps state between calls (`global`, a module-level list, a mutable default) runs
-every time instead. Speed matters most on long values that seldom repeat, such as script blocks.
+Zircolite remembers a transform's results, so a value of up to 4,096 characters that repeats is
+not transformed again. This needs a transform that cannot keep state between calls: only functions,
+imports and plain constants at module level, and no `global`, decorator or mutable default. Any
+other runs on every value, so keep patterns and lookup tables inside the function.
 
 ### The catalogue
 

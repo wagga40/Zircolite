@@ -43,8 +43,9 @@ in any case, so log content cannot overwrite a real field or `row_id`.
 
 **Remembered transforms.** Command lines, images and users repeat, so each transform keeps its
 results by value, up to a fixed amount of text, for as long as the working database is being filled.
-Only a transform that cannot carry state from one call to the next qualifies: its code is parsed, and
-anything beyond functions, imports and constants at module level makes it run on every value.
+Only a transform that cannot carry state from one call to the next qualifies. Its code is parsed, and
+anything beyond functions, imports and constants at module level, or a `global`, a decorator or a
+default that is not a constant, makes it run on every value.
 
 **Schema.** Columns are added as fields appear. Events go in by batches of 250, in input order, so
 row IDs follow the log. The first batch declares all its columns in one `CREATE TABLE`: adding them
