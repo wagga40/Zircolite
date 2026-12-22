@@ -104,3 +104,121 @@ def test_write_performance_report_handles_non_str_keys_and_paths(tmp_path):
     assert parsed["nested"]["1"] == "int-key"
     assert parsed["nested"]["null"] == "none-key"
     assert parsed["nested"]["('a', 2)"] == "tuple-key"
+
+
+def test_row_spool_json_chunks_preserves_embedded_newlines_and_spills():
+    from zircolite.results import RowSpool, write_result_json
+
+    spool = RowSpool()
+    try:
+        rows = [{"idx": i, "cmd": f"line1\nline2\r\nval{i}"} for i in range(600)]
+        for row in rows:
+            spool.append(row)
+        assert spool._rows is None  # spilled past _MAX_IN_MEMORY_ROWS
+        assert list(spool) == rows
+
+        # Also test in-memory json_chunks path with embedded newlines
+        small = RowSpool()
+        try:
+            for row in rows[:5]:
+                small.append(row)
+            buf = bytearray()
+            write_result_json(buf.extend, {"title": "T", "count": 5, "matches": small})
+            parsed = loads(bytes(buf))
+            assert parsed["matches"] == rows[:5]
+        finally:
+            small.close()
+    finally:
+        spool.close()
+
+
+def test_package_spool_lone_surrogate_raises_package_error(tmp_path):
+    import sqlite3
+
+    from zircolite.package_spool import PackageError, PackageSpool
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE logs (row_id INTEGER PRIMARY KEY, Message TEXT)")
+    conn.execute("INSERT INTO logs (row_id, Message) VALUES (1, ?)", ("placeholder",))
+    conn.commit()
+    conn.text_factory = lambda b: "\ud800bad" if b == b"placeholder" else b.decode("utf-8")
+    spool = PackageSpool(directory=str(tmp_path), time_field="SystemTime")
+    writer = spool.open_part(0, ["input.evtx"])
+    try:
+        with pytest.raises(PackageError, match="event row 1 cannot be written"):
+            writer.export_events(conn)
+    finally:
+        writer.discard()
+        conn.close()
+
+
+def test_row_spool_prespill_checkpoint_and_multichunk_spill():
+    from zircolite.results import RowSpool
+
+    spool = RowSpool()
+    try:
+        for i in range(10):
+            spool.append({"i": i})
+        cp = spool.checkpoint()
+        assert cp == (10, None)
+        for i in range(10, 1100):
+            spool.append({"i": i})
+        assert spool._rows is None
+        assert len(spool) == 1100
+        spool.rollback(cp)
+        assert list(spool) == [{"i": i} for i in range(10)]
+    finally:
+        spool.close()
+
+
+def test_spool_files_add_record_reuses_scratch_and_preserves_add(tmp_path):
+    from zircolite.package_spool import _SpoolFiles
+
+    files = _SpoolFiles(tmp_path / "part-0000000")
+    try:
+        files.add_record({"msg": "x" * 200, "n": 1})
+        files.add_record({"msg": "short", "n": 2})
+        files.add(b'{"msg":"raw","n":3}')
+        with pytest.raises(JSONEncodeError):
+            files.add_record({"msg": "\ud800bad"})
+        files.close()
+    except BaseException:
+        files.abandon()
+        raise
+    assert files._rows == 3
+    assert files.longest == len(dumps({"msg": "x" * 200, "n": 1}))
+    assert len(files.paths) == 1
+    path = tmp_path / files.paths[0]
+    raw = path.read_bytes()
+    if path.suffix == ".zst":
+        from compression import zstd
+
+        raw = zstd.decompress(raw)
+    assert decode_lines(raw) == [
+        {"msg": "x" * 200, "n": 1},
+        {"msg": "short", "n": 2},
+        {"msg": "raw", "n": 3},
+    ]
+
+
+def test_part_writer_sink_catches_encode_error_in_alert(tmp_path):
+    from zircolite.package_spool import PackageError, PackageSpool, rule_index
+
+    rules = [{"id": "r1", "title": "Corr", "level": "high"}]
+    spool = PackageSpool(directory=str(tmp_path), time_field="SystemTime", rule_keys=rule_index(rules))
+    writer = spool.open_part(0, ["input.evtx"])
+    try:
+        writer.sink({
+            "id": "r1",
+            "title": "Corr",
+            "rule_level": "high",
+            "result_type": "correlation",
+            "count": 1,
+            "alert_count": 1,
+            "event_count": 0,
+            "matches": [{"alert_id": "\ud800bad", "event_ids": [], "evidence": []}],
+        })
+        with pytest.raises(PackageError):
+            writer.finish()
+    finally:
+        writer.discard()

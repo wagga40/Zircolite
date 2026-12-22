@@ -4,7 +4,7 @@ A package carries every event of the run, so each working database is copied
 out as soon as ingestion has filled it, before the rules widen ``logs`` with
 all-NULL columns, and the rules' hits are recorded as they arrive. This runs
 wherever the database lives, process workers included, so it needs only the
-standard library and orjson: duckdb is loaded by stage two
+standard library and msgspec: duckdb is loaded by stage two
 (``zircolite.package``), in the main process only. A large part in a database
 file is copied by processes of its own, each over a range of row_id.
 """
@@ -30,7 +30,7 @@ from operator import itemgetter
 from pathlib import Path
 from typing import Any, BinaryIO
 
-import orjson
+from ._json import JSONDecodeError, JSONEncodeError, dumps, encode_into, loads
 
 try:
     from compression import zstd as _zstd
@@ -226,13 +226,13 @@ def _row_id(value: Any) -> int | None:
 
 def json_value(value: Any) -> Any:
     """A list or object, given as itself or as its JSON text."""
-    return orjson.loads(value) if isinstance(value, str) else value
+    return loads(value) if isinstance(value, str) else value
 
 
 def _json_text(value: Any) -> str | None:
     if value is None or isinstance(value, str):
         return value
-    return orjson.dumps(value).decode()
+    return dumps(value).decode()
 
 
 @dataclass
@@ -298,6 +298,7 @@ class _SpoolFiles:
         self._handle: BinaryIO | None = None
         self._compressor: Any = None
         self._buffer = bytearray()
+        self._scratch = bytearray()
         self._rows = 0
         self._bytes = 0
 
@@ -313,6 +314,24 @@ class _SpoolFiles:
         self._rows += 1
         self._bytes += size
         n = len(line)
+        if n > self.longest:
+            self.longest = n
+
+    def add_record(self, record: dict[str, Any]) -> None:
+        scratch = self._scratch
+        scratch.clear()
+        encode_into(record, scratch)
+        n = len(scratch)
+        size = n + 1
+        if self._handle is None or self._rows == ROWS_PER_SPOOL_FILE or self._bytes + size > SPOOL_FILE_BYTES:
+            self._rotate(size)
+        buffer = self._buffer
+        buffer.extend(scratch)
+        buffer.append(10)
+        if len(buffer) >= SPOOL_WRITE_BYTES:
+            self._write_buffer()
+        self._rows += 1
+        self._bytes += size
         if n > self.longest:
             self.longest = n
 
@@ -609,6 +628,8 @@ class PartWriter:
             self._record_result(result)
         except (PackageError, OSError, ValueError, TypeError) as exc:
             self._error = str(exc)
+        except JSONEncodeError as exc:
+            self._error = str(exc)
 
     def finish(self) -> PartRecord:
         close_error = self._close()
@@ -713,7 +734,7 @@ class PartWriter:
             path = f"{self._prefix}.alerts.ndjson"
             self._alerts = open(path, "wb")  # noqa: SIM115 -- closed by finish() or discard()
             self.record.alerts_file = path
-        self._alerts.write(orjson.dumps(line) + b"\n")
+        self._alerts.write(dumps(line) + b"\n")
 
 
 @dataclass
@@ -892,8 +913,7 @@ def _copy_rows(connection: sqlite3.Connection, layout: _Layout, spool: _SpoolFil
     keys = layout.keys
     masks, counts, families, time_stats = census.masks, census.counts, census.families, census.time
     spellings: dict[str, str | None] = {}
-    add = spool.add
-    dumps = orjson.dumps
+    add_record = spool.add_record
     events = 0
     whole = _View(layout)
     view = whole
@@ -990,8 +1010,8 @@ def _copy_rows(connection: sqlite3.Connection, layout: _Layout, spool: _SpoolFil
                     if spelling is not None:
                         record["_zl_spelling"] = spelling
                 try:
-                    add(dumps(record))
-                except orjson.JSONEncodeError as exc:
+                    add_record(record)
+                except JSONEncodeError as exc:
                     raise PackageError(f"event row {row_id} cannot be written: {exc}") from exc
                 events += 1
             if windowed:
@@ -1205,11 +1225,11 @@ def _spelling_without(text: str, time_key: str, cache: dict[str, str | None], ro
     """
     if text not in cache:
         try:
-            names = orjson.loads(text)
+            names = loads(text)
             kept = [name for name in names if ascii_lower(name) != time_key]
-        except (orjson.JSONDecodeError, TypeError, AttributeError) as exc:
+        except (JSONDecodeError, TypeError, AttributeError) as exc:
             raise PackageError(f"event row {row_id} has an unreadable spelling record {text!r}") from exc
-        cache[text] = text if len(kept) == len(names) else orjson.dumps(kept).decode() if kept else None
+        cache[text] = text if len(kept) == len(names) else dumps(kept).decode() if kept else None
     return cache[text]
 
 

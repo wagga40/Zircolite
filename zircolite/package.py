@@ -28,9 +28,9 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
-import orjson
 import psutil
 
+from ._json import JSONDecodeError, dumps, encode_lines, loads
 from .assets import bundled_asset
 from .attack import TACTIC_ORDER, extract_attack_tactics, extract_attack_techniques
 from .config import RULE_LEVELS
@@ -406,7 +406,7 @@ def write_rules(connection: duckdb.DuckDBPyConnection, work: Path, rows: list[di
     if not rows:
         return _copy(connection, _empty(RULE_COLUMNS), target, group_size)
     source = work / "rules.ndjson"
-    source.write_bytes(b"".join(orjson.dumps(row) + b"\n" for row in rows))
+    source.write_bytes(encode_lines(rows))
     names = ", ".join(sql_identifier(name) for name in RULE_COLUMNS)
     query = f"SELECT {names} FROM read_json({sql_string(str(source))}, format = 'newline_delimited', columns = {_struct(RULE_COLUMNS)})"  # noqa: S608 -- names and paths are quoted by sql_identifier/sql_string
     return _copy(connection, query, target, group_size)
@@ -553,8 +553,8 @@ def find_viewer() -> Viewer:
     """The packaged viewer, checked whole: a package built from half a viewer opens blank."""
     descriptor = bundled_asset("gui", "viewer", "viewer.json")
     try:
-        meta = orjson.loads(descriptor.read_bytes())
-    except (OSError, orjson.JSONDecodeError) as exc:
+        meta = loads(descriptor.read_bytes())
+    except (OSError, JSONDecodeError) as exc:
         raise PackageError(f"cannot read the viewer description {descriptor}: {exc}") from exc
     if not isinstance(meta, dict):
         raise PackageError(f"{descriptor} is not a viewer description")
@@ -667,7 +667,7 @@ def _wrap_sequential(
     digest = hashlib.sha256()
     chunks: list[str] = []
     size = 0
-    label = orjson.dumps(name)
+    label = dumps(name)
     with open(source, "rb") as handle:
         while block := handle.read(CHUNK_BYTES):
             if is_shutdown_requested():
@@ -698,7 +698,7 @@ def _wrap_parallel(
     digest = hashlib.sha256()
     chunks: list[str] = []
     size = 0
-    label = orjson.dumps(name)
+    label = dumps(name)
     window = max_workers * 2
     pending: deque[tuple[str, int, Future[tuple[int, int, bytes]]]] = deque()
     with open(source, "rb") as handle, ThreadPoolExecutor(max_workers=max_workers) as pool:
@@ -761,7 +761,7 @@ def _write_wrapped(source: Path, name: str, folder: str, kind: str,
     digest = hashlib.sha256()
     chunks: list[str] = []
     size = 0
-    label = orjson.dumps(name)
+    label = dumps(name)
     with open(source, "rb") as handle:
         while block := handle.read(CHUNK_BYTES):
             if is_shutdown_requested():
@@ -798,7 +798,7 @@ def write_package(viewer: Viewer, data: PackageData, destination: Path, work: Pa
              for name in viewer.wrap]
     entries["README.txt"] = README_TEXT.encode()
     descriptor = viewer.directory / "viewer.json"
-    context = orjson.dumps([PACKAGE_FORMAT, CHUNK_BYTES, viewer.version, viewer.copy, viewer.wrap])
+    context = dumps([PACKAGE_FORMAT, CHUNK_BYTES, viewer.version, viewer.copy, viewer.wrap])
     if descriptor.is_file():
         context += descriptor.read_bytes()
     prepare_archive(temporary, entries, context=context, cache_directory=cache_directory)
@@ -826,7 +826,7 @@ def write_package(viewer: Viewer, data: PackageData, destination: Path, work: Pa
             if cleanup_spools:
                 with contextlib.suppress(OSError):
                     source.unlink()
-        manifest = orjson.dumps({**data.manifest, "viewer": viewer.version, "files": files})
+        manifest = dumps({**data.manifest, "viewer": viewer.version, "files": files})
         archive.writestr("data/manifest.js", b"__zircolite.manifest(" + manifest + b");\n")
     target = _fresh_name(destination)
     os.replace(temporary, target)

@@ -5,12 +5,13 @@ import tempfile
 from collections import OrderedDict
 from typing import Any, BinaryIO
 
-import orjson
+from ._json import dumps, dumps_indented, encode_lines, loads
 
 _MAX_IN_MEMORY_ROWS = 512
 _MAX_IN_MEMORY_BYTES = 1 << 20
 _SPOOL_BUFFER_BYTES = 262144
 _CHUNK_ROWS = 64
+_SPILL_CHUNK = 1024
 _MAX_OPEN_SPOOLS = 64
 _STREAM_BUFFER_BYTES = 1 << 20
 
@@ -62,14 +63,14 @@ class RowSpool:
         fh = self._writable()
         pending = self._pending_checkpoints
         if not pending:
-            for row in rows:
-                fh.write(orjson.dumps(row) + b"\n")
+            for start in range(0, len(rows), _SPILL_CHUNK):
+                fh.write(encode_lines(rows[start:start + _SPILL_CHUNK]))
             return
         offset = 0
         for index, row in enumerate(rows):
             if index in pending:
                 self._spilled_offsets[index] = offset
-            encoded = orjson.dumps(row) + b"\n"
+            encoded = dumps(row) + b"\n"
             fh.write(encoded)
             offset += len(encoded)
         if len(rows) in pending:
@@ -86,7 +87,7 @@ class RowSpool:
                 self._bytes += estimated
                 self.count += 1
                 return
-        self._writable().write(orjson.dumps(row) + b"\n")
+        self._writable().write(dumps(row) + b"\n")
         self.count += 1
 
     def extend_serialized(self, source: Any, rows: int) -> None:
@@ -131,7 +132,7 @@ class RowSpool:
         self.file.flush()
         self.file.seek(0)
         for line in self.file:
-            yield orjson.loads(line)
+            yield loads(line)
 
     def json_chunks(self):
         """Reuse serialized rows when writing JSON; keep each copy bounded."""
@@ -140,8 +141,8 @@ class RowSpool:
                 return
             first = True
             for start in range(0, len(self._rows), _CHUNK_ROWS):
-                lines = [orjson.dumps(row) + b"\n" for row in self._rows[start:start + _CHUNK_ROWS]]
-                yield (b"\n" if first else b",\n") + b",".join(lines)
+                block = encode_lines(self._rows[start:start + _CHUNK_ROWS])
+                yield (b"\n" if first else b",\n") + block[:-1].replace(b"\n", b",\n") + b"\n"
                 first = False
             return
         if self.file is None:
@@ -171,7 +172,7 @@ RESULT_TAIL = b"\n  ]\n}"
 
 def result_head(metadata):
     """A result's JSON up to the opening of its matches array."""
-    return orjson.dumps(metadata, option=orjson.OPT_INDENT_2)[:-1] + b',\n  "matches": ['
+    return dumps_indented(metadata)[:-1] + b',\n  "matches": ['
 
 
 def write_result_json(write, result):
@@ -191,7 +192,7 @@ def write_result_json(write, result):
     else:
         first = True
         for row in matches:
-            chunk = (b"\n" if first else b",\n") + orjson.dumps(row)
+            chunk = (b"\n" if first else b",\n") + dumps(row)
             write(chunk)
             body += len(chunk)
             first = False
