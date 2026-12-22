@@ -9,7 +9,7 @@ import re
 import sqlite3
 import sys
 from collections import Counter, OrderedDict, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -905,6 +905,8 @@ class LiteralPrefilter:
         # Called with (rows scanned, rows) as the index is built.
         self.progress = progress
         self.plans: dict[str, LiteralPlan] = {}
+        # A rule's statement as written -> the SQL of the plan that stands for it.
+        self._statements: dict[str, str] = {}
         self.postings: dict[tuple[str, str], Any] = defaultdict(bitmap_factory or BitMap64)
         self.uncertain: dict[str, Any] = {}
         self.skipped_columns: dict[str, str] = {}
@@ -918,6 +920,8 @@ class LiteralPrefilter:
         self._projections: dict[Any, str | None] = {}
         self._constant_channel: str | None = None
         self._empty_bitmap: Any = None
+        # Plan SQL -> candidates, for the rule ``excludes`` was last asked about.
+        self._read: dict[str, Any] = {}
         self.reason = None
         self.accelerated = 0
         self.total_rows = 0
@@ -1031,7 +1035,10 @@ class LiteralPrefilter:
         for query in queries:
             text = normalized.get(query) or normalize_rule_sql(query)
             plan = _plan_for(text)
-            if plan is None or plan.sql in self.plans or plan.max_literal_bytes > like_limit:
+            if plan is None or plan.max_literal_bytes > like_limit:
+                continue
+            if plan.sql in self.plans:
+                self._statements[query] = plan.sql
                 continue
             # Binding is cheap and compiling the WHERE clause is not, so a plan
             # with nothing to bound it on this table never reaches SQLite.
@@ -1047,6 +1054,7 @@ class LiteralPrefilter:
                     continue
             plan, leaf_columns = bound
             self.plans[plan.sql] = plan
+            self._statements[query] = plan.sql
             if sources_by_shape and self.census and len(self.census) <= 128:
                 demands[census_bounds(plan.sql)].update(leaf_columns)
             _collect_patterns(plan.expression, patterns)
@@ -1408,14 +1416,32 @@ class LiteralPrefilter:
             self._projections[bounds] = head
         return self._projections[bounds]
 
+    def _candidates(self, plan: LiteralPlan) -> Any:
+        return _evaluate(plan.expression, self.postings, self.uncertain,
+                         constant_channel=self._constant_channel, empty=self._empty_bitmap)
+
+    def excludes(self, queries: Sequence[str]) -> bool:
+        """Whether the index alone settles that no event matches any of a rule's statements.
+
+        Takes them as the rule has them. What was looked up is kept until the
+        next rule, for ``rewrite_bound``.
+        """
+        self._read.clear()
+        for query in queries:
+            plan = self.plans.get(self._statements.get(query, ""))
+            if plan is None:
+                return False
+            candidates = self._read[plan.sql] = self._candidates(plan)
+            if candidates is None or candidates:
+                return False
+        self.accelerated += len(queries)
+        return True
+
     def _rewrite_query(self, sql: str, *, project: bool, parameterized: bool) -> tuple[str, tuple[Any, ...]]:
         plan = self.plans.get(sql.strip().removesuffix(";").rstrip())
         if plan is None:
             return sql, ()
-        candidates = _evaluate(
-            plan.expression, self.postings, self.uncertain,
-            constant_channel=self._constant_channel, empty=self._empty_bitmap,
-        )
+        candidates = self._read[plan.sql] if plan.sql in self._read else self._candidates(plan)
         if candidates is None:
             self.unbounded_bypasses += 1
             if parameterized and project and self._source_fields:
@@ -1472,6 +1498,8 @@ class LiteralPrefilter:
         self._projections.clear()
         self._constant_channel = None
         self._empty_bitmap = None
+        self._read.clear()
+        self._statements.clear()
         self.plans.clear()
         self.postings.clear()
         self.uncertain.clear()

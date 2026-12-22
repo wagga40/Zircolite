@@ -1344,6 +1344,96 @@ def test_a_rule_without_candidates_sends_sqlite_nothing(tmp_path):
     assert "SELECT 1 WHERE 0" not in statements
 
 
+def _executed_rules(core, tmp_path, monkeypatch):
+    """Titles handed to the full rule path while ``core`` runs its ruleset."""
+    executed = []
+    execute = ZircoliteCore._execute_rule
+
+    def recording(self, rule, **kwargs):
+        executed.append(rule["title"])
+        return execute(self, rule, **kwargs)
+
+    monkeypatch.setattr(ZircoliteCore, "_execute_rule", recording)
+    core.execute_ruleset(str(tmp_path / "unused.json"), keep_results=True, disable_progress=True)
+    return executed
+
+
+def _rule(title, *queries, **extra):
+    return {"id": title, "title": title, "level": "high", "rule": list(queries), **extra}
+
+
+def test_only_rules_with_a_candidate_are_executed(tmp_path, monkeypatch):
+    native("ahocorasick")
+    native("pyroaring")
+    absent, other, present = (f"SELECT * FROM logs WHERE text LIKE '%{word}%'"
+                              for word in ("absent-needle", "missing-needle", "needle"))
+    rules = [
+        _rule("absent", absent), _rule("both absent", absent, other), _rule("present", present),
+        _rule("one of two", absent, present), _rule("unbounded", "SELECT * FROM logs WHERE text = 'x' OR row_id = 2"),
+        _rule("not a list") | {"rule": absent},
+    ]
+    outcomes = []
+    for profile in (False, True):
+        with closing(ZircoliteCore(CONFIG, ProcessingConfig(rule_prefilter="literal", no_output=True,
+                                                            profile_rules=profile))) as core:
+            core.create_db("text TEXT")
+            core.insert_data_to_db([{"text": "a needle"}, *[{"text": "quiet"} for _ in range(30)]])
+            core.ruleset = rules
+            executed = _executed_rules(core, tmp_path, monkeypatch)
+            applied = core.metrics.data["prefilter"][0]["applied_queries"]
+            outcomes.append(([(r["title"], r["count"]) for r in core.full_results], applied))
+            if profile:
+                # Every rule has to show in the timing report.
+                assert executed == [rule["title"] for rule in rules] == list(core._profiling_data)
+            else:
+                assert executed == ["present", "one of two", "unbounded", "not a list"]
+        monkeypatch.undo()
+    # The skipped rules count as filtered whichever way they were settled.
+    assert outcomes[0] == outcomes[1] == ([("present", 1), ("one of two", 1), ("unbounded", 1)], 6)
+
+
+def test_the_candidates_of_a_rule_are_looked_up_once(tmp_path, monkeypatch):
+    native("ahocorasick")
+    native("pyroaring")
+    from zircolite import prefilter as module
+
+    evaluated = []
+    evaluate = module._evaluate
+
+    def counting(expression, *args, **kwargs):
+        if expression[0] == "literal":
+            evaluated.append(expression[1][1])
+        return evaluate(expression, *args, **kwargs)
+
+    monkeypatch.setattr(module, "_evaluate", counting)
+    with closing(ZircoliteCore(CONFIG, ProcessingConfig(rule_prefilter="literal", no_output=True))) as core:
+        core.create_db("text TEXT")
+        core.insert_data_to_db([{"text": "a needle, a thread"}, *[{"text": "quiet"} for _ in range(30)]])
+        core.ruleset = [_rule(word, f"SELECT * FROM logs WHERE text LIKE '%{word}%'")
+                        for word in ("needle", "absent", "thread")]
+        core.execute_ruleset(str(tmp_path / "unused.json"), keep_results=True, disable_progress=True)
+        assert [r["title"] for r in core.full_results] == ["needle", "thread"]
+    assert evaluated == ["needle", "absent", "thread"]
+
+
+def test_a_filter_that_fails_mid_run_leaves_every_rule_to_sqlite(tmp_path, monkeypatch):
+    native("ahocorasick")
+    native("pyroaring")
+    from zircolite import prefilter as module
+
+    def failing(*args, **kwargs):
+        raise MemoryError("no room")
+
+    with closing(ZircoliteCore(CONFIG, ProcessingConfig(rule_prefilter="literal", no_output=True))) as core:
+        core.create_db("text TEXT")
+        core.insert_data_to_db([{"text": "a needle"}, *[{"text": "quiet"} for _ in range(30)]])
+        core.ruleset = [_rule(word, f"SELECT * FROM logs WHERE text LIKE '%{word}%'") for word in ("absent", "needle")]
+        monkeypatch.setattr(module, "_evaluate", failing)
+        core.execute_ruleset(str(tmp_path / "unused.json"), keep_results=True, disable_progress=True)
+        assert [r["title"] for r in core.full_results] == ["needle"]
+        assert "no room" in core.metrics.data["prefilter"][0]["reason"]
+
+
 def test_a_broken_regex_is_reported_even_without_candidates(tmp_path):
     native("ahocorasick")
     native("pyroaring")
