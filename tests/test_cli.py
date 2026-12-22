@@ -5401,9 +5401,16 @@ class TestTimestampFormatOption:
 class TestUpdateRulesExitStatus:
     @pytest.mark.parametrize("installed,code", [(True, 0), (False, 1)])
     @pytest.mark.usefixtures("in_tmp_cwd")
-    def test_a_failed_update_fails_the_command(self, installed, code):
+    def test_a_failed_update_fails_the_command(self, tmp_path, installed, code):
         """An image build running -U must not ship stale rulesets quietly."""
+        rules_dir = tmp_path / "rules"
+        rules_dir.mkdir(exist_ok=True)
+        (rules_dir / "rules_tiny.json").write_text(
+            json.dumps([{"title": "t", "level": "high", "rule": ["SELECT * FROM logs WHERE EventID=1"]}]),
+            encoding="utf-8",
+        )
         with patch("sys.argv", ["zircolite.py", "-U"]), \
+                patch("zircolite.rules.RulesUpdater._install_rules_dir", return_value=rules_dir), \
                 patch("zircolite.rules.RulesUpdater.run", return_value=installed):
             with pytest.raises(SystemExit) as exc:
                 zircolite_script.main()
@@ -6181,4 +6188,323 @@ class TestTask4CliUxEnhancements:
             cwd=tmp_path, capture_output=True, text=True, timeout=60,
         )
         assert result.returncode == 0, result.stdout + result.stderr
+
+
+class TestBuildRuleCacheOption:
+    """Tests for the --build-rule-cache CLI flag."""
+
+    @staticmethod
+    def _write_ruleset(path: Path, rules: list[dict]) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(rules), encoding="utf-8")
+        return path
+
+    def test_flag_is_parsed_with_false_default(self):
+        with patch("sys.argv", ["zircolite.py"]):
+            assert zircolite_script.parse_arguments().build_rule_cache is False
+        with patch("sys.argv", ["zircolite.py", "--build-rule-cache"]):
+            assert zircolite_script.parse_arguments().build_rule_cache is True
+
+    def test_default_seeds_bundled_rules_without_creating_log(self, tmp_path, monkeypatch):
+        rules_dir = tmp_path / "rules"
+        self._write_ruleset(
+            rules_dir / "rules_sample.json",
+            [{"title": "sample", "level": "high", "rule": ["SELECT * FROM logs WHERE EventID=4688"]}],
+        )
+        cache_dir = tmp_path / "cache"
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("ZIRCOLITE_NO_CACHE", raising=False)
+        monkeypatch.delenv("ZIRCOLITE_ANALYSIS_CACHE", raising=False)
+        monkeypatch.setenv("ZIRCOLITE_CACHE_DIR", str(cache_dir))
+
+        with patch("sys.argv", ["zircolite.py", "--build-rule-cache"]):
+            with pytest.raises(SystemExit) as exc:
+                zircolite_script.main()
+
+        assert exc.value.code == 0
+        assert len(list(cache_dir.glob("analysis-*.json"))) == 1
+        assert not (tmp_path / "zircolite.log").exists()
+
+    def test_empty_local_rules_dir_falls_back_to_shipped_rules(self, tmp_path, monkeypatch):
+        work = tmp_path / "case"
+        (work / "rules").mkdir(parents=True)
+        shipped_rules = tmp_path / "shipped" / "rules"
+        self._write_ruleset(
+            shipped_rules / "rules_shipped.json",
+            [{"title": "shipped", "level": "high", "rule": ["SELECT * FROM logs WHERE EventID=1"]}],
+        )
+        cache_dir = tmp_path / "cache"
+        monkeypatch.chdir(work)
+        monkeypatch.delenv("ZIRCOLITE_NO_CACHE", raising=False)
+        monkeypatch.delenv("ZIRCOLITE_ANALYSIS_CACHE", raising=False)
+        monkeypatch.setenv("ZIRCOLITE_CACHE_DIR", str(cache_dir))
+        monkeypatch.setattr(zircolite_script, "bundled_path", lambda *parts: shipped_rules)
+
+        with patch("sys.argv", ["zircolite.py", "--build-rule-cache"]):
+            with pytest.raises(SystemExit) as exc:
+                zircolite_script.main()
+
+        assert exc.value.code == 0
+        assert len(list(cache_dir.glob("analysis-*.json"))) == 1
+
+    def test_explicit_json_ruleset_seeds_only_that_ruleset(self, tmp_path, monkeypatch):
+        from zircolite import analysis_cache, prefilter, sqlscan
+
+        query = "SELECT * FROM logs WHERE EventID=7045 AND Image LIKE '%svc.exe'"
+        ruleset = self._write_ruleset(
+            tmp_path / "custom.json",
+            [{"title": "svc", "level": "high", "rule": [query]}],
+        )
+        cache_dir = tmp_path / "cache"
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("ZIRCOLITE_NO_CACHE", raising=False)
+        monkeypatch.delenv("ZIRCOLITE_ANALYSIS_CACHE", raising=False)
+        monkeypatch.setenv("ZIRCOLITE_CACHE_DIR", str(cache_dir))
+
+        with patch("sys.argv", ["zircolite.py", "--build-rule-cache", "-r", str(ruleset)]):
+            with pytest.raises(SystemExit) as exc:
+                zircolite_script.main()
+
+        assert exc.value.code == 0
+        assert len(list(cache_dir.glob("analysis-*.json"))) == 1
+        sqlscan.clear_scan_cache()
+        prefilter.clear_prepared_rules()
+        analysis_cache.enable(cache_dir)
+        assert analysis_cache.warm([{"rule": [query]}]) is True
+
+    def test_explicit_sigma_yaml_with_pipeline_seeds_converted_rules(self, tmp_path, monkeypatch):
+        from zircolite import analysis_cache, prefilter, sqlscan
+        from zircolite.rules import RulesetHandler
+
+        sigma_dir = ROOT / "tests" / "fixtures" / "sigma"
+        cache_dir = tmp_path / "cache"
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("ZIRCOLITE_NO_CACHE", raising=False)
+        monkeypatch.delenv("ZIRCOLITE_ANALYSIS_CACHE", raising=False)
+        monkeypatch.setenv("ZIRCOLITE_CACHE_DIR", str(cache_dir))
+
+        with patch("sys.argv", ["zircolite.py", "--build-rule-cache", "-r", str(sigma_dir), "-p", "sysmon"]):
+            with pytest.raises(SystemExit) as exc:
+                zircolite_script.main()
+
+        assert exc.value.code == 0
+        assert len(list(cache_dir.glob("analysis-*.json"))) == 1
+
+        converted = RulesetHandler(
+            zircolite_script.RulesetConfig(ruleset=[str(sigma_dir)], pipeline=[["sysmon"]])
+        ).rulesets
+        assert converted
+        sqlscan.clear_scan_cache()
+        prefilter.clear_prepared_rules()
+        analysis_cache.enable(cache_dir)
+        assert analysis_cache.warm(converted) is True
+
+    def test_yaml_config_in_readonly_cwd_with_missing_input_and_save_ruleset(self, tmp_path, monkeypatch):
+        sigma_dir = ROOT / "tests" / "fixtures" / "sigma"
+        cache_dir = tmp_path / "cache"
+        ro_cwd = tmp_path / "readonly"
+        ro_cwd.mkdir()
+        cfg = tmp_path / "scan.yaml"
+        cfg.write_text(
+            f"input:\n  path: /nonexistent/logs\n"
+            f"rules:\n  rulesets:\n    - {sigma_dir}\n"
+            f"  pipelines:\n    - sysmon\n"
+            f"  save_ruleset: true\n",
+            encoding="utf-8",
+        )
+        monkeypatch.delenv("ZIRCOLITE_NO_CACHE", raising=False)
+        monkeypatch.delenv("ZIRCOLITE_ANALYSIS_CACHE", raising=False)
+        monkeypatch.setenv("ZIRCOLITE_CACHE_DIR", str(cache_dir))
+        monkeypatch.chdir(ro_cwd)
+        if os.name != "nt":
+            ro_cwd.chmod(0o555)
+        try:
+            with patch("sys.argv", ["zircolite.py", "-Y", str(cfg), "--build-rule-cache"]):
+                with pytest.raises(SystemExit) as exc:
+                    zircolite_script.main()
+        finally:
+            if os.name != "nt":
+                ro_cwd.chmod(0o755)
+
+        assert exc.value.code == 0
+        assert len(list(cache_dir.glob("analysis-*.json"))) == 1
+        assert list(ro_cwd.iterdir()) == []
+
+    def test_no_cache_env_exits_1(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ZIRCOLITE_NO_CACHE", "1")
+        monkeypatch.delenv("ZIRCOLITE_ANALYSIS_CACHE", raising=False)
+
+        with patch("sys.argv", ["zircolite.py", "--build-rule-cache"]):
+            with pytest.raises(SystemExit) as exc:
+                zircolite_script.main()
+
+        assert exc.value.code == 1
+
+    def test_partial_load_failure_and_empty_selection_exit_1(self, tmp_path, monkeypatch):
+        valid = self._write_ruleset(
+            tmp_path / "valid.json",
+            [{"title": "low rule", "level": "low", "rule": ["SELECT * FROM logs WHERE EventID=1"]}],
+        )
+        cache_dir = tmp_path / "cache"
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("ZIRCOLITE_NO_CACHE", raising=False)
+        monkeypatch.delenv("ZIRCOLITE_ANALYSIS_CACHE", raising=False)
+        monkeypatch.setenv("ZIRCOLITE_CACHE_DIR", str(cache_dir))
+
+        with patch("sys.argv", ["zircolite.py", "--build-rule-cache", "-r", str(valid), str(tmp_path / "missing.json")]):
+            with pytest.raises(SystemExit) as exc:
+                zircolite_script.main()
+        assert exc.value.code == 1
+        assert not cache_dir.exists() or not list(cache_dir.glob("analysis-*.json"))
+
+        with patch("sys.argv", ["zircolite.py", "--build-rule-cache", "-r", str(valid), "--min-level", "critical"]):
+            with pytest.raises(SystemExit) as exc:
+                zircolite_script.main()
+        assert exc.value.code == 1
+        assert not cache_dir.exists() or not list(cache_dir.glob("analysis-*.json"))
+
+    def test_unknown_pipeline_and_invalid_tag_exit_2(self, tmp_path, monkeypatch, capsys):
+        valid = self._write_ruleset(
+            tmp_path / "valid.json",
+            [{"title": "t", "level": "high", "rule": ["SELECT * FROM logs WHERE EventID=1"]}],
+        )
+        sigma_dir = ROOT / "tests" / "fixtures" / "sigma"
+        cache_dir = tmp_path / "cache"
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("ZIRCOLITE_NO_CACHE", raising=False)
+        monkeypatch.delenv("ZIRCOLITE_ANALYSIS_CACHE", raising=False)
+        monkeypatch.setenv("ZIRCOLITE_CACHE_DIR", str(cache_dir))
+
+        with patch("sys.argv", ["zircolite.py", "--build-rule-cache", "-r", str(sigma_dir), "-p", "nonexistent_pipeline"]):
+            with pytest.raises(SystemExit) as exc:
+                zircolite_script.main()
+        assert exc.value.code == 2
+        out = capsys.readouterr()
+        assert "Unknown Pipeline" in (out.out + out.err)
+
+        with patch("sys.argv", ["zircolite.py", "--build-rule-cache", "-r", str(valid), "--include-tag", "attack.t1059,attack.t1055"]):
+            with pytest.raises(SystemExit) as exc:
+                zircolite_script.main()
+        assert exc.value.code == 2
+        out = capsys.readouterr()
+        assert "Invalid Rule Selection" in (out.out + out.err)
+
+    def test_explicit_logfile_is_honored(self, tmp_path, monkeypatch):
+        valid = self._write_ruleset(
+            tmp_path / "valid.json",
+            [{"title": "t", "level": "high", "rule": ["SELECT * FROM logs WHERE EventID=1"]}],
+        )
+        cache_dir = tmp_path / "cache"
+        log_file = tmp_path / "seed.log"
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("ZIRCOLITE_NO_CACHE", raising=False)
+        monkeypatch.delenv("ZIRCOLITE_ANALYSIS_CACHE", raising=False)
+        monkeypatch.setenv("ZIRCOLITE_CACHE_DIR", str(cache_dir))
+
+        with patch("sys.argv", ["zircolite.py", "--build-rule-cache", "-r", str(valid), "-l", str(log_file)]):
+            with pytest.raises(SystemExit) as exc:
+                zircolite_script.main()
+
+        assert exc.value.code == 0
+        assert log_file.is_file()
+
+
+class TestUpdateRulesAutoSeed:
+    """Tests for automatic rule-cache seeding after -U / --update-rules."""
+
+    @staticmethod
+    def _prepare_rules(tmp_path: Path) -> Path:
+        rules_dir = tmp_path / "rules"
+        rules_dir.mkdir()
+        (rules_dir / "rules_test.json").write_text(
+            json.dumps([{"title": "t", "level": "high", "rule": ["SELECT * FROM logs WHERE EventID=1"]}]),
+            encoding="utf-8",
+        )
+        return rules_dir
+
+    def test_update_rules_seeds_cache_automatically(self, tmp_path, monkeypatch):
+        rules_dir = self._prepare_rules(tmp_path)
+        cache_dir = tmp_path / "cache"
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("ZIRCOLITE_NO_CACHE", raising=False)
+        monkeypatch.delenv("ZIRCOLITE_ANALYSIS_CACHE", raising=False)
+        monkeypatch.setenv("ZIRCOLITE_CACHE_DIR", str(cache_dir))
+
+        with patch("sys.argv", ["zircolite.py", "-U", "-n"]), \
+                patch("zircolite.rules.RulesUpdater._install_rules_dir", return_value=rules_dir), \
+                patch("zircolite.rules.RulesUpdater.run", return_value=True):
+            with pytest.raises(SystemExit) as exc:
+                zircolite_script.main()
+
+        assert exc.value.code == 0
+        assert len(list(cache_dir.glob("analysis-*.json"))) == 1
+
+    def test_update_rules_skips_seed_when_no_cache_set(self, tmp_path, monkeypatch):
+        rules_dir = self._prepare_rules(tmp_path)
+        cache_dir = tmp_path / "cache"
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ZIRCOLITE_NO_CACHE", "1")
+        monkeypatch.setenv("ZIRCOLITE_CACHE_DIR", str(cache_dir))
+        monkeypatch.delenv("ZIRCOLITE_ANALYSIS_CACHE", raising=False)
+
+        with patch("sys.argv", ["zircolite.py", "-U", "-n"]), \
+                patch("zircolite.rules.RulesUpdater._install_rules_dir", return_value=rules_dir), \
+                patch("zircolite.rules.RulesUpdater.run", return_value=True):
+            with pytest.raises(SystemExit) as exc:
+                zircolite_script.main()
+
+        assert exc.value.code == 0
+        assert not cache_dir.exists()
+
+        with patch("sys.argv", ["zircolite.py", "-U", "--build-rule-cache", "-n"]), \
+                patch("zircolite.rules.RulesUpdater._install_rules_dir", return_value=rules_dir), \
+                patch("zircolite.rules.RulesUpdater.run", return_value=True):
+            with pytest.raises(SystemExit) as exc:
+                zircolite_script.main()
+
+        assert exc.value.code == 1
+
+    def test_update_rules_warns_without_failing_on_unwritable_cache(self, tmp_path, monkeypatch):
+        rules_dir = self._prepare_rules(tmp_path)
+        blocked = tmp_path / "blocked"
+        blocked.write_bytes(b"")
+        log_file = tmp_path / "update.log"
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("ZIRCOLITE_NO_CACHE", raising=False)
+        monkeypatch.delenv("ZIRCOLITE_ANALYSIS_CACHE", raising=False)
+        monkeypatch.setenv("ZIRCOLITE_CACHE_DIR", str(blocked))
+
+        with patch("sys.argv", ["zircolite.py", "-U", "-l", str(log_file)]), \
+                patch("zircolite.rules.RulesUpdater._install_rules_dir", return_value=rules_dir), \
+                patch("zircolite.rules.RulesUpdater.run", return_value=True):
+            with pytest.raises(SystemExit) as exc:
+                zircolite_script.main()
+
+        assert exc.value.code == 0
+        assert "rule analysis cache" in log_file.read_text(encoding="utf-8").lower()
+
+        with patch("sys.argv", ["zircolite.py", "-U", "--build-rule-cache", "-n"]), \
+                patch("zircolite.rules.RulesUpdater._install_rules_dir", return_value=rules_dir), \
+                patch("zircolite.rules.RulesUpdater.run", return_value=True):
+            with pytest.raises(SystemExit) as exc:
+                zircolite_script.main()
+
+        assert exc.value.code == 1
+
+    def test_failed_update_does_not_seed(self, tmp_path, monkeypatch):
+        rules_dir = self._prepare_rules(tmp_path)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("ZIRCOLITE_NO_CACHE", raising=False)
+        monkeypatch.setenv("ZIRCOLITE_CACHE_DIR", str(tmp_path / "cache"))
+
+        with patch("sys.argv", ["zircolite.py", "-U", "-n"]), \
+                patch("zircolite.rules.RulesUpdater._install_rules_dir", return_value=rules_dir), \
+                patch("zircolite.rules.RulesUpdater.run", return_value=False), \
+                patch("zircolite.analysis_cache.seed") as mock_seed:
+            with pytest.raises(SystemExit) as exc:
+                zircolite_script.main()
+
+        assert exc.value.code == 1
+        mock_seed.assert_not_called()
 

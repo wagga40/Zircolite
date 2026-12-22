@@ -511,6 +511,7 @@ def default_args_config():
         debug=False,
         nolog=True,
         update_rules=False,
+        build_rule_cache=False,
         version=False,
         timefield="SystemTime",
         unified_db=False,

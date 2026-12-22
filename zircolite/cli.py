@@ -84,6 +84,7 @@ from zircolite import (
 
 # Bundled asset resolution
 from zircolite.assets import (
+    bundled_path,
     resolve_default_path,
     resolve_shipped_ruleset,
     resolve_shipped_template,
@@ -321,6 +322,7 @@ def parse_arguments() -> argparse.Namespace:
     performance_args.add_argument("--sqlite-cache-mib", type=int, default=None, metavar="MIB", help="Page cache budget per disk database in MiB (default: 64); not a process memory limit")
     performance_args.add_argument("--flatten-backend", choices=("auto", "python", "cython"), default=None, help="Flattening implementation (default: auto uses Cython when built, otherwise Python)")
     performance_args.add_argument("--rule-prefilter", choices=("auto", "off", "literal"), default=None, help="Literal candidate filtering verified by SQLite (default: auto for sufficiently large databases and rulesets)")
+    performance_args.add_argument("--build-rule-cache", action="store_true", help="Pre-generate the rule SQL analysis cache and exit. Seeds all bundled JSON rulesets by default, or the rulesets passed with -r / --ruleset (and -p / --pipeline)")
 
     # Transform options
     transform_args = parser.add_argument_group('TRANSFORMS')
@@ -771,7 +773,11 @@ def resolve_run_config(args, logger) -> argparse.Namespace:
         # other than what the file asked for and still exited 0 -- a typo'd
         # `input.format` fell back to EVTX and reported zero detections. All of
         # them are reported together so one run names every problem.
-        issues = config_loader.validate_config(yaml_config, cli_overrides=_cli_yaml_overrides(args))
+        issues = config_loader.validate_config(
+            yaml_config,
+            cli_overrides=_cli_yaml_overrides(args),
+            rules_only=bool(getattr(args, "build_rule_cache", False)),
+        )
         if issues:
             for issue in issues:
                 logger.error(f"[red]    [-] Config error: {literal(issue)}[/]")
@@ -1870,6 +1876,160 @@ def _run_processing(
     return zircolite_core, all_results, log_list, phase_setup_end
 
 
+def _normalize_and_validate_rule_selection(args: argparse.Namespace) -> None:
+    """Flatten and validate CLI/YAML rule-selection filters, exiting 2 on invalid values."""
+    if args.rulefilter:
+        args.rulefilter = [item for sublist in args.rulefilter for item in sublist]
+    if args.rulefilter and "" in args.rulefilter:
+        print_error_panel(
+            "Invalid Rule Filter",
+            "An empty --rulefilter (or rules.filters entry) is part of every title, "
+            "so it would remove every rule.",
+            "Give the text of the titles to skip, e.g. -R 'Noisy Rule'",
+        )
+        sys.exit(2)
+    for dest in ("rule_status", "include_tag", "exclude_tag"):
+        setattr(args, dest, flatten_groups(getattr(args, dest)) or None)
+    tag_problems = [
+        problem for tag in (args.include_tag or []) + (args.exclude_tag or [])
+        if (problem := tag_problem(tag))
+    ]
+    if tag_problems:
+        print_error_panel(
+            "Invalid Rule Selection",
+            literal("; ".join(tag_problems)),
+            "Give whole tags, each as its own value, e.g. --include-tag attack.execution attack.t1059",
+        )
+        sys.exit(2)
+
+
+def _bundled_ruleset_paths() -> tuple[Path, list[Path]]:
+    """Locate the bundled ``rules/`` directory and its JSON rulesets for cache seeding."""
+    local = Path("rules")
+    if local.is_dir():
+        local_rules = sorted(local.rglob("rules_*.json"))
+        if local_rules:
+            return local, local_rules
+    shipped = bundled_path("rules")
+    return shipped, (sorted(shipped.rglob("rules_*.json")) if shipped.is_dir() else [])
+
+
+def _seed_after_update(rules_dir: Path, *, strict: bool, logger: logging.Logger) -> int:
+    """Seed the rule analysis cache from ``rules_dir`` after ``-U`` succeeds."""
+    from zircolite import analysis_cache
+
+    if analysis_cache.default_directory() is None:
+        if strict:
+            logger.error("[red]    [-] Cannot build rule analysis cache: ZIRCOLITE_NO_CACHE is set[/]")
+            return 1
+        logger.debug("Skipping rule analysis cache seeding: ZIRCOLITE_NO_CACHE is set")
+        return 0
+
+    rulesets = sorted(rules_dir.rglob("rules_*.json"))
+    if not rulesets:
+        if strict:
+            logger.error(f"[red]    [-] No rules_*.json rulesets found in {literal(rules_dir)}[/]")
+            return 1
+        return 0
+
+    try:
+        status = (
+            console.status("[bold cyan]Building rule analysis cache...", spinner="dots")
+            if not is_quiet() else nullcontext()
+        )
+        with status:
+            cache_path = analysis_cache.seed(rulesets)
+    except (ValueError, OSError) as exc:
+        if strict:
+            logger.error(f"[red]    [-] Cannot build rule analysis cache: {literal(exc)}[/]")
+            return 1
+        logger.warning(f"[yellow]    [!] Could not update rule analysis cache: {literal(exc)}[/]")
+        return 0
+
+    logger.info(
+        f"[+] Rule analysis cache ready ({len(rulesets)} ruleset{'s' if len(rulesets) != 1 else ''}): "
+        f"{make_file_link(str(cache_path))}"
+    )
+    return 0
+
+
+def _run_build_rule_cache(args: argparse.Namespace, logger: logging.Logger) -> int:
+    """Pre-generate the rule SQL analysis cache for bundled or explicit rulesets."""
+    from zircolite import analysis_cache
+    from zircolite.rules import RulesetHandler, UnknownPipelineError
+
+    if analysis_cache.default_directory() is None:
+        logger.error("[red]    [-] Cannot build rule analysis cache: ZIRCOLITE_NO_CACHE is set[/]")
+        return 1
+
+    if args.ruleset:
+        flattened = [item for sublist in args.ruleset for item in sublist]
+        resolved_rulesets = [resolve_shipped_ruleset(item) for item in flattened]
+        _normalize_and_validate_rule_selection(args)
+        ruleset_config = RulesetConfig(
+            ruleset=resolved_rulesets,
+            pipeline=args.pipeline,
+            save_ruleset=False,
+            time_field=args.timefield,
+            timestamp_format=args.timestamp_format,
+            min_level=args.min_level,
+            rule_filters=args.rulefilter,
+            statuses=args.rule_status,
+            include_tags=args.include_tag,
+            exclude_tags=args.exclude_tag,
+        )
+        try:
+            status = (
+                console.status("[bold cyan]Loading rulesets and building rule analysis cache...", spinner="dots")
+                if not is_quiet() else nullcontext()
+            )
+            with status:
+                rulesets_manager = RulesetHandler(ruleset_config, logger=logger)
+                if rulesets_manager.ruleset_load_failed or not rulesets_manager.rulesets:
+                    logger.error(
+                        "[red]    [-] Cannot build rule analysis cache: "
+                        "ruleset loading failed or matched no rules[/]"
+                    )
+                    return 1
+                cache_path = analysis_cache.seed_rules(rulesets_manager.rulesets)
+        except UnknownPipelineError as exc:
+            print_error_panel(
+                "Unknown Pipeline",
+                literal(exc),
+                f"List installed pipelines with '--pipeline-list'. {literal(exc.hint)}.",
+            )
+            return 2
+        except (ValueError, OSError) as exc:
+            logger.error(f"[red]    [-] Cannot build rule analysis cache: {literal(exc)}[/]")
+            return 1
+        count = len(rulesets_manager.rulesets)
+        logger.info(
+            f"[+] Rule analysis cache ready ({count} rule{'s' if count != 1 else ''}): "
+            f"{make_file_link(str(cache_path))}"
+        )
+        return 0
+
+    rules_dir, rulesets = _bundled_ruleset_paths()
+    if not rulesets:
+        logger.error(f"[red]    [-] No rules_*.json rulesets found in {literal(rules_dir)}[/]")
+        return 1
+    try:
+        status = (
+            console.status("[bold cyan]Building rule analysis cache...", spinner="dots")
+            if not is_quiet() else nullcontext()
+        )
+        with status:
+            cache_path = analysis_cache.seed(rulesets)
+    except (ValueError, OSError) as exc:
+        logger.error(f"[red]    [-] Cannot build rule analysis cache: {literal(exc)}[/]")
+        return 1
+    logger.info(
+        f"[+] Rule analysis cache ready ({len(rulesets)} ruleset{'s' if len(rulesets) != 1 else ''}): "
+        f"{make_file_link(str(cache_path))}"
+    )
+    return 0
+
+
 ################################################################
 # MAIN
 ################################################################
@@ -1924,7 +2084,9 @@ def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
     # Init logging. A YAML config can set debug/log_file/no_output, and those
     # have to be known before the logger exists
     logfile_from_cli = args.logfile is not None
-    read_only_info = bool(args.transform_list or args.pipeline_list)
+    read_only_info = bool(
+        args.transform_list or args.pipeline_list or (args.build_rule_cache and not args.update_rules)
+    )
     resolve_logging_args(args)
     if args.timeline == "-":
         send_console_to_stderr()
@@ -1959,7 +2121,15 @@ def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
         logger.info(f"[+] Updating rules in {make_file_link(str(updater.rules_dir))}")
         # A failed update must fail the command: an image build that runs -U
         # would otherwise ship the rulesets it already had.
-        sys.exit(0 if updater.run() else 1)
+        if not updater.run():
+            sys.exit(1)
+        sys.exit(_seed_after_update(
+            Path(updater.rules_dir), strict=bool(args.build_rule_cache), logger=logger,
+        ))
+
+    if args.build_rule_cache:
+        args = resolve_run_config(args, logger)
+        sys.exit(_run_build_rule_cache(args, logger))
 
     print_section("Setup")
     args.config = _resolve_config_path(args.config, getattr(args, "_config_given", False), "pass -c", logger)
@@ -2072,24 +2242,7 @@ def _main(tracker_holder: list[MemoryTracker], start_time: float) -> None:
             )
             sys.exit(2)
 
-        if args.rulefilter:
-            args.rulefilter = [item for sublist in args.rulefilter for item in sublist]
-        if args.rulefilter and "" in args.rulefilter:
-            print_error_panel(
-                "Invalid Rule Filter",
-                "An empty --rulefilter (or rules.filters entry) is part of every title, "
-                "so it would remove every rule.",
-                "Give the text of the titles to skip, e.g. -R 'Noisy Rule'"
-            )
-            sys.exit(2)
-        for dest in ("rule_status", "include_tag", "exclude_tag"):
-            setattr(args, dest, flatten_groups(getattr(args, dest)) or None)
-        tag_problems = [problem for tag in (args.include_tag or []) + (args.exclude_tag or [])
-                        if (problem := tag_problem(tag))]
-        if tag_problems:
-            print_error_panel("Invalid Rule Selection", literal("; ".join(tag_problems)),
-                              "Give whole tags, each as its own value, e.g. --include-tag attack.execution attack.t1059")
-            sys.exit(2)
+        _normalize_and_validate_rule_selection(args)
 
         logger.info("[+] Checking prerequisites")
 
