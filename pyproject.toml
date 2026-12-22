@@ -6,7 +6,7 @@ authors = [
     {name = "wagga40", email = "6437862+wagga40@users.noreply.github.com"},
 ]
 dependencies = [
-    "orjson>=3.9.15",
+    "msgspec>=0.21.1",
     "rich>=14.2.0",
     "rich-argparse>=1.7.2",
     "chardet>=5.0,<6",
