@@ -27,7 +27,7 @@ def test_dumps_sorted_orders_keys_lexicographically():
     assert dumps_sorted({"z": 1, "A": 2, "a": 3}) == b'{"A":2,"a":3,"z":1}'
 
 
-def test_dumps_indented_matches_orjson_opt_indent_2_format():
+def test_dumps_indented_matches_two_space_compact_empty_format():
     meta = {"title": "R", "tags": ["a", "b"], "empty_list": [], "empty_dict": {}}
     raw = dumps_indented(meta)
     assert raw == (

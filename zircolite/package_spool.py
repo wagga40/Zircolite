@@ -302,7 +302,7 @@ class _SpoolFiles:
         self._rows = 0
         self._bytes = 0
 
-    def add(self, line: bytes) -> None:
+    def add(self, line: bytes | bytearray) -> None:
         size = len(line) + 1
         if self._handle is None or self._rows == ROWS_PER_SPOOL_FILE or self._bytes + size > SPOOL_FILE_BYTES:
             self._rotate(size)
@@ -321,19 +321,7 @@ class _SpoolFiles:
         scratch = self._scratch
         scratch.clear()
         encode_into(record, scratch)
-        n = len(scratch)
-        size = n + 1
-        if self._handle is None or self._rows == ROWS_PER_SPOOL_FILE or self._bytes + size > SPOOL_FILE_BYTES:
-            self._rotate(size)
-        buffer = self._buffer
-        buffer.extend(scratch)
-        buffer.append(10)
-        if len(buffer) >= SPOOL_WRITE_BYTES:
-            self._write_buffer()
-        self._rows += 1
-        self._bytes += size
-        if n > self.longest:
-            self.longest = n
+        self.add(scratch)
 
     def _write_buffer(self) -> None:
         if self._handle is not None and self._buffer:

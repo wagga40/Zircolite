@@ -102,7 +102,7 @@ _XML_WRAPPER_TAG = "ZircoliteXmlDocument"
 # on wrapping it and parses it as it is
 _XML_PROLOG_LIMIT = 1 << 20
 _XML_READ_SIZE = 64 * 1024
-_JSONL_CHUNK_BYTES = 1 << 20
+_JSONL_CHUNK_BYTES = 128 * 1024
 
 # Once libxml2's recovering parser has met one error, it stops expanding entity
 # references for the rest of the document, so a single malformed record would
