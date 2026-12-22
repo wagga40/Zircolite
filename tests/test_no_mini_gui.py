@@ -6,8 +6,9 @@ from pathlib import Path
 ROOT = Path(__file__).parent.parent
 
 # What ships or documents the product. The viewer's own sources and build are new and cannot mention the
-# old GUI; docs/superpowers and .superpowers are local planning notes, never shipped.
-SHIPPED = ["README.md", "docs", "config", "templates", "zircolite", "tools", "Taskfile.yml", "Dockerfile",
+# old GUI. The published docs are the files of docs/ and its pictures: other folders there are local notes.
+DOCS = [f"docs/{page.name}" for page in (ROOT / "docs").iterdir() if page.is_file()]
+SHIPPED = ["README.md", *DOCS, "docs/pics", "config", "templates", "zircolite", "tools", "Taskfile.yml", "Dockerfile",
            ".dockerignore", ".github", ".forgejo", "Zircolite.spec"]
 OLD = re.compile(r"mini-?gui|zircogui|exportForZircoGui|ZircoliteGuiGenerator|gui_dev", re.IGNORECASE)
 
@@ -18,7 +19,7 @@ def shipped_files():
         if path.is_file():
             yield path
         elif path.is_dir():
-            yield from (p for p in path.rglob("*") if p.is_file() and "superpowers" not in p.parts and p.suffix not in {".png", ".jpg", ".webp", ".gz", ".wasm", ".zip"})
+            yield from (p for p in path.rglob("*") if p.is_file() and p.suffix not in {".png", ".jpg", ".webp", ".gz", ".wasm", ".zip"})
 
 
 def test_nothing_shipped_mentions_the_mini_gui():

@@ -36,10 +36,6 @@ tests
 Taskfile*.yml
 poetry.lock
 uv.lock
-.cursor
-.cursorrules
-CLAUDE.md
-.claude
 .vscode
 .zed
 

@@ -1,6 +1,6 @@
 """Fail the build when the documentation and the code disagree.
 
-CLAUDE.md asks for docs to be updated alongside behaviour, and CLI/Usage
+CONTRIBUTING.md asks for docs to be updated alongside behaviour, and CLI/Usage
 carry hand-written tables of every flag and every YAML key. Conventions do not
 survive contact with a busy afternoon: the audit that prompted these tests
 found a flag table missing four short forms, a CLI-only list missing one of its
