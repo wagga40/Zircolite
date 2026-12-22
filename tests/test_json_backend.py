@@ -230,3 +230,109 @@ def test_part_writer_sink_catches_encode_error_in_alert(tmp_path):
             writer.finish()
     finally:
         writer.discard()
+
+
+def test_export_presorted_matches_sorted_across_flat_correlation_and_timesketch(tmp_path):
+    from pathlib import Path
+
+    from zircolite.exports import ExportSpool, export_json, export_rows, export_sarif_results
+
+    # Direct unsorted caller stays strictly sorted by default
+    assert export_json({"z": 1, "a": 2}) == b'{"a":2,"z":1}'
+
+    # Unsorted direct call to ExportSpool.open_part() stays sorted
+    unsorted_result = {
+        "title": "R", "id": "id-1", "description": "d", "rule_level": "high",
+        "matches": [{"z": 1, "a": 2, "SystemTime": "2026-01-01T00:00:00Z"}],
+    }
+    def_dir = tmp_path / "def"
+    def_dir.mkdir()
+    spool_default = ExportSpool(directory=str(def_dir), kinds=("ndjson",), time_field="SystemTime")
+    part_default = spool_default.open_part()
+    part_default.sink(unsorted_result)
+    rec = part_default.finish()
+    assert Path(rec.files["ndjson"]).read_bytes() == b"".join(export_rows("ndjson", [unsorted_result], "SystemTime"))
+
+    # Presorted flat row + timesketch reserved-key collision ("message") + correlation alert
+    presorted_flat = {
+        "title": "R", "id": "id-1", "description": "d", "rule_level": "high",
+        "matches": [{"A": 1, "SystemTime": "2026-01-01T00:00:00Z", "message": "collide", "z": "last"}],
+    }
+    nested_non_corr = {
+        "title": "N", "id": "id-n", "description": "d", "rule_level": "low",
+        "matches": [{"a": 1, "nested": {"z": 1, "a": 2}, "z": [3, {"y": 1, "b": 2}]}],
+    }
+    corr_result = {
+        "title": "C", "id": "id-2", "description": "d", "rule_level": "high",
+        "result_type": "correlation",
+        "matches": [{"result_type": "correlation", "group_keys": {"z": 1, "a": 2}, "evidence": [{"z": 1, "a": 2}]}],
+    }
+    all_row_kinds = ("ndjson", "splunk", "splunk-id", "elk", "zinc", "timesketch")
+    for kind in all_row_kinds:
+        assert b"".join(
+            export_rows(kind, [presorted_flat, nested_non_corr, corr_result], "SystemTime", presorted=True)
+        ) == b"".join(
+            export_rows(kind, [presorted_flat, nested_non_corr, corr_result], "SystemTime", presorted=False)
+        )
+    for res in (presorted_flat, nested_non_corr, corr_result):
+        assert b"".join(export_sarif_results(res, presorted=True)) == b"".join(
+            export_sarif_results(res, presorted=False)
+        )
+
+    # Multi-kind spool with presorted=True matches single-kind unsorted exports byte-for-byte
+    multi_dir = tmp_path / "multi"
+    multi_dir.mkdir()
+    all_kinds = (*all_row_kinds, "sarif")
+    spool_multi = ExportSpool(directory=str(multi_dir), kinds=all_kinds, time_field="SystemTime")
+    part_multi = spool_multi.open_part(presorted=True)
+    for res in (presorted_flat, nested_non_corr, corr_result):
+        part_multi.sink(res)
+    multi_rec = part_multi.finish()
+    for kind in all_kinds:
+        actual = Path(multi_rec.files[kind]).read_bytes()
+        expected = (
+            b"".join(
+                b"".join(export_sarif_results(res, presorted=False))
+                for res in (presorted_flat, nested_non_corr, corr_result)
+            )
+            if kind == "sarif"
+            else b"".join(export_rows(kind, [presorted_flat, nested_non_corr, corr_result], "SystemTime", presorted=False))
+        )
+        assert actual == expected
+
+
+def test_export_part_sink_catches_encode_error(tmp_path):
+    from zircolite.exports import ExportError, ExportSpool
+
+    for bad_val in ("\ud800bad", object()):
+        sub = tmp_path / ("surrogate" if isinstance(bad_val, str) else "obj")
+        sub.mkdir()
+        spool = ExportSpool(directory=str(sub), kinds=("ndjson",), time_field="SystemTime")
+        part = spool.open_part(presorted=True)
+        part.sink({
+            "title": "R", "id": "id-1", "description": "d", "rule_level": "high",
+            "matches": [{"bad": bad_val}],
+        })
+        with pytest.raises(ExportError):
+            part.finish()
+
+
+def test_iter_select_query_keys_stay_sorted_after_field_spelling_rename():
+    from zircolite.core import ZircoliteCore
+    from zircolite.spellings import record_spellings
+
+    core = ZircoliteCore(config="config/config.yaml")
+    try:
+        core.create_db("processid TEXT, Alpha TEXT, zeta TEXT")
+        cur = core.db_connection.cursor()
+        cur.execute("INSERT INTO logs (row_id, processid, Alpha, zeta) VALUES (1, '10', 'a', 'z')")
+        cur.execute("INSERT INTO logs (row_id, processid, Alpha, zeta) VALUES (2, '20', 'a', 'z')")
+        # Row 2 renames 'processid' (after 'Alpha' and before 'zeta') to 'ProcessID' (between 'Alpha' and 'zeta', before lowercase!)
+        record_spellings(cur, 2, [(0, ("ProcessID",))])
+        core.db_connection.commit()
+        rows = core.execute_select_query("SELECT * FROM logs ORDER BY row_id")
+        assert list(rows[0].keys()) == sorted(rows[0].keys())
+        assert list(rows[1].keys()) == sorted(rows[1].keys())
+        assert "ProcessID" in rows[1]
+    finally:
+        core.close()

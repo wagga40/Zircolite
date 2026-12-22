@@ -2,7 +2,7 @@
 
 The NDJSON, Splunk, ELK, Zinc, Timesketch and SARIF templates are rendered
 where the matches are, as a result sink of every working database, process
-workers included, so this module needs only the standard library and orjson.
+workers included, so this module needs only the standard library and msgspec.
 The main process then copies (or moves, for single-part row exports) the parts
 into each destination, wrapping SARIF parts with the run header and rule
 summaries; library callers render their results in one go.
@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO
 
-import orjson
+from ._json import JSONEncodeError, dumps, dumps_sorted
 
 ROW_EXPORTS = frozenset({"ndjson", "splunk", "splunk-id", "elk", "zinc", "timesketch"})
 SPOOLED_EXPORTS = ROW_EXPORTS | {"sarif"}
@@ -46,19 +46,25 @@ _SARIF_RULES_TO_RESULTS = b'\n          ]\n        }\n      },\n      "results":
 _SARIF_FOOTER = b'\n      ]\n    }\n  ]\n}\n'
 _SARIF_LOCATIONS = b'},"locations":[{"physicalLocation":{"artifactLocation":{"uri":""}}}],"properties":'
 COPY_BYTES = 1 << 20
+_SINK_ERRORS: tuple[type[Exception], ...] = (OSError, ValueError, *JSONEncodeError)
 
 
 class ExportError(Exception):
     """A row export the user asked for cannot be written."""
 
 
-def export_json(value: Any) -> bytes:
+def export_json(value: Any, *, presorted: bool = False) -> bytes:
     """``value`` as JSON with sorted keys, escaped for HTML like Jinja's ``tojson``.
 
     ``tojson`` also escapes non-ASCII text as ``\\u`` sequences; this writes
-    UTF-8, which every JSON reader decodes to the same text.
+    UTF-8, which every JSON reader decodes to the same text. When ``presorted``
+    is true for a dict, the caller guarantees its keys are already in sorted
+    order and its values are flat scalars.
     """
-    data = orjson.dumps(value, option=orjson.OPT_SORT_KEYS)
+    if not isinstance(value, _NESTED) or (presorted and isinstance(value, dict)):
+        data = dumps(value)
+    else:
+        data = dumps_sorted(value)
     for raw, escaped in _HTML_ESCAPES:
         if raw in data:
             data = data.replace(raw, escaped)
@@ -73,7 +79,7 @@ def flat_json(value: Any) -> Any:
     exceed the index's field limit; a flat table shows each value as text.
     """
     if isinstance(value, _NESTED):
-        return orjson.dumps(value).decode()
+        return dumps(value).decode()
     return value
 
 
@@ -140,13 +146,15 @@ def _sarif_result_prefix(result: dict[str, Any]) -> bytes:
     )
 
 
-def export_sarif_results(result: dict[str, Any]) -> Iterator[bytes]:
+def export_sarif_results(result: dict[str, Any], *, presorted: bool = False) -> Iterator[bytes]:
     """Newline-delimited SARIF ``results`` entries for one rule's matches."""
     prefix = None
+    row_presorted = presorted and result.get("result_type") != "correlation"
     for match in result.get("matches", ()):
         if prefix is None:
             prefix = _sarif_result_prefix(result)
-        yield prefix + export_json(match) + b"}\n"
+        match_presorted = row_presorted and not any(isinstance(value, _NESTED) for value in match.values())
+        yield prefix + export_json(match, presorted=match_presorted) + b"}\n"
 
 
 def export_sarif(results: Iterable[dict[str, Any]]) -> Iterator[bytes]:
@@ -165,19 +173,28 @@ def export_sarif(results: Iterable[dict[str, Any]]) -> Iterator[bytes]:
     yield _SARIF_FOOTER
 
 
-def export_rows(kind: str, results: Iterable[dict[str, Any]], time_field: str) -> Iterator[bytes]:
+def export_rows(
+    kind: str,
+    results: Iterable[dict[str, Any]],
+    time_field: str,
+    *,
+    presorted: bool = False,
+) -> Iterator[bytes]:
     """The lines ``kind`` prints for ``results``, one per match."""
     flatten = kind in _FLAT_EXPORTS
     for result in results:
         prefix = None
+        row_presorted = presorted and result.get("result_type") != "correlation"
         for match in result.get("matches", ()):
             if prefix is None:
                 prefix = _metadata(kind, result)
             row = timesketch_event_fields(match) if kind == "timesketch" else match
-            if flatten and any(isinstance(value, _NESTED) for value in row.values()):
+            has_nested = (flatten or row_presorted) and any(isinstance(value, _NESTED) for value in row.values())
+            if flatten and has_nested:
                 row = {key: flat_json(value) for key, value in row.items()}
+            match_presorted = row_presorted and not has_nested and row is match
             # Keep the original ordering of repeated keys in the other shipped templates.
-            fields = b"," + export_json(row)[1:] if row else b"}"
+            fields = b"," + export_json(row, presorted=match_presorted)[1:] if row else b"}"
             if kind == "zinc":
                 yield _ZINC_ACTION + prefix + fields + b"\n"
             elif kind == "timesketch":
@@ -332,18 +349,19 @@ class ExportSpool:
     kinds: tuple[str, ...]
     time_field: str
 
-    def open_part(self) -> "ExportPart":
-        return ExportPart(self)
+    def open_part(self, *, presorted: bool = False) -> "ExportPart":
+        return ExportPart(self, presorted=presorted)
 
 
 class ExportPart:
     """One working database's rows for every row export of the run, written as rules report them."""
 
-    def __init__(self, spool: ExportSpool) -> None:
+    def __init__(self, spool: ExportSpool, *, presorted: bool = False) -> None:
         self.spool = spool
         self.record = ExportPartRecord()
         self._handles: dict[str, BinaryIO] = {}
         self._error: str | None = None
+        self._presorted = presorted
 
     def sink(self, result: dict[str, Any]) -> None:
         """A result sink for ``execute_ruleset``.
@@ -359,21 +377,22 @@ class ExportPart:
             if len(kinds) == 1:
                 kind = kinds[0]
                 rows = (
-                    export_sarif_results(result)
+                    export_sarif_results(result, presorted=self._presorted)
                     if kind == "sarif"
-                    else export_rows(kind, (result,), self.spool.time_field)
+                    else export_rows(kind, (result,), self.spool.time_field, presorted=self._presorted)
                 )
                 self._handle(kind).writelines(rows)
                 self.record.rows += len(result["matches"])
                 return
             self.record.rows += self._write_multi(kinds, result)
-        except (OSError, ValueError, TypeError) as exc:
+        except _SINK_ERRORS as exc:
             self._error = str(exc)
 
     def _write_multi(self, kinds: tuple[str, ...], result: dict[str, Any]) -> int:
         time_field = self.spool.time_field
         needs_raw = any(kind in _RAW_EXPORTS for kind in kinds)
         needs_flat = any(kind in _FLAT_EXPORTS for kind in kinds)
+        row_presorted = self._presorted and result.get("result_type") != "correlation"
         handles: dict[str, BinaryIO] | None = None
         prefixes: dict[str, bytes] | None = None
         row_count = 0
@@ -386,16 +405,18 @@ class ExportPart:
                     for kind in kinds
                 }
             row_count += 1
-            raw_bytes = export_json(match) if needs_raw else b""
-            has_nested = False
+            has_nested = (needs_flat or row_presorted) and any(
+                isinstance(value, _NESTED) for value in match.values()
+            )
+            match_presorted = row_presorted and not has_nested
+            raw_bytes = export_json(match, presorted=match_presorted) if needs_raw else b""
             flat_bytes = b""
             if needs_flat:
-                has_nested = any(isinstance(value, _NESTED) for value in match.values())
                 if has_nested:
                     flat_bytes = export_json({key: flat_json(value) for key, value in match.items()})
                 else:
                     if not needs_raw:
-                        raw_bytes = export_json(match)
+                        raw_bytes = export_json(match, presorted=match_presorted)
                     flat_bytes = raw_bytes
 
             raw_fields: bytes | None = None
@@ -413,7 +434,7 @@ class ExportPart:
                     else:
                         if has_nested:
                             ts_row = {key: flat_json(value) for key, value in ts_row.items()}
-                        fields = b"," + export_json(ts_row)[1:] if ts_row else b"}"
+                        fields = b"," + export_json(ts_row, presorted=False)[1:] if ts_row else b"}"
                     handles[kind].write(
                         prefix + b',"datetime":' + export_json(match.get(time_field, "")) + fields + b"\n"
                     )

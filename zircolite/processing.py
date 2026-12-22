@@ -42,8 +42,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
-import orjson
-
+from ._json import JSONEncodeError, dumps, dumps_indented, loads
 from .config import ExtractorConfig, ProcessingConfig
 from .config_loader import DEFAULT_AFTER, DEFAULT_BEFORE
 from .console import (
@@ -527,7 +526,7 @@ def _execute_with_parts(ctx: "ProcessingContext", core: ZircoliteCore, sources: 
     timeline_part, error = _start_timeline_part(timeline_spool, core, sources, ranges)
     _collect_timeline_part(ctx, None, error)
     export_spool = _export_spool_for(ctx)
-    export_part = export_spool.open_part() if export_spool is not None else None
+    export_part = export_spool.open_part(presorted=True) if export_spool is not None else None
     try:
         core.execute_ruleset(result_sink=_fan_out(*sinks, timeline_part.sink if timeline_part else None,
                                                   export_part.sink if export_part else None), **options)
@@ -645,7 +644,7 @@ class _CsvResultSpool:
                 for path, _ in self._adopted:
                     with open(path, "rb", buffering=_STREAM_BUFFER_BYTES) as source:
                         for line in source:
-                            writer.writerow(orjson.loads(line))
+                            writer.writerow(loads(line))
                             done += 1
                             if not done % _CSV_PROGRESS_ROWS:
                                 steps("Writing the detections", done, total)
@@ -1421,7 +1420,7 @@ def process_single_file_worker(
                 metadata = _csv_metadata(result)
                 for row in result["matches"]:
                     csv_columns.update(row)
-                    output.write(orjson.dumps({**metadata, **sanitize_row_for_csv(row)}) + b"\n")
+                    output.write(dumps({**metadata, **sanitize_row_for_csv(row)}) + b"\n")
                     csv_rows += 1
             else:
                 if not first:
@@ -1435,7 +1434,7 @@ def process_single_file_worker(
         timeline_spool = _timeline_spool_for(ctx)
         timeline_part, timeline_error = _start_timeline_part(timeline_spool, core, [os.fspath(log_file)])
         export_spool = _export_spool_for(ctx)
-        export_part = export_spool.open_part() if export_spool is not None else None
+        export_part = export_spool.open_part(presorted=True) if export_spool is not None else None
         try:
             if output is not None and not csv_spooled:
                 output.write(b"[")
@@ -1539,6 +1538,7 @@ _PROCESS_STATE = None
 
 _WORKER_PAYLOAD = "worker-payload.pickle"
 _ANALYSIS_SNAPSHOT = "analysis-snapshot.pickle"
+_SNAPSHOT_ERRORS: tuple[type[Exception], ...] = (OSError, KeyError, ValueError, *JSONEncodeError)
 
 
 def _rule_metadata(rulesets: list[Any]) -> dict[int, dict[str, Any]]:
@@ -1612,7 +1612,7 @@ def _write_analysis_snapshot(spool_dir: str, rulesets: list[Any] | None, logger:
                 if plan is None:
                     plans_raw[text] = None
                 else:
-                    plans_raw[text] = orjson.dumps(prefilter.plan_to_json(plan, text))
+                    plans_raw[text] = dumps(prefilter.plan_to_json(plan, text))
                     if plan.sql not in (query, text):
                         if plan.sql not in sqlscan._SCANS:
                             sqlscan.scan_query(plan.sql)
@@ -1621,7 +1621,7 @@ def _write_analysis_snapshot(spool_dir: str, rulesets: list[Any] | None, logger:
                 raw = prefilter._PENDING_PLANS[text]
                 pending_raw[text] = raw
                 if raw != b"null" and not raw.startswith(b"[null,"):
-                    decoded = orjson.loads(raw)
+                    decoded = loads(raw)
                     plan_sql = decoded[0] if isinstance(decoded, list) and decoded else None
                     if isinstance(plan_sql, str) and plan_sql not in (query, text):
                         if plan_sql not in sqlscan._SCANS:
@@ -1630,7 +1630,7 @@ def _write_analysis_snapshot(spool_dir: str, rulesets: list[Any] | None, logger:
         path = os.path.join(spool_dir, _ANALYSIS_SNAPSHOT)
         with open(path, "wb") as handle:
             pickle.dump((normalized, scans, plans_raw, pending_raw), handle, protocol=pickle.HIGHEST_PROTOCOL)
-    except (OSError, KeyError, TypeError, ValueError) as exc:
+    except _SNAPSHOT_ERRORS as exc:
         logger.debug(f"Could not snapshot SQL analysis for workers: {exc}")
 
 
@@ -1824,7 +1824,7 @@ class _IncrementalResultWriter:
         if not self._first_json:
             self._fh.write(b",\n")
         self._first_json = False
-        self._fh.write(orjson.dumps(result, option=orjson.OPT_INDENT_2))
+        self._fh.write(dumps_indented(result))
 
     def __exit__(self, *args):
         if self._fh is not None:
@@ -2120,7 +2120,7 @@ def process_parallel_streaming(
             with open(result_path, "rb", buffering=_STREAM_BUFFER_BYTES) as source:
                 # Retention is explicitly unbounded (templates/library API).
                 # A result may contain far more than one event's parser limit.
-                file_data["results"] = orjson.loads(source.read())
+                file_data["results"] = loads(source.read())
         elif result_path and csv_spool is not None:
             csv_spool.columns.update(file_data.get("csv_columns", []))
             rows = file_data.get("csv_rows", 0)

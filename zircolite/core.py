@@ -19,14 +19,15 @@ import time as _time_module
 from collections.abc import Callable, Sequence
 from contextlib import closing, suppress
 from functools import lru_cache
+from operator import itemgetter
 from pathlib import Path
 from sqlite3 import Error
 from typing import TYPE_CHECKING, Any, Optional
 
-import orjson as json
 import regex as regex_engine
 from pyroaring import BitMap64
 
+from ._json import dumps_indented, loads
 from .config import ProcessingConfig
 from .console import (
     build_detection_table,
@@ -1178,66 +1179,34 @@ class ZircoliteCore:
                     (i for i, name in enumerate(col_names) if name == "row_id"),
                     None,
                 )
-                if not private_indices:
-                    base_cols: tuple[str, ...] = tuple(col_names)
-                    col_indices: tuple[int, ...] | None = None
-                else:
-                    base_cols = tuple(name for i, name in enumerate(col_names) if i not in private_indices)
-                    col_indices = tuple(i for i in range(len(col_names)) if i not in private_indices)
+                base_pairs = tuple(
+                    (name, i) for i, name in enumerate(col_names) if i not in private_indices
+                )
                 spellings = self._field_spellings()
                 if spellings is None:
-                    default_cols = base_cols
+                    default_pairs = tuple(sorted(base_pairs, key=itemgetter(0)))
                     spellings_any = None
                     spellings_groups = None
-                    per_group_cols: dict[int, tuple[str, ...]] | None = None
                     per_group_pairs: dict[int, tuple[tuple[str, int], ...]] | None = None
                 else:
                     renamed = spellings._renamed
-                    default_cols = (
-                        tuple(renamed.get(name.lower(), name) for name in base_cols)
-                        if renamed
-                        else base_cols
+                    default_pairs = tuple(
+                        sorted(
+                            (
+                                (renamed.get(name.lower(), name) if renamed else name, idx)
+                                for name, idx in base_pairs
+                            ),
+                            key=itemgetter(0),
+                        )
                     )
                     spellings_any = spellings._any
                     spellings_groups = spellings._spellings
-                    if row_id_idx is not None:
-                        per_group_cols = {}
-                        per_group_pairs = {}
-                    else:
-                        per_group_cols = None
-                        per_group_pairs = None
-                default_pairs = (
-                    tuple(zip(default_cols, col_indices, strict=True))
-                    if col_indices is not None
-                    else None
-                )
+                    per_group_pairs = {} if row_id_idx is not None else None
                 remaining = max_rows
                 while rows := cursor.fetchmany(256 if remaining is None else min(256, remaining)):
-                    if per_group_cols is None or spellings_any is None or spellings_groups is None or row_id_idx is None:
-                        if default_pairs is None:
-                            for row in rows:
-                                yield {k: v for k, v in zip(default_cols, row, strict=True) if v is not None}
-                        else:
-                            for row in rows:
-                                yield {k: v for k, i in default_pairs if (v := row[i]) is not None}
-                    elif default_pairs is None or per_group_pairs is None or col_indices is None:
+                    if per_group_pairs is None or spellings_any is None or spellings_groups is None or row_id_idx is None:
                         for row in rows:
-                            row_id = row[row_id_idx]
-                            cols = default_cols
-                            if isinstance(row_id, int):
-                                identity = row_id & _UNSIGNED
-                                if identity in spellings_any:
-                                    for group_id, (group_rows, group_names) in enumerate(spellings_groups):
-                                        if identity in group_rows:
-                                            cached_cols = per_group_cols.get(group_id)
-                                            if cached_cols is None:
-                                                cached_cols = tuple(
-                                                    group_names.get(name.lower(), name) for name in base_cols
-                                                )
-                                                per_group_cols[group_id] = cached_cols
-                                            cols = cached_cols
-                                            break
-                            yield {k: v for k, v in zip(cols, row, strict=True) if v is not None}
+                            yield {k: v for k, i in default_pairs if (v := row[i]) is not None}
                     else:
                         for row in rows:
                             row_id = row[row_id_idx]
@@ -1250,8 +1219,13 @@ class ZircoliteCore:
                                             cached_pairs = per_group_pairs.get(group_id)
                                             if cached_pairs is None:
                                                 cached_pairs = tuple(
-                                                    (group_names.get(name.lower(), name), idx)
-                                                    for name, idx in zip(base_cols, col_indices, strict=True)
+                                                    sorted(
+                                                        (
+                                                            (group_names.get(name.lower(), name), idx)
+                                                            for name, idx in base_pairs
+                                                        ),
+                                                        key=itemgetter(0),
+                                                    )
                                                 )
                                                 per_group_pairs[group_id] = cached_pairs
                                             pairs = cached_pairs
@@ -1721,10 +1695,10 @@ class ZircoliteCore:
             write_result_json(lambda data: file_handle.write(data.decode('utf-8')), rule_results)
             needs_comma_prefix = False
         else:
-            # Write results as JSON using orjson
+            # Write results as JSON using msgspec
             try:
                 # Serialize first: on failure the comma bookkeeping must stay untouched
-                json_bytes = json.dumps(rule_results, option=json.OPT_INDENT_2)
+                json_bytes = dumps_indented(rule_results)
             except Exception as e:
                 self.output_failed = True
                 self.logger.error(f"[error]    [-] Error serializing some results: {literal(e)}[/]")
@@ -2146,7 +2120,7 @@ class ZircoliteCore:
         """
         try:
             with open(test_file, encoding='utf-8') as f:
-                test_cases = json.loads(f.read())
+                test_cases = loads(f.read())
         except Exception as e:
             raise ValueError(f"Cannot load rule test file: {e}") from e
 
