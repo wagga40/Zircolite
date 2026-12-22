@@ -849,9 +849,9 @@ The floors themselves are listed in [Usage → Standalone binaries](Usage.md#sta
 
 ### Windows ARM64
 
-`pdm.lock` cannot install on Windows ARM64: `evtx` publishes neither a `win_arm64` wheel nor
-an sdist, and `jq`, which pySigma requires, does not build there. `tools/install-win-arm64.py`
-exports the locked requirements without those two, installs them into a uv environment with
+`pdm.lock` cannot install on Windows ARM64: `evtx` publishes no `win_arm64` wheel, and
+`jq`, which pySigma requires, does not build there. `tools/install-win-arm64.py` exports
+the locked requirements without those two, installs them into a uv environment with
 `--no-deps`, adds an `evtx` wheel built with maturin from pyevtx-rs, installs Zircolite
 editable so the kernel compiles where the spec looks for it, and points PDM at that
 environment. pySigma imports `jq` only for a transformation Zircolite never uses.

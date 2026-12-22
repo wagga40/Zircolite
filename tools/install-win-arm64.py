@@ -3,9 +3,9 @@
 
     python tools/install-win-arm64.py --wheels <directory holding the evtx wheel>
 
-`pdm install` cannot work there: evtx publishes no win_arm64 wheel and no
-sdist, and jq cannot be built for the platform. So the lock is exported and
-installed with uv, minus those two:
+`pdm install` cannot work there: evtx publishes no win_arm64 wheel, and jq
+cannot be built for the platform. So the lock is exported and installed with
+uv, minus those two:
 
 - evtx comes from a wheel built beforehand from pyevtx-rs with maturin, and
   must be the version the lock pins;
