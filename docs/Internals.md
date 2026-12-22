@@ -58,6 +58,13 @@ reads values by its own key spellings while translating every column name in the
 to the table's canonical column spelling (and events carrying two spellings of the same
 field merge them into one value before binding). Only a batch holding a stray
 `rowid`/`oid`/`_rowid_` key falls back to one statement over the union.
+
+While the table is empty, the first batch declares all its columns in one `CREATE TABLE`:
+`ALTER TABLE` makes SQLite parse the whole declaration again for each column, which costs a
+small file more than inserting its rows. The processor then empties the connection's cache
+of finished statements, since they hold memory SQLite inserts rows faster with. Columns that
+appear later, and those of a table Zircolite did not create, are added one by one.
+
 `row_id` is a plain `INTEGER PRIMARY KEY`. A column takes its type from the first value it
 receives: `INTEGER`, `NUMERIC` for floats (so ranges compare numerically), or `TEXT`.
 Integers beyond SQLite's signed 64-bit range are stored as floats and may be rounded; the
@@ -137,14 +144,14 @@ merges before filters and cross-file references resolve.
 **Analysis cache.** Normalising, scanning and planning the prefilter for each statement
 share one lexing pass. SQLite then compiles each plan once, against an empty table with every
 column it names, so that no worker has to. The command line keeps the results in the user's
-cache directory
-(`~/Library/Caches/Zircolite`, `%LOCALAPPDATA%\Zircolite\Cache` or
+cache directory (`~/Library/Caches/Zircolite`, `%LOCALAPPDATA%\Zircolite\Cache` or
 `$XDG_CACHE_HOME/zircolite`):
 - one file per selection of statements, keyed by the statements, the Python version, the
   SQLite build (source ID and compile options) and a SHA-256 of the analysing modules
-  (`sqlscan.py`, `prefilter.py`, `analysis_cache.py`), with a payload SHA-256 checksum. PyInstaller builds bake that source digest into
-  `_internal/analysis-fingerprint`, so frozen binaries produce the same portable key across
-  install paths, timestamps and code signatures;
+  (`sqlscan.py`, `prefilter.py`, `analysis_cache.py`), with a payload SHA-256 checksum.
+  PyInstaller builds bake that source digest into `_internal/analysis-fingerprint`, so
+  frozen binaries produce the same portable key across install paths, timestamps and code
+  signatures;
 - the eight newest files are kept in the user's cache directory, and a new selection reuses
   their statements and analyses only the rest;
 - both the Docker image (`--build-rule-cache`, into `/opt/zircolite/cache`) and the

@@ -2575,6 +2575,133 @@ class TestStreamingBugFixes:
         conn.close()
 
 
+class TestFirstColumns:
+    """A first batch declares its columns at once, exactly as adding each would have."""
+
+    COLUMNS = ("Zeta", "alpha", 'quo"te', "Ünïcode", "Number", "with space", "Select",
+               "a; DROP TABLE logs; --", "/* open", "it's", "two\nlines", "ALPHA")
+
+    @pytest.fixture
+    def processor(self, field_mappings_file, test_logger, default_args_config):
+        processor = StreamingEventProcessor(
+            config_file=field_mappings_file, args_config=default_args_config, logger=test_logger,
+        )
+        processor.field_types["Number"] = "INTEGER"
+        return processor
+
+    @staticmethod
+    def _add(processor, conn, columns):
+        """Add ``columns`` and return the ALTER TABLE statements it took."""
+        statements = []
+        conn.set_trace_callback(statements.append)
+        assert processor._ensure_columns_exist_cached(conn, conn.cursor(), columns) is True
+        conn.set_trace_callback(None)
+        assert not conn.in_transaction
+        return [sql for sql in statements if sql.startswith("ALTER TABLE")]
+
+    @staticmethod
+    def _state(processor, conn):
+        return (conn.execute("SELECT sql FROM sqlite_master").fetchall(),
+                conn.execute("PRAGMA table_info(logs)").fetchall(),
+                conn.execute("SELECT * FROM logs").fetchall(),
+                processor._db_columns, processor._column_spellings)
+
+    def _one_by_one(self, processor, columns, prepare=lambda conn: None):
+        """The state one ALTER TABLE per column leaves."""
+        with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
+            processor.create_initial_table(conn)
+            prepare(conn)
+            for column in columns:
+                processor._ensure_columns_exist_cached(conn, conn.cursor(), (column,))
+            return self._state(processor, conn)
+
+    @pytest.mark.parametrize("placeholder", [None, 65536])
+    def test_the_table_is_the_one_altering_it_makes(self, processor, placeholder):
+        def prepare(conn):
+            processor._placeholder_row = placeholder
+            if placeholder is not None:
+                conn.execute("INSERT INTO logs (row_id) VALUES (?)", (placeholder,))
+
+        expected = self._one_by_one(processor, self.COLUMNS, prepare)
+        with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
+            processor.create_initial_table(conn)
+            prepare(conn)
+            assert self._add(processor, conn, self.COLUMNS) == []
+            assert self._state(processor, conn) == expected
+            assert len(expected[2]) == (placeholder is not None)
+
+    @pytest.mark.parametrize("setup", [
+        "INSERT INTO logs (oid) VALUES ('an event')",
+        "INSERT INTO logs (row_id) VALUES (7)",
+        "CREATE INDEX kept ON logs (oid)",
+        "CREATE TRIGGER kept AFTER INSERT ON logs BEGIN SELECT 1; END",
+    ])
+    def test_a_table_in_use_is_altered(self, processor, setup):
+        expected = self._one_by_one(processor, self.COLUMNS, lambda conn: conn.execute(setup))
+        with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
+            processor.create_initial_table(conn)
+            conn.execute(setup)
+            assert len(self._add(processor, conn, self.COLUMNS)) == len(self.COLUMNS) - 1, "alpha is one column"
+            assert self._state(processor, conn) == expected
+
+    def test_a_table_created_elsewhere_is_altered(self, processor):
+        """Dropping it would forget what it was declared with, and its row ID sequence."""
+        with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
+            conn.execute("CREATE TABLE logs (row_id INTEGER PRIMARY KEY AUTOINCREMENT, kept TEXT)")
+            processor.create_initial_table(conn)
+            conn.execute("INSERT INTO logs (row_id) VALUES (9)")
+            conn.execute("DELETE FROM logs")
+            assert self._add(processor, conn, self.COLUMNS)
+            conn.execute("INSERT INTO logs (kept) VALUES ('next')")
+            assert conn.execute("SELECT row_id FROM logs").fetchall() == [(10,)]
+
+    def test_an_open_transaction_is_left_alone(self, processor):
+        with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
+            processor.create_initial_table(conn)
+            conn.execute("BEGIN")
+            assert processor._ensure_columns_exist_cached(conn, conn.cursor(), self.COLUMNS) is True
+            assert conn.in_transaction
+            conn.execute("ROLLBACK")
+            assert len(conn.execute("PRAGMA table_info(logs)").fetchall()) == 3
+
+    def test_no_statement_stays_cached(self, processor):
+        """What a connection caches holds memory SQLite would insert rows faster with."""
+        executed = []
+
+        class Recording(sqlite3.Cursor):
+            def execute(self, sql, *args):
+                executed.append(sql)
+                return super().execute(sql, *args)
+
+        with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
+            processor.create_initial_table(conn)
+            processor._ensure_columns_exist_cached(conn, conn.cursor(Recording), self.COLUMNS)
+        cache_size = 128
+        assert len(set(executed[-cache_size:])) == cache_size
+        assert all(sql.startswith("--") for sql in executed[-cache_size:])
+
+    def test_more_columns_than_sqlite_takes_keep_the_ones_that_fit(self, processor, caplog):
+        with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
+            conn.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, 20)
+            processor.create_initial_table(conn)
+            alters = self._add(processor, conn, tuple(f"field{i}" for i in range(25)))
+            assert len(alters) == 17, "the refused ones never run"
+            names = [row[1] for row in conn.execute("PRAGMA table_info(logs)")]
+            assert names == ["row_id", "rowid", "oid", *(f"field{i}" for i in range(17))]
+            assert processor._db_columns == set(names)
+        assert sum("Could not add column" in record.getMessage() for record in caplog.records) == 8
+
+    @pytest.mark.parametrize("name", ["bad\ud800", "nu\x00l"], ids=["surrogate", "null"])
+    def test_a_name_sqlite_cannot_take_costs_no_other_column(self, processor, monkeypatch, name):
+        # A captured message holding a lone surrogate cannot leave a pytest-xdist worker.
+        monkeypatch.setattr(processor.logger, "disabled", True)
+        with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
+            processor.create_initial_table(conn)
+            self._add(processor, conn, ("good", name, "fine", "last"))
+            names = [row[1] for row in conn.execute("PRAGMA table_info(logs)")]
+            assert names[3:] == ["good", "fine", "last"]
+
+
 class _AliasRefusingCursor(sqlite3.Cursor):
     """Refuses to add a column named after the row ID, as SQLite 3.54 does."""
 

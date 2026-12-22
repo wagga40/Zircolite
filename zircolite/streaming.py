@@ -21,6 +21,7 @@ import operator
 import os
 import re
 import shutil
+import sqlite3
 import tempfile
 import threading
 import types
@@ -376,11 +377,11 @@ _ROWID_ALIASES = frozenset({"rowid", "oid", "_rowid_"})
 # ALTER TABLE ADD COLUMN, and rebuilding the table to add one later slows every
 # insert that follows it.
 ROWID_ALIAS_COLUMNS = ("rowid", "oid")
-_CREATE_LOGS_TABLE = (
-    "CREATE TABLE IF NOT EXISTS logs (row_id INTEGER PRIMARY KEY, "
-    '"rowid" TEXT COLLATE NOCASE, "oid" TEXT COLLATE NOCASE)'
-)
+_LOGS_DECLARATION = 'logs (row_id INTEGER PRIMARY KEY, "rowid" TEXT COLLATE NOCASE, "oid" TEXT COLLATE NOCASE)'
+_CREATE_LOGS_TABLE = f"CREATE TABLE IF NOT EXISTS {_LOGS_DECLARATION}"
 
+# As many as the finished statements a sqlite3 connection caches by default.
+_BLANK_STATEMENTS = tuple(f"-- {number}" for number in range(128))
 
 # Key sets whose INSERT statement is kept; more than this many in one file is
 # unusual enough to just start over.
@@ -833,6 +834,8 @@ class StreamingEventProcessor:
         # plain column, seen]
         "_path_trie",
         "_path_trie_entries",
+        # Row ID of the placeholder a slice starts its table with, while it is there
+        "_placeholder_row",
         "_real_fields_lower",
         "_records_read",
         "_reserved_field_seen",
@@ -1031,6 +1034,7 @@ class StreamingEventProcessor:
         # Sorted-column caching for _insert_batch
         self._last_column_frozenset: frozenset = frozenset()
         self._last_sorted_columns: tuple[str, ...] = ()
+        self._placeholder_row: int | None = None
         self._last_stray: frozenset[str] = frozenset()
         self._shape_inserts: dict[frozenset, tuple[str, Callable[[dict], tuple], frozenset[str],
                                                    Callable[[dict], tuple]]] = {}
@@ -2242,6 +2246,7 @@ class StreamingEventProcessor:
             cursor.execute("INSERT INTO logs (row_id) VALUES (?)", (placeholder,))
             if db_connection.in_transaction:
                 db_connection.commit()
+        self._placeholder_row = placeholder
 
         # Events already committed when a later batch fails. Reporting 0 for
         # the whole file would contradict the rows rules then match against.
@@ -2305,6 +2310,7 @@ class StreamingEventProcessor:
                 cursor.execute("DELETE FROM logs WHERE row_id = ?", (placeholder,))
                 if db_connection.in_transaction:
                     db_connection.commit()
+                self._placeholder_row = None
             cursor.close()
             self._input = None
             self._input_total = 0
@@ -2653,7 +2659,7 @@ class StreamingEventProcessor:
         Returns True if schema was modified, False otherwise.
         """
         db_columns = self._read_columns(cursor) if self._db_columns is None else self._db_columns
-        schema_changed = False
+        schema_changed = self._declare_first_columns(db_connection, cursor, columns, db_columns)
         field_types = self.field_types
 
         # Add missing columns
@@ -2679,6 +2685,53 @@ class StreamingEventProcessor:
                         )
 
         return schema_changed
+
+    def _declare_first_columns(self, db_connection, cursor, columns: tuple, db_columns: set) -> bool:
+        """Declare every missing column in one statement, while the table holds no event.
+
+        SQLite parses the whole declaration again for each ALTER TABLE, so the
+        few hundred columns of a first batch cost a small file more than its
+        rows do. The declaration made here is, to the letter, the one those
+        statements would leave. False, with nothing changed, when the table is
+        in use or SQLite refuses it: columns are then added one by one.
+        """
+        missing: dict[str, str] = {}
+        for col in columns:
+            if (col_lower := col.lower()) not in db_columns:
+                missing.setdefault(col_lower, col)
+        if len(missing) < 2 or db_connection.in_transaction:
+            return False
+        placeholder = self._placeholder_row
+        rows = cursor.execute("SELECT row_id FROM logs LIMIT 2").fetchall()
+        if rows != ([] if placeholder is None else [(placeholder,)]):
+            return False
+        # An index or a trigger would go with the table, and one created elsewhere
+        # is only ever widened.
+        attached = cursor.execute("SELECT sql FROM sqlite_master WHERE tbl_name = 'logs' COLLATE NOCASE").fetchall()
+        declaration = attached[0][0] if len(attached) == 1 else None
+        if not declaration or not declaration.startswith(f"CREATE TABLE {_LOGS_DECLARATION[:-1]}"):
+            return False
+        field_types, discovered = self.field_types, self.discovered_fields
+        declared = "".join(
+            f", {_quote_identifier(col)} {field_types.get(discovered.get(col_lower, col), 'TEXT COLLATE NOCASE')}"
+            for col_lower, col in missing.items())
+        if placeholder is not None:
+            declared += f"); INSERT INTO logs (row_id) VALUES ({placeholder:d}"  # noqa: S608 - a number
+        try:
+            cursor.executescript(f"BEGIN; DROP TABLE logs; {declaration[:-1]}{declared}); COMMIT;")
+        except Exception as exc:
+            with contextlib.suppress(sqlite3.Error):
+                cursor.execute("ROLLBACK")
+            self.logger.debug(f"Columns of the first batch are added one by one: {literal(exc)}")
+            return False
+        # The statements that set the database up stay in the connection's cache,
+        # where they hold the small-allocation slots SQLite would otherwise use
+        # to insert rows. Comments take their place: they compile to nothing.
+        for blank in _BLANK_STATEMENTS:
+            cursor.execute(blank)
+        db_columns.update(missing)
+        self._column_spellings.update(missing)
+        return True
 
     def create_initial_table(self, db_connection):
         """Create the initial logs table with basic structure.
