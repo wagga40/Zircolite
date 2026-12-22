@@ -62,6 +62,7 @@ from .prefilter import (
     prepare_rules,
     rule_queries,
     search_form,
+    unclocked_length,
 )
 from .progress import BoardSlot, Reporter, Steps
 from .results import RowSpool, write_result_json
@@ -127,6 +128,15 @@ def _compile_regex(pattern: str) -> Any:
     compiled = regex_engine.compile(pattern)
     searched = search_form(pattern)
     return compiled if searched == pattern else regex_engine.compile(searched)
+
+
+@lru_cache(maxsize=512)
+def _rule_search(pattern: str) -> tuple[Callable[..., Any], int]:
+    """The search of a rule's pattern, and the longest value it needs no time limit for.
+
+    Reading the CPU clock costs more than most searches of a short value.
+    """
+    return _compile_regex(pattern).search, unclocked_length(search_form(pattern))
 
 
 class _RegexTimeouts:
@@ -546,8 +556,11 @@ class ZircoliteCore:
                 # INTEGER, and search() would raise TypeError on it --
                 # which SQLite reports as a failure of the whole rule.
                 value = str(y)
+                search, unclocked = _rule_search(x)
+                if len(value) <= unclocked:
+                    return 1 if search(value) else 0
                 try:
-                    found = _compile_regex(x).search(value, timeout=REGEX_TIMEOUT_SECONDS)
+                    found = search(value, timeout=REGEX_TIMEOUT_SECONDS)
                 except TimeoutError:
                     # Raising would fail the whole statement, so one planted
                     # event could silence the rule for every other event.

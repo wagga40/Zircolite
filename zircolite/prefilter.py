@@ -366,6 +366,119 @@ def search_form(pattern):
     return head + "".join(atom + repeat for atom, repeat in texts)
 
 
+# Steps a search may take before it is worth reading a clock: a few milliseconds.
+_UNCLOCKED_STEPS = 1_000_000
+_GROUP_OPENING = re.compile(r"\((?:\?:|\?P<\w+>|(?![?*]))")
+_REPEATS: dict[str, tuple[int, int | None]] = {"*": (0, None), "+": (1, None), "?": (0, 1)}
+
+
+def _regex_tree(pattern):
+    """``pattern`` as alternatives, each a list of ``(what, least, most)`` atoms, or raise.
+
+    ``what`` is a group's own alternatives, or the cost of testing one
+    character. ``most`` is None for a repeat without a limit.
+    """
+    branches = []
+    for i, stop in _regex_branches(pattern):
+        atoms = []
+        while i < stop:
+            begin, char = i, pattern[i]
+            what: Any = 1
+            if char == "\\":
+                escaped = pattern[i + 1:i + 2]
+                if not escaped.isascii() or not escaped or (
+                        escaped.isalnum() and escaped not in _REGEX_CLASS_ESCAPES):
+                    raise _Unbounded("escape")
+                i += 2
+            elif char == "[":
+                i = _class_end(pattern, i, stop)
+                what += (i - begin) // 16
+            elif char == "(":
+                opening = _GROUP_OPENING.match(pattern, i)
+                if opening is None:
+                    raise _Unbounded("special group")
+                i = _group_end(pattern, i, stop)
+                what = _regex_tree(pattern[opening.end():i - 1])
+            elif char in "*+?{)":
+                raise _Unbounded("stray")
+            else:
+                i += 1
+            least: int = 1
+            most: int | None = 1
+            if i < stop and pattern[i] in "*+?{":
+                if pattern[i] == "{":
+                    brace = _QUANTIFIER_BRACE.match(pattern, i, stop)
+                    if brace is None or brace.group() == "{}":
+                        raise _Unbounded("brace")
+                    low, high = brace.groups()
+                    least = int(low or 0)
+                    most = least if high is None else int(high) if high else None
+                    i = brace.end()
+                else:
+                    least, most = _REPEATS[pattern[i]]
+                    i += 1
+                # A lazy repeat takes the same paths in another order, and a
+                # possessive one fewer.
+                if i < stop and pattern[i] in "?+":
+                    i += 1
+                if i < stop and pattern[i] in "*+?{":
+                    raise _Unbounded("repeated quantifier")
+            atoms.append((what, least, most))
+        branches.append(atoms)
+    return branches
+
+
+def _paths(branches, length):
+    """How many ways ``branches`` can match from one position, and the steps to try them all."""
+    ways = steps = 0
+    for atoms in branches:
+        reached = spent = 1
+        for what, least, most in atoms:
+            count, cost = (1, what) if isinstance(what, int) else _paths(what, length)
+            if count == 1:
+                # Each further repetition gives one more place to go on from.
+                most = max(length + 1, least) if most is None else most
+                count, cost = most - least + 1, (most + 1) * cost
+            elif (least, most) != (1, 1):
+                if most is None or most > 32:
+                    raise _Unbounded("a choice repeated")
+                cost *= sum(count ** times for times in range(most + 1))
+                count = sum(count ** times for times in range(least, most + 1))
+            spent += reached * cost
+            reached *= count
+        ways += reached
+        steps += spent
+    return ways, steps
+
+
+def _search_steps(tree, length):
+    """At most how many steps a backtracking search of ``length`` characters takes, or raise."""
+    return (length + 1) * _paths(tree, length)[1]
+
+
+def unclocked_length(pattern):
+    """Longest value ``pattern`` can search without a time limit, whatever the value holds.
+
+    Counts every path a backtracking matcher could take, as if each test on the
+    way succeeded and the last one never did. 0 for a pattern that repeats a
+    choice without a limit, whose paths multiply with each character, and for
+    any syntax the reader does not model.
+    """
+    if len(pattern) > 4096 or any(token in pattern for token in ("(*", "\\G", "\\K")):
+        return 0
+    flags = re.match(r"\(\?[ims]+\)", pattern)
+    longest = 0
+    try:
+        tree = _regex_tree(pattern[flags.end():] if flags else pattern)
+        for length in (32 << doubled for doubled in range(16)):
+            if _search_steps(tree, length) > _UNCLOCKED_STEPS:
+                break
+            longest = length
+    except (_Unbounded, RecursionError):
+        return 0
+    return longest
+
+
 def _posting_budget(rows):
     """Row IDs the index may retain: enough for dense literals on large tables."""
     return max(2_000_000, 16 * rows)

@@ -896,6 +896,13 @@ SQLite ships no `REGEXP`; Zircolite registers one, with compiled patterns in an 
   `-f(?:.*\)){1,}.*"` (Invoke-Obfuscation VAR+) could run for hours on a crafted command
   line. Matching uses the `regex` module; a value over budget is a non-match for that event,
   with a warning naming the rule, and the summary counts these events.
+- **Short values need no clock.** Reading the CPU time costs more than searching most of
+  them. `unclocked_length` counts every path a backtracking search could take through a
+  pattern and gives the longest value that keeps it under a million steps, a few
+  milliseconds at worst; only longer values run under the budget. That is thousands of
+  characters for a pattern of fixed length, 512 for a list of file extensions, and 64 for
+  two `.*` between words. A pattern with several more, one that repeats a choice without a
+  limit, as the one above does, and any syntax the reader does not model are always timed.
 
 ### Typing and collation
 
