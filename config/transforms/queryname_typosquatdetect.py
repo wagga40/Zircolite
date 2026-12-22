@@ -78,6 +78,7 @@ def transform(param):
         return ''
     
     findings = []
+    letters = set(main_domain)
     for legit, category in official_domains:
         # Skip if exact match (legitimate)
         if main_domain == legit:
@@ -87,10 +88,16 @@ def transform(param):
         if len(legit) < 3:
             continue
         
-        dist = edit_distance(main_domain, legit)
-        
         # Detect close matches
         threshold = 1 if len(legit) <= 5 else 2
+        
+        # Every character of difference in length, and every letter of the
+        # legitimate name the domain lacks, takes at least one edit. Nearly all
+        # pairs are settled here, without computing the distance.
+        if abs(len(main_domain) - len(legit)) > threshold or len(set(legit) - letters) > threshold:
+            continue
+        
+        dist = edit_distance(main_domain, legit)
         
         if 0 < dist <= threshold:
             # Identify typosquatting technique

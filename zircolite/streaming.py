@@ -653,6 +653,73 @@ def _build_restricted_builtins() -> dict:
     return builtins
 
 
+# A transform's remembered results: the longest value looked up, and the most
+# text one transform keeps. Longer values are script blocks, which seldom repeat.
+_MEMO_VALUE_CHARS = 4096
+_MEMO_CHARS = 1 << 20
+# What an entry costs beside its text
+_MEMO_ENTRY_CHARS = 64
+
+
+@lru_cache(maxsize=1024)
+def _keeps_no_state(code: str) -> bool:
+    """Whether a transform's result can only depend on the value it is given.
+
+    A counter or a list of values already seen would make the second call on a
+    value answer differently from the first. Anything this check does not know
+    to be free of state counts as keeping some.
+    """
+    import ast
+
+    def is_constant(node: ast.AST) -> bool:
+        if isinstance(node, ast.Tuple):
+            return all(map(is_constant, node.elts))
+        return isinstance(node, ast.Constant)
+
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError):
+        return False
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            defaults = [*node.args.defaults, *(d for d in node.args.kw_defaults if d is not None)]
+            if node.decorator_list or not all(map(is_constant, defaults)):
+                return False
+        elif isinstance(node, (ast.Assign, ast.Expr)):
+            if not is_constant(node.value):
+                return False
+        elif not isinstance(node, (ast.Import, ast.ImportFrom)):
+            return False
+    return not any(isinstance(node, ast.Global) for node in ast.walk(tree))
+
+
+class _TransformMemo:
+    """Results of one transform by value, emptied when they reach the bound."""
+
+    __slots__ = ("chars", "results")
+
+    def __init__(self) -> None:
+        self.results: dict[str | int, str | int | None] = {}
+        self.chars = 0
+
+    def store(self, param: str | int, result: Any) -> None:
+        # A list or dict could be changed by the next transform on the field
+        if result is not None and type(result) is not str and type(result) is not int:
+            return
+        size = _MEMO_ENTRY_CHARS
+        if type(param) is str:
+            size += len(param)
+        if type(result) is str:
+            size += len(result)
+        if size > _MEMO_CHARS:
+            return
+        if self.chars + size > _MEMO_CHARS:
+            self.results.clear()
+            self.chars = 0
+        self.results[param] = result
+        self.chars += size
+
+
 def _exec_transform(byte_code, builtins: dict) -> Any:
     """Run compiled transform code and return its ``transform`` function, if any.
 
@@ -862,6 +929,7 @@ class StreamingEventProcessor:
         # Timestamp config (from the field-mappings config)
         "_timestamp_detection_fields",
         "_transform_func_cache",
+        "_transform_memos",
         "_transforms_baked",
         "_verified_columns",
         "aliases",
@@ -988,6 +1056,7 @@ class StreamingEventProcessor:
         # Caches for transforms
         self.compiled_code_cache: dict = {}
         self._transform_func_cache: dict = {}
+        self._transform_memos: dict[str, _TransformMemo] = {}
         self._failed_transforms: set[str] = set()
         self._failed_splits: set[str] = set()
 
@@ -1580,6 +1649,8 @@ class StreamingEventProcessor:
             func = _exec_transform(byte_code, self.RestrictedPython_BUILTINS)
             if func:
                 self._transform_func_cache[code] = func
+                if _keeps_no_state(code):
+                    self._transform_memos[code] = _TransformMemo()
             return func
         except Exception as e:
             # Warn once, not once per value: a transform on CommandLine that
@@ -1594,17 +1665,30 @@ class StreamingEventProcessor:
             return None
 
     def _transform_value(self, code, param):
-        """Transform a value using cached transform function.
+        """Transform a value, or recall the result when the value repeats.
 
         A failing transform falls back to the untransformed value rather than
         losing the event, but it is reported: an alias column quietly holding raw
         values makes every rule written against the derived field stop matching.
         """
+        memo = None
+        kind = type(param)
+        # Not floats: 1.0 and 1 are the same dict key
+        if kind is int or (kind is str and len(param) <= _MEMO_VALUE_CHARS):
+            memo = self._transform_memos.get(code)
+            if memo is not None:
+                # The memo itself stands for "not there": None is a result
+                known = memo.results.get(param, memo)
+                if known is not memo:
+                    return known
         try:
             func = self._get_transform_func(code)
-            if func:
-                return func(param)
-            return param
+            if not func:
+                return param
+            result = func(param)
+            if memo is not None:
+                memo.store(param, result)
+            return result
         except Exception as exc:
             if code not in self._failed_transforms:
                 self._failed_transforms.add(code)

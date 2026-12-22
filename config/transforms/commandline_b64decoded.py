@@ -4,10 +4,26 @@ def transform(param):
     matches = re.findall(base64_pattern, param)
     if not matches:
         return ''
+
+    def may_be_text(data):
+        # What the checks below accept is always text in one of these two
+        # (ASCII is UTF-8). chardet is slow, above all on bytes that are not
+        # text, and most runs that look like Base64 are paths or identifiers.
+        for encoding in ('utf-8', 'utf-16-le'):
+            try:
+                text = data.decode(encoding).strip()
+            except UnicodeDecodeError:
+                continue
+            if len(text) > 10 and text.isprintable():
+                return True
+        return False
+
     decoded_values = []
     for match in matches:
         try:
             decoded_bytes = base64.b64decode(match)
+            if not may_be_text(decoded_bytes):
+                continue
             detection = chardet.detect(decoded_bytes)
             encoding = detection.get('encoding')
             confidence = detection.get('confidence', 0) or 0

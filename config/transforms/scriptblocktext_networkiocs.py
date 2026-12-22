@@ -40,7 +40,7 @@ def transform(param):
             continue
         domains.append(param[start.start():tld.end()])
         pos = tld.end()
-    for domain in set(domains):
+    for domain in dict.fromkeys(domains):
         iocs.append('DOMAIN:' + domain)
 
     return '|'.join(iocs[:20]) if iocs else ''  # Limit total IOCs

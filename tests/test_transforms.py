@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from zircolite import streaming
 from zircolite.config import ProcessingConfig
 from zircolite.streaming import _RESTRICTED_BUILTINS, StreamingEventProcessor
 
@@ -2240,6 +2241,119 @@ class TestTransformsReadOnlySandboxNames:
 
     def test_detects_a_removed_builtin(self):
         assert _global_reads("def transform(param):\n    return bytes.fromhex(param)\n") == {"bytes"}
+
+
+class TestTransformMemo:
+    """A repeated value is transformed once, unless the transform could tell."""
+
+    @pytest.fixture
+    def processor(self, field_mappings_file_multi, test_logger, args_config_json_input):
+        return StreamingEventProcessor(
+            config_file=field_mappings_file_multi,
+            args_config=args_config_json_input,
+            logger=test_logger,
+        )
+
+    def test_repeated_value_runs_once(self, processor):
+        code = "def transform(param):\n    return param.upper()"
+        func = processor._get_transform_func(code)
+        seen = []
+        processor._transform_func_cache[code] = lambda param: seen.append(param) or func(param)
+
+        assert [processor._transform_value(code, v) for v in ("a", "a", "b", "a")] == ["A", "A", "B", "A"]
+        assert seen == ["a", "b"]
+
+    @pytest.mark.parametrize("code", [
+        "def transform(param):\n    return param",
+        "'What it does.'\ndef transform(param):\n    return param",
+        "import re\ndef transform(param):\n    return param",
+        "from re import search\ndef transform(param):\n    return param",
+        "LIMIT = 10\ndef transform(param):\n    return param[:LIMIT]",
+        "WORDS = ('a', ('b', 1))\ndef transform(param):\n    return str(param in WORDS)",
+        "def helper(text):\n    return text\ndef transform(param):\n    return helper(param)",
+        "def transform(param, n=3):\n    return param[:n]",
+    ])
+    def test_stateless_code(self, code):
+        assert streaming._keeps_no_state(code)
+
+    @pytest.mark.parametrize("code", [
+        "n = 0\ndef transform(param):\n    global n\n    n = n + 1\n    return str(n)",
+        "SEEN = []\ndef transform(param):\n    return param",
+        "SEEN = {}\ndef transform(param):\n    return param",
+        "SEEN = ([],)\ndef transform(param):\n    return param",
+        "IT = iter((1, 2))\ndef transform(param):\n    return param",
+        "def transform(param, seen=[]):\n    return param",
+        "def transform(param, *, seen=[]):\n    return param",
+        "def keep(func):\n    return func\n@keep\ndef transform(param):\n    return param",
+        "transform = str",
+        "def transform(",
+    ])
+    def test_stateful_code(self, code):
+        assert not streaming._keeps_no_state(code)
+
+    def test_every_shipped_transform_is_stateless(self, real_config):
+        codes = {name: (TRANSFORMS_DIR / name).read_text() for name in SHIPPED_TRANSFORMS}
+        codes.update({f"inline {field}": entry["code"] for field, entries in real_config["transforms"].items()
+                      for entry in entries if entry.get("type") == "python"})
+        assert [name for name, code in codes.items() if not streaming._keeps_no_state(code)] == []
+
+    def test_stateful_transform_runs_every_time(self, processor):
+        code = "SEEN = []\ndef transform(param):\n    SEEN.append(param)\n    return str(len(SEEN))"
+        assert [processor._transform_value(code, "a") for _ in range(3)] == ["1", "2", "3"]
+
+    def test_list_result_is_not_shared(self, tmp_path):
+        """A transform may return a list for the next one on the field to change."""
+        def entry(code):
+            return {"alias": False, "source_condition": ["json_input"], "code": code}
+
+        config = write_json(tmp_path / "config.json", {"transforms_enabled": True, "transforms": {"Value": [
+            entry("def transform(param):\n    return [param]"),
+            entry("def transform(param):\n    param.append('x')\n    return str(len(param))"),
+        ]}})
+        processor = StreamingEventProcessor(str(config), Namespace(json_input=True), ProcessingConfig())
+        flat = [processor._flatten_event({"Value": "same"}, "source")["Value"] for _ in range(3)]
+        assert flat == ["2", "2", "2"]
+        assert not processor._failed_transforms
+
+    def test_number_and_text_do_not_share_a_result(self, processor):
+        code = "def transform(param):\n    return 'text' if param == '1' else 'number'"
+        assert [processor._transform_value(code, v) for v in (1, "1", 1, "1")] == ["number", "text", "number", "text"]
+
+    def test_equal_numbers_of_two_types_do_not_share_a_result(self, processor):
+        code = "def transform(param):\n    return str(param)"
+        assert [processor._transform_value(code, v) for v in (1, 1.0, 1)] == ["1", "1.0", "1"]
+
+    def test_failing_transform_is_not_remembered(self, processor, monkeypatch):
+        warnings = []
+        monkeypatch.setattr(processor.logger, "warning", warnings.append)
+        code = "def transform(param):\n    return param[99]"
+        assert [processor._transform_value(code, "abc") for _ in range(2)] == ["abc", "abc"]
+        assert len(warnings) == 1
+        assert not processor._transform_memos[code].results
+
+    def test_memo_stays_bounded(self, processor):
+        code = "def transform(param):\n    return param.lower()"
+        for n in range(3000):
+            value = f"{n:04}" + "X" * 996
+            assert processor._transform_value(code, value) == value.lower()
+        memo = processor._transform_memos[code]
+        assert 0 < memo.chars <= streaming._MEMO_CHARS
+        assert sum(len(k) + len(v) for k, v in memo.results.items()) <= memo.chars
+
+    def test_a_very_long_value_is_not_kept(self, processor):
+        code = "def transform(param):\n    return param.lower()"
+        processor._get_transform_func(code)
+        kept = "Y" * streaming._MEMO_VALUE_CHARS
+        assert processor._transform_value(code, kept) == kept.lower()
+        assert processor._transform_value(code, kept + "Y") == kept.lower() + "y"
+        assert list(processor._transform_memos[code].results) == [kept]
+
+    def test_a_result_larger_than_the_bound_is_not_kept(self, processor):
+        code = f"def transform(param):\n    return param * {streaming._MEMO_CHARS} if param == 'ab' else param"
+        processor._get_transform_func(code)
+        processor._transform_value(code, "first")
+        assert len(processor._transform_value(code, "ab")) == 2 * streaming._MEMO_CHARS
+        assert list(processor._transform_memos[code].results) == ["first"]
 
 
 @pytest.mark.parametrize("transform_file", SHIPPED_TRANSFORMS)

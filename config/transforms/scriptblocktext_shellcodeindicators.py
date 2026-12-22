@@ -2,6 +2,15 @@ def transform(param):
     import re
     indicators = []
     param_lower = param.lower()
+    ascii_text = param.isascii()
+
+    def mentions(words, pattern):
+        # Looking for fixed words in the lowercased text gives the answer of the
+        # case-insensitive search, far faster, as long as the text is ASCII:
+        # IGNORECASE also matches the dotless I or the long S, lower() does not.
+        if ascii_text:
+            return any([word in param_lower for word in words])
+        return re.search(pattern, param, re.IGNORECASE)
 
     def in_order(text, patterns, flags=0):
         # Same answer as re.search('p0.*p1.*p2', text, flags), in linear
@@ -70,9 +79,7 @@ def transform(param):
             failed_line = line_end(start.end())
 
     # VirtualAlloc with executable permissions
-    # One case-insensitive search rules out most scripts; 'i' also matches
-    # dotless and dotted I under IGNORECASE, so a lowercase test would not.
-    if (re.search('virtualalloc', param, re.IGNORECASE)
+    if (mentions(['virtualalloc'], 'virtualalloc')
             and (in_order(param, ['virtualalloc', '0x40'], re.IGNORECASE)
                  or in_order(param, ['virtualalloc', 'page_execute'], re.IGNORECASE))):
         indicators.append('EXEC_MEMORY_ALLOC')
@@ -88,15 +95,15 @@ def transform(param):
         indicators.append('CREATE_THREAD')
 
     # Shellcode byte patterns (common NOP sled, syscall patterns)
-    if re.search(r'0x90,\s*0x90|\\x90\\x90', param):
+    if ('0x90,' in param or '\\x90' in param) and re.search(r'0x90,\s*0x90|\\x90\\x90', param):
         indicators.append('NOP_SLED')
 
     # Copy memory operations
-    if re.search(r'marshal\.copy|rtlmovememory|copymemory', param, re.IGNORECASE):
+    if mentions(['marshal.copy', 'rtlmovememory', 'copymemory'], r'marshal\.copy|rtlmovememory|copymemory'):
         indicators.append('MEMORY_COPY')
 
     # Pointer operations
-    if re.search(r'intptr|marshal\.allochglobal', param, re.IGNORECASE):
+    if mentions(['intptr', 'marshal.allochglobal'], r'intptr|marshal\.allochglobal'):
         indicators.append('POINTER_OP')
 
     return '|'.join(indicators) if indicators else ''

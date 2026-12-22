@@ -4,9 +4,9 @@ def transform(param):
     param_lower = param.lower()
 
     # GZip/Deflate compression
-    if re.search(r'gzipstream|io\.compression\.compressionmode', param_lower):
+    if 'gzipstream' in param_lower or 'io.compression.compressionmode' in param_lower:
         findings.append('PACKER:GZIP')
-    if re.search(r'deflatestream', param_lower):
+    if 'deflatestream' in param_lower:
         findings.append('PACKER:DEFLATE')
 
     # Multi-layer encoding: FromBase64String + MemoryStream + StreamReader
@@ -17,20 +17,23 @@ def transform(param):
         findings.append('PACKER:MULTI_ENCODE')
 
     # Nested IEX (multiple Invoke-Expression calls)
-    iex_count = len(re.findall(r'\biex\b|invoke-expression', param_lower))
+    iex_count = 0
+    if 'iex' in param_lower or 'invoke-expression' in param_lower:
+        iex_count = len(re.findall(r'\biex\b|invoke-expression', param_lower))
     if iex_count >= 2:
         findings.append('PACKER:NESTED_IEX')
 
     # Custom char encoding: [char[]] array manipulation
-    if re.search(r'\[char\[\]\]|%\{?\s*\[char\]\s*\$_\s*\}?', param_lower):
+    if '[char' in param_lower and re.search(r'\[char\[\]\]|%\{?\s*\[char\]\s*\$_\s*\}?', param_lower):
         findings.append('PACKER:CUSTOM_ENCODING')
 
     # String reversal
-    if re.search(r'\[array\]::reverse|\.reverse\(\)|-join\s*\[char\[\]\]', param_lower):
+    if (('reverse' in param_lower or '[char[]]' in param_lower)
+            and re.search(r'\[array\]::reverse|\.reverse\(\)|-join\s*\[char\[\]\]', param_lower)):
         findings.append('PACKER:REVERSAL')
 
     # Heavy variable substitution chains
-    var_count = len(re.findall(r'(get-variable|set-variable|new-variable)', param_lower))
+    var_count = sum([param_lower.count(name) for name in ('get-variable', 'set-variable', 'new-variable')])
     if var_count >= 3:
         findings.append('PACKER:VAR_SUBSTITUTION')
 

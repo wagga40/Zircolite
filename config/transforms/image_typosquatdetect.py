@@ -97,16 +97,23 @@ def transform(param):
         return ''
     
     findings = []
+    letters = set(exe_name)
     for target in typosquat_targets:
         # Skip very short names to avoid false positives
         if len(target) < 5:
             continue
         
-        dist = edit_distance(exe_name, target)
-        
         # Require higher similarity for detection
         # Only flag if edit distance is 1-2 AND represents significant % of name
         max_dist = 1 if len(target) <= 7 else 2
+        
+        # Every character of difference in length, and every letter of the
+        # target the name lacks, takes at least one edit. Nearly all pairs are
+        # settled here, without computing the distance.
+        if abs(len(exe_name) - len(target)) > max_dist or len(set(target) - letters) > max_dist:
+            continue
+        
+        dist = edit_distance(exe_name, target)
         
         if 0 < dist <= max_dist:
             # Additional validation: require suspicious character patterns

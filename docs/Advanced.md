@@ -96,8 +96,12 @@ python3 config/transform_tester.py my_transform.py --interactive
 python3 config/transform_tester.py --list-builtins
 ```
 
-Return an empty string when nothing matches (so `!= ''` filters), prefer `alias: true`, and keep
-it fast: it runs on every event with a value.
+Return an empty string when nothing matches (so `!= ''` filters) and prefer `alias: true`.
+
+Zircolite remembers a transform's results, so a value of up to 4,096 characters that repeats is
+not transformed again. This needs a transform that cannot keep state between calls: only functions,
+imports and plain constants at module level, and no `global`, decorator or mutable default. Any
+other runs on every value, so keep patterns and lookup tables inside the function.
 
 ### The catalogue
 
