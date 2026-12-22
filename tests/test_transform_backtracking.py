@@ -424,3 +424,12 @@ def test_runs_that_cannot_be_text_are_ruled_out_cheaply(processor, name):
 def test_a_script_without_any_keyword_is_settled_cheaply(processor, name):
     value = _fill("function Get-Report { param($Path) Write-Output (Test-Path $Path) }\n", FIELD_MAX)
     assert _cost(_func(processor, NEW_DIR / name), value) < _cost(_func(processor, OLD_DIR / name), value) / 3
+
+
+def test_network_iocs_list_domains_in_order(processor):
+    """The order of a set follows the hash seed, so two runs would disagree."""
+    func = _func(processor, NEW_DIR / "scriptblocktext_networkiocs.py")
+    assert func("ping b.com a.net c.org a.net") == "DOMAIN:b.com|DOMAIN:a.net|DOMAIN:c.org"
+
+    names = [f"host{n}.com" for n in range(25)]
+    assert func(" ".join(names)) == "|".join(f"DOMAIN:{name}" for name in names[:20])

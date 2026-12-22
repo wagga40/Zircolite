@@ -20,7 +20,7 @@ def transform(param):
     # Domains (simplified)
     domain_pattern = r'\b([a-zA-Z0-9][-a-zA-Z0-9]*\.(?:com|net|org|io|ru|cn|tk|xyz|top|info|biz))\b'
     domains = re.findall(domain_pattern, param, re.IGNORECASE)
-    for domain in set(domains):
+    for domain in dict.fromkeys(domains):
         iocs.append('DOMAIN:' + domain)
     
     return '|'.join(iocs[:20]) if iocs else ''  # Limit total IOCs
