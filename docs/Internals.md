@@ -41,6 +41,11 @@ Transforms run before splitting, so a transform that *replaces* a value changes 
 parses. Split fields take no alias, and are added only where the event has no field of that name
 in any case, so log content cannot overwrite a real field or `row_id`.
 
+**Remembered transforms.** Command lines, images and users repeat, so each transform keeps its
+results by value, up to a fixed amount of text, for as long as the working database is being filled.
+Only a transform that cannot carry state from one call to the next qualifies: its code is parsed, and
+anything beyond functions, imports and constants at module level makes it run on every value.
+
 **Schema.** Columns are added as fields appear. Events go in by batches of 250, in input order, so
 row IDs follow the log. The first batch declares all its columns in one `CREATE TABLE`: adding them
 one by one makes SQLite parse the whole declaration again each time, which costs a small file more
