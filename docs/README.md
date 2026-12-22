@@ -45,9 +45,9 @@ file or directory to `--ruleset`. See [rulesets and updates](Usage.md#rulesets-a
 
 ## Windows EVTX benchmark
 
-On a 10-core Apple M1 Max, Zircolite scanned 454,806 events in **2.9 s** and
-1,868,682 events in **16.9 s**. RSigma took **4.9 s** and **31.7 s** and used
-the least memory of the four tools, peaking at 203 MiB and 298 MiB.
+On a 10-core Apple M1 Max, Zircolite scanned 454,806 events in **2.4 s** and
+1,868,682 events in **12.7 s**. RSigma took **5.0 s** and **31.3 s** and used
+the least memory of the four tools, peaking at 204 MiB and 297 MiB.
 See the [full comparison](Benchmark.md#results) and the
 [RSigma measurements and setup](Benchmark.md#rsigma-on-main).
 

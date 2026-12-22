@@ -211,7 +211,7 @@ its own rules. See [the benchmark](../docs/Benchmark.md) for results and caveats
 By default the script runs Zircolite and any other tools you specify. Use
 `--only` to run a single tool and skip all other version checks and scans.
 To reproduce the [December RSigma runs](../docs/Benchmark.md#rsigma-on-main),
-use RSigma `5727894` in `/opt/rsigma` and SigmaHQ `5fe667d` in `/opt/sigma`.
+use RSigma `2359437` in `/opt/rsigma` and SigmaHQ `f76bd01` in `/opt/sigma`.
 Build once, then run the benchmark on each input directory.
 
 ```sh
@@ -252,7 +252,7 @@ pdm run python tools/tool-benchmark.py --events /path/to/evtx \
 - Chainsaw needs a mapping file and at least one of `--chainsaw-sigma` (repeatable) and
   `--chainsaw-rules`.
 - RSigma needs an EVTX build with flat fields and repeated `--event` support
-  (Git `main` at `5727894`) and at least one `--rsigma-sigma` directory. Each pass
+  (Git `main` at `5727894` or later) and at least one `--rsigma-sigma` directory. Each pass
   runs `engine eval` once for all visible EVTX files. Before timing, the script
   stages Windows detection rules and builds a pipeline from pySigma's Sysmon
   and Windows mappings. Process creation rules get separate Sysmon 1 and

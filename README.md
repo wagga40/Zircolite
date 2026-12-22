@@ -125,15 +125,15 @@ logs it came from. See [Zircolite Viewer](docs/Viewer.md).
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/pics/benchmark-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/pics/benchmark-light.svg">
-  <img alt="Median wall time in seconds on a 10-core M1 Max. On one channel, Zircolite took 2.9, RSigma 4.9, Hayabusa 19.9 and Chainsaw 48.1. On eleven channels, Zircolite took 16.9, RSigma 31.7, Hayabusa 102.2 and Chainsaw 179.2." src="docs/pics/benchmark-light.svg">
+  <img alt="Median wall time in seconds on a 10-core M1 Max. On one channel, Zircolite took 2.4, RSigma 5.0, Hayabusa 20.3 and Chainsaw 47.4. On eleven channels, Zircolite took 12.7, RSigma 31.3, Hayabusa 101.1 and Chainsaw 178.1." src="docs/pics/benchmark-light.svg">
 </picture>
 
-On a 10-core Apple M1 Max, Zircolite finished both scans fastest, in **2.9 s**
-and **16.9 s**. Peak memory across its ten workers and parent process reached
-1,600 MiB and 2,559 MiB. [RSigma on `main`](docs/Benchmark.md#rsigma-on-main)
-finished second at **4.9 s** and **31.7 s** and used the least memory,
-203 MiB and 298 MiB. See the [four-tool comparison](docs/Benchmark.md#results)
-and [Zircolite’s before-and-after results](docs/Benchmark.md#evtx-prefilter-and-worker-memory).
+On a 10-core Apple M1 Max, Zircolite finished both scans fastest, in **2.4 s**
+and **12.7 s**. Peak memory across its ten workers and parent process reached
+1,456 MiB and 2,799 MiB. [RSigma on `main`](docs/Benchmark.md#rsigma-on-main)
+finished second at **5.0 s** and **31.3 s** and used the least memory,
+204 MiB and 297 MiB. See the [four-tool comparison](docs/Benchmark.md#results)
+and [Zircolite’s before-and-after results](docs/Benchmark.md#changes-since-4110).
 
 ## Tutorials, references and related projects
 
