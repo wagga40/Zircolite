@@ -121,6 +121,24 @@ used `evtx` 0.18.0 and msgspec 0.23.0. The SOC files gain most: they are small, 
 running the rules takes most of the time. The compiled literal search alone is 3.3 to 6.3
 times faster than the Aho–Corasick automaton it replaces, on values from the three inputs.
 
+## Fixed cost of each database
+
+The same day, `8d527da` was compared with `bc0657c`, which lowers what every file or
+slice costs whatever it holds. The compile checks of the
+[prefilter](Internals.md#rule-execution) come from the analysis cache, a file's first columns
+are declared in one statement, most rules without a candidate event are settled together, and
+[short values](Internals.md#the-regexp-function) are searched by regex without a clock.
+Detections were the same, and so were the exports listed above on HANCITOR.
+
+| Input | Wall time (s) | Time saved | CPU time (s) | CPU saved | Peak RSS (MiB) | Detections |
+|---|---:|---:|---:|---:|---:|---:|
+| HANCITOR | 2.44 → 2.40 | 1.7% | 17.2 → 16.3 | 5.0% | 1,454 → 1,452 | 162,224 |
+| T001 | 13.23 → 13.24 | none | 115.0 → 113.4 | 1.5% | 2,742 → 2,794 | 264,202 |
+| SOC, 450 files | 13.46 → 12.57 | 6.6% | 124.0 → 116.1 | 6.4% | 1,587 → 1,586 | 288,297 |
+
+HANCITOR ran fifteen times for each version, the others three, with the settings of the
+previous test. One 16 MB file on its own went from 0.69 to 0.59 s.
+
 ## EVTX prefilter and worker memory
 
 In a separate test, the optimized Zircolite build used **7.3–16.2% less peak

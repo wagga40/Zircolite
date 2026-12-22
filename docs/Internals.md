@@ -58,6 +58,13 @@ reads values by its own key spellings while translating every column name in the
 to the table's canonical column spelling (and events carrying two spellings of the same
 field merge them into one value before binding). Only a batch holding a stray
 `rowid`/`oid`/`_rowid_` key falls back to one statement over the union.
+
+While the table is empty, the first batch declares all its columns in one `CREATE TABLE`:
+`ALTER TABLE` makes SQLite parse the whole declaration again for each column, which costs a
+small file more than inserting its rows. The processor then empties the connection's cache
+of finished statements, since they hold memory SQLite inserts rows faster with. Columns that
+appear later, and those of a table Zircolite did not create, are added one by one.
+
 `row_id` is a plain `INTEGER PRIMARY KEY`. A column takes its type from the first value it
 receives: `INTEGER`, `NUMERIC` for floats (so ranges compare numerically), or `TEXT`.
 Integers beyond SQLite's signed 64-bit range are stored as floats and may be rounded; the
@@ -135,14 +142,16 @@ Python one without LibYAML) and passed to `SigmaCollection.from_dicts`, so every
 merges before filters and cross-file references resolve.
 
 **Analysis cache.** Normalising, scanning and planning the prefilter for each statement
-share one lexing pass. The command line keeps the results in the user's cache directory
-(`~/Library/Caches/Zircolite`, `%LOCALAPPDATA%\Zircolite\Cache` or
+share one lexing pass. SQLite then compiles each plan once, against an empty table with every
+column it names, so that no worker has to. The command line keeps the results in the user's
+cache directory (`~/Library/Caches/Zircolite`, `%LOCALAPPDATA%\Zircolite\Cache` or
 `$XDG_CACHE_HOME/zircolite`):
-- one file per selection of statements, keyed by the statements, the Python version and a
-  SHA-256 of the analysing modules (`sqlscan.py`, `prefilter.py`, `analysis_cache.py`), with
-  a payload SHA-256 checksum. PyInstaller builds bake that source digest into
-  `_internal/analysis-fingerprint`, so frozen binaries produce the same portable key across
-  install paths, timestamps and code signatures;
+- one file per selection of statements, keyed by the statements, the Python version, the
+  SQLite build (source ID and compile options) and a SHA-256 of the analysing modules
+  (`sqlscan.py`, `prefilter.py`, `analysis_cache.py`), with a payload SHA-256 checksum.
+  PyInstaller builds bake that source digest into `_internal/analysis-fingerprint`, so
+  frozen binaries produce the same portable key across install paths, timestamps and code
+  signatures;
 - the eight newest files are kept in the user's cache directory, and a new selection reuses
   their statements and analyses only the rest;
 - both the Docker image (`--build-rule-cache`, into `/opt/zircolite/cache`) and the
@@ -237,9 +246,14 @@ detections are identical with the filter on or off.
 - Candidates reach SQLite ahead of the original predicate through parameterized
   `rewrite_bound`: `logs.row_id = ?` for a single candidate, or
   `logs.row_id IN (SELECT value FROM json_each(?))` with the JSON array bound as a parameter
-  (the non-parameterized `rewrite()` helper embeds `json_each('[...]')`). A rule with no
-  candidates is not sent to SQLite at all. A candidate set holding at least half the rows
-  the rule's bounds select is bypassed.
+  (the non-parameterized `rewrite()` helper embeds `json_each('[...]')`). A candidate set
+  holding at least half the rows the rule's bounds select is bypassed.
+- A rule with no candidates is not sent to SQLite at all, and in most files that is nearly
+  every rule. Each plan therefore keeps one set of literals of which any matching event
+  holds at least one (of an AND, the side with the longest literals). Once the index is
+  built, comparing these sets with the literals found settles about nine in ten of those
+  rules at once; the others have their candidates combined. A rule with a `REGEXP` always
+  takes the second path, which reports a pattern that does not compile.
 - For plain per-event queries on a fresh working EVTX table (in-memory or
   `--working-db disk`), the same source information can shorten `SELECT *`: for candidate
   sets of at least 32 rows (including broad bypasses) and for unbounded bypasses under
@@ -257,8 +271,8 @@ detections are identical with the filter on or off.
 - A process keeps what a database taught it about the statements for the next one, since a
   worker meets the same rules on every file or slice:
   - the compile check of a statement, reused wherever the table has every column the
-    statement names and only `BINARY` or `NOCASE` collations. A check that failed is made
-    again;
+    statement names and only `BINARY` or `NOCASE` collations. The analysis cache supplies it
+    for the first database too. A check that failed is made again;
   - the bounds of the last database's plans, with the literals and fields they need, for each
     combination of text and non-text equality columns;
   - each field's automaton or matcher, for as long as the next database asks for the same
@@ -835,9 +849,9 @@ The floors themselves are listed in [Usage → Standalone binaries](Usage.md#sta
 
 ### Windows ARM64
 
-`pdm.lock` cannot install on Windows ARM64: `evtx` publishes neither a `win_arm64` wheel nor
-an sdist, and `jq`, which pySigma requires, does not build there. `tools/install-win-arm64.py`
-exports the locked requirements without those two, installs them into a uv environment with
+`pdm.lock` cannot install on Windows ARM64: `evtx` publishes no `win_arm64` wheel, and
+`jq`, which pySigma requires, does not build there. `tools/install-win-arm64.py` exports
+the locked requirements without those two, installs them into a uv environment with
 `--no-deps`, adds an `evtx` wheel built with maturin from pyevtx-rs, installs Zircolite
 editable so the kernel compiles where the spec looks for it, and points PDM at that
 environment. pySigma imports `jq` only for a transformation Zircolite never uses.
@@ -882,6 +896,13 @@ SQLite ships no `REGEXP`; Zircolite registers one, with compiled patterns in an 
   `-f(?:.*\)){1,}.*"` (Invoke-Obfuscation VAR+) could run for hours on a crafted command
   line. Matching uses the `regex` module; a value over budget is a non-match for that event,
   with a warning naming the rule, and the summary counts these events.
+- **Short values need no clock.** Reading the CPU time costs more than searching most of
+  them. `unclocked_length` counts every path a backtracking search could take through a
+  pattern and gives the longest value that keeps it under a million steps, a few
+  milliseconds at worst; only longer values run under the budget. That is thousands of
+  characters for a pattern of fixed length, 512 for a list of file extensions, and 64 for
+  two `.*` between words. A pattern with several more, one that repeats a choice without a
+  limit, as the one above does, and any syntax the reader does not model are always timed.
 
 ### Typing and collation
 

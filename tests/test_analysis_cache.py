@@ -2,8 +2,10 @@
 
 import hashlib
 import os
+import sqlite3
 import sys
 from collections import Counter
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -415,3 +417,107 @@ def test_seed_rules_accepts_rule_dicts_and_validates(cache_dir):
 
     with pytest.raises(ValueError, match="no rule statements"):
         analysis_cache.seed_rules([])
+
+
+class _CountsCompileChecks:
+    """A connection that counts the compile checks sent through it."""
+
+    def __init__(self, conn):
+        self.conn = conn
+        self.checks = 0
+
+    def execute(self, sql, *args):
+        self.checks += sql.startswith("EXPLAIN ")
+        return self.conn.execute(sql, *args)
+
+    def __getattr__(self, name):
+        return getattr(self.conn, name)
+
+
+def _index(rules, columns):
+    """The prefilter over a small table with ``columns``, and the checks it made."""
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
+        conn.create_function("regexp", 2, lambda pattern, value: 0)
+        conn.execute(f"CREATE TABLE logs(row_id INTEGER PRIMARY KEY, {columns})")
+        conn.execute("INSERT INTO logs DEFAULT VALUES")
+        counting = _CountsCompileChecks(conn)
+        with closing(prefilter.LiteralPrefilter(counting, rules)) as index:
+            return sorted(index.plans), counting.checks
+
+
+COMPILED = [{"rule": [
+    "SELECT * FROM logs WHERE Image LIKE '%editor.exe' AND EventID=1",
+    "SELECT * FROM logs WHERE NOT User LIKE '%system%' AND Image LIKE '%shell%'",
+    "SELECT * FROM logs WHERE Image REGEXP 'needle[0-9]+'",
+]}]
+COLUMNS = "Image TEXT COLLATE NOCASE, User TEXT COLLATE NOCASE, EventID INTEGER"
+
+
+def test_a_cached_analysis_spares_the_first_database_its_compile_checks(cache_dir):
+    forget()
+    expected, checks = _index(COMPILED, COLUMNS)
+    assert len(expected) == checks == 3
+    for source in ("analysed", "read from disk"):
+        forget()
+        assert analysis_cache.warm(COMPILED) is (source == "read from disk")
+        assert _index(COMPILED, COLUMNS) == (expected, 0), source
+
+
+@pytest.mark.parametrize("columns, plans", [
+    # Nothing to look the user up in: the statement cannot run here as it is.
+    ("Image TEXT COLLATE NOCASE, EventID INTEGER", 2),
+    # A collation the cached answer says nothing about.
+    ("Image TEXT COLLATE RTRIM, User TEXT, EventID INTEGER", 3),
+])
+def test_a_table_the_cached_check_does_not_cover_is_checked_again(cache_dir, columns, plans):
+    analysis_cache.warm(COMPILED)
+    kept, checks = _index(COMPILED, columns)
+    assert len(kept) == plans
+    assert checks == (3 if "RTRIM" in columns else 1)
+
+
+def test_a_statement_sqlite_refuses_is_never_cached_as_compiling(cache_dir):
+    too_deep = "SELECT * FROM logs WHERE Image LIKE '%needle%'" + "".join(f" AND Image != {i}" for i in range(1100))
+    rules = [{"rule": [too_deep, *COMPILED[0]["rule"]]}]
+    for _ in range(2):
+        analysis_cache.warm(rules)
+        assert not prefilter._plan_for(sqlscan.normalize_rule_sql(too_deep)).compiles
+        plans, checks = _index(rules, COLUMNS)
+        assert len(plans) == 3 and checks == 1
+        forget()
+
+
+def test_every_shipped_plan_is_cached_as_compiling(cache_dir):
+    rules = loads(RULESET.read_bytes())
+    analysis_cache.warm(rules)
+    texts = {sqlscan.normalize_rule_sql(query) for query in prefilter.rule_queries(rules)}
+    plans = [plan for text in texts if (plan := prefilter._plan_for(text))]
+    assert len(plans) > 3000 and all(plan.compiles for plan in plans)
+
+
+def test_more_columns_than_a_table_holds_are_checked_in_parts(cache_dir):
+    rules = [{"rule": [f"SELECT * FROM logs WHERE Field{i} LIKE '%needle%'" for i in range(2500)]}]
+    analysis_cache.warm(rules)
+    assert all(prefilter._plan_for(query).compiles for query in rules[0]["rule"])
+
+
+@pytest.mark.parametrize("flag", ["1", "null", '"yes"'])
+def test_a_plan_with_a_damaged_compile_answer_is_recomputed(cache_dir, flag):
+    rules = [{"rule": COMPILED[0]["rule"][:1]}]
+    analysis_cache.warm(rules)
+    path = next(cache_dir.glob("analysis-*.json"))
+    _, meta, plan = path.read_bytes().split(b"\n")
+    assert plan.endswith(b",true]")
+    write_checksummed_payload(path, meta + b"\n" + plan[:-len(b"true]")] + flag.encode() + b"]")
+    forget()
+    assert analysis_cache.warm(rules) is True
+    assert prefilter._plan_for(sqlscan.normalize_rule_sql(rules[0]["rule"][0])).compiles is False
+
+
+def test_another_sqlite_build_reads_none_of_these_answers(cache_dir, monkeypatch):
+    analysis_cache.warm(COMPILED)
+    forget()
+    assert analysis_cache.warm(COMPILED) is True
+    forget()
+    monkeypatch.setattr(analysis_cache, "_sqlite_build", lambda: b"3.99.0")
+    assert analysis_cache.warm(COMPILED) is False

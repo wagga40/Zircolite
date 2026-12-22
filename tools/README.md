@@ -109,8 +109,7 @@ and the assets. The tests use it; releases do not.
 ## install-win-arm64.py
 
 Installs the development environment on Windows on ARM64. `pdm install` cannot do it
-there: evtx has neither a `win_arm64` wheel nor an sdist, and jq does not build on that
-platform.
+there: evtx has no `win_arm64` wheel, and jq does not build on that platform.
 
 ```sh
 uvx maturin build --release   # in a pyevtx-rs checkout at the tag the lock pins
