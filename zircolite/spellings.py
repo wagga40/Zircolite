@@ -11,8 +11,9 @@ import sqlite3
 from collections.abc import Iterable
 from typing import Any
 
-import orjson
 from pyroaring import BitMap64
+
+from ._json import dumps, loads
 
 # Saved databases may contain negative row IDs; bitmaps hold unsigned ones.
 _UNSIGNED = (1 << 64) - 1
@@ -40,7 +41,7 @@ def record_spellings(
     for position, names in spelled:
         spelling = ids.get(names)
         if spelling is None:
-            text = orjson.dumps(names).decode()
+            text = dumps(names).decode()
             cursor.execute("INSERT OR IGNORE INTO field_spellings(names) VALUES (?)", (text,))
             spelling = ids[names] = cursor.execute(
                 "SELECT id FROM field_spellings WHERE names = ?", (text,)).fetchone()[0]
@@ -84,7 +85,7 @@ class FieldSpellings:
             "AND name IN ('field_spellings', 'logs_spelling')")}
         recorded = []
         if len(tables) == 2:
-            names = {spelling: orjson.loads(text)
+            names = {spelling: loads(text)
                      for spelling, text in connection.execute("SELECT id, names FROM field_spellings")}
             rows: dict[int, BitMap64] = {spelling: BitMap64() for spelling in names}
             for row_id, spelling in connection.execute("SELECT row_id, spelling FROM logs_spelling"):

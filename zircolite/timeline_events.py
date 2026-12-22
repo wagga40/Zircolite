@@ -11,8 +11,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
-import orjson
-
+from ._json import loads
 from .console import LEVEL_PRIORITY
 from .fulltext import FIELD
 from .package_spool import (
@@ -54,7 +53,7 @@ def _event_key(event: dict) -> int | None:
 
 @lru_cache(maxsize=128)
 def _renames(text: str) -> dict[str, str]:
-    return {ascii_lower(name): name for name in orjson.loads(text)}
+    return {ascii_lower(name): name for name in loads(text)}
 
 
 @lru_cache(maxsize=256)

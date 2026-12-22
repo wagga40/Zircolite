@@ -34,8 +34,7 @@ from datetime import timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any, BinaryIO
 
-import orjson
-
+from ._json import dumps, dumps_sorted
 from .attack import extract_attack_tactics, extract_attack_techniques
 from .package_spool import (
     _EPOCH,
@@ -313,7 +312,7 @@ def _timestamp_text(raw: Any, instant: int | None, zone: tzinfo | str | None = N
 
 def _text(value: Any) -> str:
     if isinstance(value, (dict, list)):
-        return orjson.dumps(value, option=orjson.OPT_SORT_KEYS).decode()
+        return dumps_sorted(value).decode()
     return str(value)
 
 
@@ -798,13 +797,13 @@ class Renderer:
         if rule:
             values.update(rule)
         get = values.get
-        return orjson.dumps({header: get(column) for header, column in self._header_columns})
+        return dumps({header: get(column) for header, column in self._header_columns})
 
     def _line(self, values: dict[str, Any], rule: dict[str, Any], instant: int | None,
               position: int, identity: str, source: Any) -> bytes:
         """A detection line with its fixed-length identity key and copy source."""
         key = f"{self._time_key(instant)}{position:08x}{identity}"
-        return b"".join((key.encode("ascii"), b"\t", orjson.dumps(source or ""), b"\t", self._payload(values, rule), self.end))
+        return b"".join((key.encode("ascii"), b"\t", dumps(source or ""), b"\t", self._payload(values, rule), self.end))
 
 
 class SortedRuns:

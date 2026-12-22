@@ -84,3 +84,23 @@ def test_oversized_integer_roundtrip():
     big = 1 << 70
     raw = dumps({"big": big})
     assert loads(raw)["big"] == big
+
+
+def test_write_performance_report_handles_non_str_keys_and_paths(tmp_path):
+    from pathlib import Path
+
+    from zircolite.performance import write_performance_report
+
+    out = tmp_path / "perf.json"
+    report = {
+        "path": Path("/tmp/example"),  # noqa: S108
+        "nested": {1: "int-key", None: "none-key", ("a", 2): "tuple-key"},
+    }
+    write_performance_report(out, report)
+    text = out.read_text(encoding="utf-8")
+    assert text.endswith("\n")
+    parsed = loads(text)
+    assert parsed["path"] == "/tmp/example"  # noqa: S108
+    assert parsed["nested"]["1"] == "int-key"
+    assert parsed["nested"]["null"] == "none-key"
+    assert parsed["nested"]["('a', 2)"] == "tuple-key"

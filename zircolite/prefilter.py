@@ -16,9 +16,9 @@ from functools import lru_cache
 from typing import Any
 
 import ahocorasick
-import orjson
 from pyroaring import BitMap64
 
+from ._json import dumps, loads
 from .shutdown import is_shutdown_requested
 from .sqlscan import (
     _unquote,
@@ -474,7 +474,7 @@ def _plan_for(sql, *, tokenize=None):
     plan = None
     if raw is not None:
         try:
-            plan = plan_from_json(orjson.loads(raw), sql)
+            plan = plan_from_json(loads(raw), sql)
         except (ValueError, TypeError, KeyError, IndexError):
             raw = None
     if raw is None:
@@ -1359,12 +1359,12 @@ class LiteralPrefilter:
         if parameterized:
             if len(candidates) == 1:
                 return f"{head} logs.row_id = ? AND ({body})", (next(iter(candidates)),)
-            row_ids = orjson.dumps(list(candidates)).decode("ascii")
+            row_ids = dumps(list(candidates)).decode("ascii")
             return f"{head} logs.row_id IN (SELECT value FROM json_each(?)) AND ({body})", (row_ids,)  # noqa: S608 -- parameterized json_each
         # Row IDs are integers, so the JSON text needs no escaping. A literal keeps
         # rewrite() a plain statement; SQLite parses it once per execution.
-        row_ids = orjson.dumps(list(candidates)).decode()
-        return f"{head} logs.row_id IN (SELECT value FROM json_each('{row_ids}')) AND ({body})", ()  # noqa: S608 -- integers serialised by orjson
+        row_ids = dumps(list(candidates)).decode()
+        return f"{head} logs.row_id IN (SELECT value FROM json_each('{row_ids}')) AND ({body})", ()  # noqa: S608 -- integers serialised by msgspec
 
     def rewrite(self, sql, *, project=False):
         return self._rewrite_query(sql, project=project, parameterized=False)[0]

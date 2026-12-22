@@ -28,8 +28,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import orjson as json
-
 from zircolite.utils import (
     ARCHIVE_PASSWORD_ERROR_MESSAGE,
     COMPRESSED_SUFFIXES,
@@ -37,6 +35,7 @@ from zircolite.utils import (
     sniff_csv_delimiter,
 )
 
+from ._json import loads
 from .formats import EXTENSION_FALLBACKS
 
 # =========================================================================
@@ -995,14 +994,14 @@ class LogTypeDetector:
         text = self._decode_sample(sample_bytes)
         try:
             if is_json_array:
-                data = json.loads(text)
+                data = loads(text)
                 if isinstance(data, list) and data and isinstance(data[0], dict):
                     return data[0]
                 return None
             for line in text.split("\n"):
                 line = line.strip()
                 if line:
-                    event = json.loads(line)
+                    event = loads(line)
                     if isinstance(event, dict):
                         return event
             return None
@@ -1015,7 +1014,7 @@ class LogTypeDetector:
                     continue
                 line = line.removesuffix(",")
                 try:
-                    event = json.loads(line)
+                    event = loads(line)
                     if isinstance(event, dict):
                         return event
                 except Exception:
@@ -1024,7 +1023,7 @@ class LogTypeDetector:
             candidate = _first_balanced_object(text)
             if candidate is not None:
                 try:
-                    event = json.loads(candidate)
+                    event = loads(candidate)
                     if isinstance(event, dict):
                         return event
                 except Exception:

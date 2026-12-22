@@ -334,7 +334,7 @@ def flatten_event(self, event_dict: dict, filename: str) -> dict | None:
                     continue
                 is_int = isinstance(value, int)
                 if is_int and not -(1 << 63) <= value < (1 << 63):
-                    # Past SQLite's INTEGER range; stored as REAL, like orjson reads it
+                    # Past SQLite's INTEGER range; stored as REAL
                     self.rounded_integer_fields.add(key)
                     value = float(value)
                     is_int = False

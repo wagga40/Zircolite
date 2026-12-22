@@ -1,5 +1,6 @@
 """Low-overhead, exclusive stage timings and serializable run diagnostics."""
 
+import json
 import os
 import tempfile
 from contextlib import contextmanager
@@ -7,8 +8,6 @@ from functools import wraps
 from pathlib import Path
 from time import perf_counter
 from typing import Any
-
-import orjson
 
 STAGES = ("setup", "ingestion", "indexes", "prefilter", "detection", "output", "finalization")
 STAGE_LABELS = {
@@ -71,13 +70,32 @@ def aggregate_stages(records):
     return {name: sum(record["seconds"].get(name, 0.0) for record in records) for name in STAGES}
 
 
+_JSON_KEY_TYPES = (str, int, float, bool)
+
+
+def _stringify_keys(obj: Any) -> Any:
+    """Convert dict keys that stdlib json rejects (e.g. tuple, Path) to str."""
+    if isinstance(obj, dict):
+        return {
+            (k if k is None or isinstance(k, _JSON_KEY_TYPES) else str(k)): _stringify_keys(v)
+            for k, v in obj.items()
+        }
+    if isinstance(obj, list):
+        return [_stringify_keys(v) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(_stringify_keys(v) for v in obj)
+    return obj
+
+
 def write_performance_report(path, report):
     """Replace a complete report atomically; leave no partial JSON on failure."""
     destination = Path(path)
     fd, temporary = tempfile.mkstemp(prefix=".zircolite-metrics-", dir=destination.parent)
     try:
         with os.fdopen(fd, "wb") as output:
-            output.write(orjson.dumps(report, option=orjson.OPT_INDENT_2 | orjson.OPT_NON_STR_KEYS, default=str))
+            output.write(
+                json.dumps(_stringify_keys(report), indent=2, default=str, ensure_ascii=False).encode("utf-8")
+            )
             output.write(b"\n")
         os.replace(temporary, destination)
     finally:

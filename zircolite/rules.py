@@ -23,7 +23,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import orjson as json
 import yaml
 
 # Rich progress for downloads and conversion
@@ -38,6 +37,7 @@ from rich.progress import (
 )
 
 from . import analysis_cache
+from ._json import JSONDecodeError, dumps_indented, loads
 from .assets import bundled_dir
 from .config import RulesetConfig
 
@@ -284,8 +284,8 @@ class RulesUpdater:
         if not path.is_file():
             return None
         try:
-            manifest = json.loads(path.read_bytes())
-        except json.JSONDecodeError as e:
+            manifest = loads(path.read_bytes())
+        except JSONDecodeError as e:
             raise RulesUpdateError(f"{self.manifest_name} is not valid JSON: {e}") from e
         version = manifest.get("schema_version") if isinstance(manifest, dict) else None
         if version != self.manifest_version:
@@ -668,9 +668,9 @@ class RulesetHandler:
             with open(filepath, encoding="utf-8") as file:
                 content = file.read()
                 try:
-                    json.loads(content)
+                    loads(content)
                     return True
-                except json.JSONDecodeError:
+                except JSONDecodeError:
                     return False
         return None
 
@@ -989,7 +989,7 @@ class RulesetHandler:
                 temp_ruleset_name = self.rand_ruleset_name(str(path))
                 with open(temp_ruleset_name, "w", encoding="utf-8") as outfile:
                     outfile.write(
-                        json.dumps(ruleset, option=json.OPT_INDENT_2).decode("utf-8")
+                        dumps_indented(ruleset).decode("utf-8")
                     )
                 self.logger.info(f"[+] Saved ruleset as : {make_file_link(temp_ruleset_name)}")
 
@@ -1012,7 +1012,7 @@ class RulesetHandler:
                 if ruleset_path.suffix == ".json":
                     try:
                         with open(ruleset_path, "rb") as f:
-                            parsed = json.loads(f.read().removeprefix(b"\xef\xbb\xbf"))
+                            parsed = loads(f.read().removeprefix(b"\xef\xbb\xbf"))
                         # A Zircolite ruleset is an array of rule objects. Well-formed
                         # JSON of any other shape reached the rule loop and died on a
                         # bare AttributeError naming neither the file nor the problem.
@@ -1032,7 +1032,7 @@ class RulesetHandler:
                             continue
                         ruleset_list.append(parsed)
                         self.logger.info(f"    [>] Loaded compiled ruleset {make_file_link(str(ruleset_path))}")
-                    except json.JSONDecodeError:
+                    except JSONDecodeError:
                         self._unrecognized_ruleset(ruleset_path)
                     except Exception as e:
                         self.ruleset_load_failed = True

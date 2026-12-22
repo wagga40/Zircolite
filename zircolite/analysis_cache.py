@@ -23,9 +23,8 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-import orjson
-
 from . import prefilter, sqlscan
+from ._json import dumps, loads
 from .prefilter import rule_queries
 from .sqlscan import QueryScan
 
@@ -164,7 +163,7 @@ def _load(
     """Read only a compatible selection. No in-memory state changes until its entries decode."""
     try:
         with path.open("rb") as handle:
-            header = orjson.loads(handle.readline())
+            header = loads(handle.readline())
             if not isinstance(header, dict) or header.get("format") != FORMAT:
                 return {}
             ids = header["queries"]
@@ -237,11 +236,11 @@ def _lines(index: dict[str, str], recovered: dict[str, tuple[bytes, bytes]]) -> 
         text = sqlscan._NORMALIZED[query]
         plan = prefilter._PLANS[text]
         plan_scan = None if plan is None or plan.sql in (query, text) else _scan_entry(sqlscan._SCANS[plan.sql])
-        yield orjson.dumps([
+        yield dumps([
             None if text == query else text, _scan_entry(sqlscan._SCANS[query]),
             None if text == query else _scan_entry(sqlscan._SCANS[text]), plan_scan,
         ])
-        yield orjson.dumps(None if plan is None else prefilter.plan_to_json(plan, text))
+        yield dumps(None if plan is None else prefilter.plan_to_json(plan, text))
 
 
 def _save(path: Path, index: dict[str, str], recovered: dict[str, tuple[bytes, bytes]]) -> None:
@@ -255,8 +254,8 @@ def _write(path: Path, index: dict[str, str], recovered: dict[str, tuple[bytes, 
     # Line by line: decoding them one at a time never holds the whole
     # file as Python objects.
     payload = b"\n".join(_lines(index, recovered))
-    header = orjson.dumps({"format": FORMAT, "queries": list(index),
-                           "sha256": hashlib.sha256(payload).hexdigest()})
+    header = dumps({"format": FORMAT, "queries": list(index),
+                    "sha256": hashlib.sha256(payload).hexdigest()})
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".analysis-", suffix=".tmp")
     try:
@@ -300,7 +299,7 @@ def _decode_scan(entry: Any) -> QueryScan:
 
 
 def _decode_metadata(meta: bytes) -> tuple[str | None, QueryScan, QueryScan, QueryScan | None]:
-    text, query_scan, text_scan, plan_scan = orjson.loads(meta)
+    text, query_scan, text_scan, plan_scan = loads(meta)
     if text is not None and not isinstance(text, str):
         raise ValueError("bad normalized text")
     if (text is None) != (text_scan is None):
@@ -327,7 +326,7 @@ def _restore(entries: dict[str, tuple[bytes, bytes]], wanted: dict[str, str]) ->
         scans[text] = normalized_scan
         plans[text] = raw
         if plan_scan is not None:
-            plan = prefilter.plan_from_json(orjson.loads(raw), text)
+            plan = prefilter.plan_from_json(loads(raw), text)
             scans[plan.sql] = plan_scan
     sqlscan._NORMALIZED.update(normalized)
     sqlscan._SCANS.update(scans)

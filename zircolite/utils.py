@@ -33,10 +33,10 @@ from typing import (
     cast,
 )
 
-import orjson
 import psutil
 import yaml
 
+from ._json import JSONDecodeError, dumps, loads
 from .console import console, get_rich_logger
 
 SafeLoader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
@@ -209,11 +209,11 @@ def load_field_mappings(
     suffix = config_path.suffix.lower()
 
     if suffix == ".json":
-        # JSON format - use orjson for speed (tolerate a UTF-8 BOM)
+        # JSON format - use msgspec for speed (tolerate a UTF-8 BOM)
         with open(config_path, "rb") as f:
             try:
-                config = orjson.loads(f.read().lstrip(b"\xef\xbb\xbf"))
-            except orjson.JSONDecodeError as e:
+                config = loads(f.read().lstrip(b"\xef\xbb\xbf"))
+            except JSONDecodeError as e:
                 raise ValueError(f"Invalid JSON in field mappings file: {e}") from e
     elif suffix in (".yaml", ".yml"):
         # YAML format
@@ -229,8 +229,8 @@ def load_field_mappings(
 
         # Try JSON first (most common; tolerate a UTF-8 BOM)
         try:
-            config = orjson.loads(content.lstrip(b"\xef\xbb\xbf"))
-        except orjson.JSONDecodeError:
+            config = loads(content.lstrip(b"\xef\xbb\xbf"))
+        except JSONDecodeError:
             # Try YAML as fallback
             try:
                 config = safe_load(content.decode("utf-8-sig"))
@@ -601,7 +601,7 @@ def sanitize_value_for_csv(value: Any) -> str:
     elif isinstance(value, (dict, list)):
         # A correlation alert's group keys and evidence: JSON keeps them readable
         # by a program, where str() would write Python's repr.
-        text = orjson.dumps(value).decode()
+        text = dumps(value).decode()
     else:
         text = str(value)
     # Once "\r\n" is one space, a "\r" or "\n" left stands alone, so each kind
