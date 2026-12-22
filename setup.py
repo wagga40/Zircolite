@@ -7,6 +7,7 @@ there.
 
 import hashlib
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -28,12 +29,15 @@ def native_kernel() -> list[Extension]:
     staged = STAGING / "zircolite" / "_flatten_native.py"
     staged.parent.mkdir(parents=True, exist_ok=True)
     (staged.parent / "__init__.py").touch()
+    # Cython takes the C types of a module from the .pxd beside it.
+    shutil.copyfile(KERNEL.with_suffix(".pxd"), staged.with_suffix(".pxd"))
     digest = hashlib.sha256(source).hexdigest()
     staged.write_bytes(source + f'\n\nSOURCE_SHA256 = "{digest}"\n'.encode())
     extensions = cythonize(
         [Extension("zircolite._flatten_native", [str(staged)])],
         build_dir=str(STAGING / "c"),
-        compiler_directives={"language_level": 3, "annotation_typing": False},
+        # The kernel's annotations name exact types for the containers it makes.
+        compiler_directives={"language_level": 3, "annotation_typing": True},
     )
     # Without a C compiler the install still succeeds and Zircolite runs the same
     # code as Python. CI, the Docker image and the release binaries set

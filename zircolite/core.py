@@ -55,7 +55,14 @@ from .fulltext import (
     source_values,
 )
 from .performance import FileMetrics, timed_stage
-from .prefilter import AUTO_MIN_QUERIES, AUTO_MIN_ROWS, NO_ROWS, prepare_rules, rule_queries
+from .prefilter import (
+    AUTO_MIN_QUERIES,
+    AUTO_MIN_ROWS,
+    NO_ROWS,
+    prepare_rules,
+    rule_queries,
+    search_form,
+)
 from .progress import BoardSlot, Reporter, Steps
 from .results import RowSpool, write_result_json
 from .rule_selection import title_filtered
@@ -111,8 +118,15 @@ _TIMEOUT_EXCERPT_CHARS = 80
 
 @lru_cache(maxsize=512)
 def _compile_regex(pattern: str) -> Any:
-    """Return a compiled ``regex`` pattern, cached for repeated use by the SQLite UDF."""
-    return regex_engine.compile(pattern)
+    """Return a compiled ``regex`` pattern, cached for repeated use by the SQLite UDF.
+
+    Good for telling whether a value matches, not what matched: the compiled
+    form drops repeats that cannot change the answer. The rule's own text is
+    compiled first, so an invalid pattern fails under its own error.
+    """
+    compiled = regex_engine.compile(pattern)
+    searched = search_form(pattern)
+    return compiled if searched == pattern else regex_engine.compile(searched)
 
 
 class _RegexTimeouts:
@@ -1439,6 +1453,25 @@ class ZircoliteCore:
         require_provenance(self.db_connection, requirements)
         self._fulltext_validated.add(key)
 
+    def _has_no_candidate(self, rule: dict[str, Any]) -> bool:
+        """Whether the prefilter alone settles that ``rule`` matches nothing.
+
+        False sends the rule down the ordinary path, which reports what is
+        wrong with a rule that cannot run.
+        """
+        queries = rule.get("rule")
+        if (self._prefilter is None or not queries or not isinstance(queries, list)
+                or rule.get("schema_version") == 3 or is_correlation_plan_rule(rule)):
+            return False
+        # A regex that cannot compile is reported whatever the events hold.
+        if any(not isinstance(query, str) or _uncompilable_regex(query) is not None for query in queries):
+            return False
+        try:
+            return self._prefilter.excludes(queries)
+        except Exception:
+            # The rule's own lookup fails the same way, and turns the filter off.
+            return False
+
     def execute_rule(self, rule: dict[str, Any]) -> dict[str, Any]:
         return self._execute_rule(rule)
 
@@ -1903,6 +1936,7 @@ class ZircoliteCore:
             # Cache frequently accessed attributes and methods
             if self.rule_prefilter != "off" and self.db_connection is not None:
                 from .prefilter import LiteralPrefilter
+                from .streaming import select_flatten_kernel
 
                 with self.metrics.stage("prefilter"):
                     if report is not None:
@@ -1914,6 +1948,7 @@ class ZircoliteCore:
                         automatic=self.rule_prefilter == "auto", prepared=self._prepared, census=census,
                         sources_by_shape=sources_by_shape,
                         progress=None if report is None else lambda done, total: report("prefilter", done, total),
+                        kernel=select_flatten_kernel(self.flatten_backend),
                     )
                     if sources_by_shape is not None:
                         # Index creation and schema preflight can change the schema cookie,
@@ -1946,6 +1981,8 @@ class ZircoliteCore:
             _profiling_data = self._profiling_data
             _perf_counter = _time_module.perf_counter
             total_rules = len(self.ruleset)
+            # A timing report lists every rule, and debug mode shows its SQL.
+            every_rule = _profile or self.logger.isEnabledFor(logging.DEBUG)
 
             def run_rule(rule) -> dict | None:
                 """Execute one rule, timing it and recording the summary row."""
@@ -1984,7 +2021,8 @@ class ZircoliteCore:
                     if is_shutdown_requested():
                         break
                     self.rule_index = i
-                    rule_results = run_rule(rule)
+                    if every_rule or not self._has_no_candidate(rule):
+                        rule_results = run_rule(rule)
 
                 try:
                     if progress_callback is not None:

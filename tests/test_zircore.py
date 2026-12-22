@@ -5,6 +5,7 @@ Tests for the ZircoliteCore class.
 import csv
 import gc
 import json
+import random
 import sqlite3
 import sys
 from contextlib import closing
@@ -18,7 +19,8 @@ import regex
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from zircolite import ProcessingConfig, ZircoliteCore, sqlscan
-from zircolite.core import _compile_regex
+from zircolite.core import _compile_regex, search_form
+from zircolite.sqlscan import scan_query
 from zircolite.streaming import StreamingEventProcessor
 
 
@@ -1392,6 +1394,59 @@ class TestZircoliteCoreRegexSupport:
         pat1 = _compile_regex(r'^test\d+$')
         pat2 = _compile_regex(r'^test\d+$')
         assert pat1 is pat2
+
+    @pytest.mark.parametrize("pattern,expected", [
+        (r"\w+`(\w+|-|.)`[\w+|\s]", r"\w`(\w+|-|.)`[\w+|\s]"),
+        (r"(?i).*appcmd.*config.*", r"(?i)appcmd.*config"),
+        (r"(?i)net\s+user\s+", r"(?i)net\s+user\s"),
+        (r"__\d*\.\d*", r"__\d*\."),
+        (r".*?\d+?x", r"\dx"),
+        (r"[^\]a]+b[)]*", r"[^\]a]b"),
+        (r"\.+exe", r"\.exe"),
+        (r"aa+", r"aa"),
+        (r".*", ""),
+    ])
+    def test_repeats_at_the_ends_of_a_pattern_are_not_searched(self, pattern, expected):
+        """A search only asks whether a match exists, which one repetition settles."""
+        assert search_form(pattern) == expected
+        assert _compile_regex(pattern).pattern == expected
+
+    @pytest.mark.parametrize("pattern", [
+        r"^\w+foo$", r"\w+foo|bar", r"foo|bar\w+", r"(?:ab)+c", r"(\w+)x", r"\bfoo\b",
+        r"\w++foo", r"\w*+foo", r"foo\w++", r"\w{2,}foo", r"foo\w{2,}", r"\w+foo{e<=1}",
+        r"(?i)(?V1)xss+", r"(?i-s:a)\w+", r"a\w+(?0)?", r"(?x)\w+ foo", r"(?r)\w+foo", r"(?if)\w+foo", r"\w+foo\Gbar", r"\w+foo\Kbar",
+        r"\w+(*SKIP)foo", r"\p{L}+foo", r"[[a-z]--[b]]+foo", r"\w+(?R)?foo", r"foo\\", "a\\", "[a", "(a", "a)", "",
+    ])
+    def test_a_pattern_the_reader_does_not_model_is_left_alone(self, pattern):
+        assert search_form(pattern) == pattern
+
+    def test_every_shipped_pattern_finds_the_same_values_in_itssearch_form(self):
+        """Strings built from each pattern's own text sit next to its matches and near misses."""
+        root = Path(__file__).resolve().parent.parent / "rules"
+        patterns = {
+            pattern
+            for path in [*root.glob("rules_*.json"), *root.glob("experimental/*.json")]
+            for rule in json.loads(path.read_text(encoding="utf-8"))
+            for query in rule.get("rule") or [] if isinstance(query, str)
+            for pattern in scan_query(query).regex_patterns
+        }
+        rewritten = {pattern for pattern in patterns if search_form(pattern) != pattern}
+        assert len(patterns) > 100 and len(rewritten) >= 10
+        rng = random.Random(7)  # noqa: S311 -- reproducible test inputs
+        hits = 0
+        for pattern in sorted(rewritten):
+            original, searched = regex.compile(pattern), _compile_regex(pattern)
+            pieces = [*regex.findall(r"[A-Za-z]{2,}|[^\\]", pattern),
+                      "a`b`c", "a`-`+", "net  user ", "find.exe ", "TXRTN_1234567.x", "10.20.30.40", "__12.34",
+                      "list config section:machinekey", "appcmd list config section:'machinekey",
+                      " -pdf system.web/machinekey", "Set-MpPreference -Disable $false", "typo-domain",
+                      "reg-2024-01", "abcdefghijk.abcdefghijk,abcdefghijklmnop", "\n", " ", "\u00e9", "\u212a"]
+            for _ in range(400):
+                value = "".join(rng.choice(pieces) for _ in range(rng.randint(0, 7)))
+                found = original.search(value) is not None
+                hits += found
+                assert (searched.search(value) is not None) == found, (pattern, value)
+        assert hits > 200
 
     def test_regex_function_registered(self, field_mappings_file, test_logger):
         """Test that regexp function is available in SQLite."""

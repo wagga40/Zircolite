@@ -120,10 +120,11 @@ filter to two global axes, each filtering only when every rule constrains it, so
 bounding neither turns the filter off. So does a correlation plan (backend 2), or a legacy
 (backend 1) correlation with no channel in its SQL.
 
-The filter reads its values from the raw event, before flattening, through the compiled
-kernel (`event_filter_values`, about 0.8 µs an event). An event carrying several of the
-configured fields with different values is kept, since the flattener decides which value
-lands in the column.
+The filter reads and judges the raw event, before flattening, in the compiled kernel
+(`event_is_wanted`, 0.3 to 0.5 µs an event). An EVTX record is read straight from
+`Event.System`; anything else goes through every configured path (`event_filter_values`). An
+event carrying several of the configured fields with different values is kept, since the
+flattener decides which value lands in the column.
 
 ## Rule execution
 
@@ -180,7 +181,7 @@ never repaired, scanned, prefiltered or used to pick indexes. A plan this instal
 
 **Literal prefilter.** Most rules match with `LIKE` patterns. The prefilter reads the fields
 those patterns name once, finds which events contain each pattern's necessary literal
-(Aho–Corasick search, row IDs in Roaring bitmaps), and runs each query only over those
+(one search for all of a field's literals, row IDs in Roaring bitmaps), and runs each query only over those
 candidate events. SQLite still evaluates the whole condition on every candidate, so
 detections are identical with the filter on or off.
 
@@ -216,11 +217,18 @@ detections are identical with the filter on or off.
   non-ASCII/NUL channels, EventIDs outside `0..65535` or ambiguous EventIDs, more than 128
   distinct sources overall, more than 128 sources per field set or 256 distinct field sets,
   and an absent index use the full scan.
-- Each field has one shared Aho–Corasick automaton, with two fast paths: a single ASCII
-  `Channel` across the whole database is tested directly without indexing, and a non-`Hashes`
-  column with at most eight literals runs direct substring checks instead of an automaton. In
-  `Hashes`, a unique 16-character ASCII prefix can stand for a long literal. Every prefix hit
-  is checked against the entire literal. Patterns sharing a prefix stay in full.
+- Each field has one search over all its literals, with two fast paths: a single ASCII
+  `Channel` across the whole database is tested directly without indexing, and a
+  column with at most eight literals runs direct substring checks instead.
+  - With the [compiled kernel](#processing-modes), the search is its
+    `LiteralMatcher`. Each literal is filed under the four of its bytes that look rarest among
+    the field's literals (all three, when it has three). A table of three-byte endings rules out
+    most positions of a value; at the others the filed bytes are looked up and the whole
+    literal is compared. Literals under three UTF-8 bytes are searched one by one.
+  - Without it, or for an automaton a caller supplies, the search is pyahocorasick's
+    Aho–Corasick automaton. In `Hashes`, a unique 16-character ASCII prefix can then stand for
+    a long literal, and every prefix hit is checked against the entire literal. Patterns
+    sharing a prefix stay in full. This column never takes the direct substring checks.
 - A literal gets a bitmap on its first hit. A missing bitmap on a fully indexed field
   leaves just the rows whose values could not be checked as text. If indexing that
   field exceeded its budget, all rows remain possible. For an OR of 16 or more
@@ -242,7 +250,7 @@ detections are identical with the filter on or off.
 - Construction is capped (one million pattern characters; sixteen row IDs per event, and
   never fewer than two million); a column over budget becomes unbounded. It needs SQLite's
   JSON1, and stays off without it.
-- Each field automaton caches up to 512 recent values of at most 1,024 characters within an
+- Each field's search caches up to 512 recent values of at most 1,024 characters within an
   8 MiB budget shared by the indexed fields, plus up to 8 longer values (1,025–16,384
   characters, capped at a quarter of the column's share or 64 KiB) and the immediately
   preceding value without a lookup, for one index build only.
@@ -251,16 +259,17 @@ detections are identical with the filter on or off.
   - the compile check of a statement, reused wherever the table has every column the
     statement names and only `BINARY` or `NOCASE` collations. A check that failed is made
     again;
-  - the bounds of the last database's plans, for each combination of text and non-text
-    equality columns;
-  - each field's automaton, for as long as the next database asks for the same literals;
+  - the bounds of the last database's plans, with the literals and fields they need, for each
+    combination of text and non-text equality columns;
+  - each field's automaton or matcher, for as long as the next database asks for the same
+    literals;
   - the fields a set of admitted rules declares, for the schema preflight.
 
-  None of it holds rows. Only the last database's bounds and automata are kept.
+  None of it holds rows. Only the last database's bounds and searches are kept.
   Up to 2,048 recently used short terms share immutable expression nodes across
   statements. With these caches, building the filter and walking the rules of a
-  database where nothing matches takes about 52 ms with the default ruleset (1,448 admitted
-  rules, 153 columns).
+  1,500-event Sysmon database of 162 columns where almost nothing matches takes about 33 ms
+  with `rules_windows_sysmon.json`.
 
 ## Processing modes
 
@@ -301,11 +310,15 @@ reclaim freelist pages and statement caches, falling back to `PRAGMA shrink_memo
 to a temporary file, avoiding temp-file overhead for rules with few matches. `--dbfile`
 exports through SQLite's backup API either way.
 
-**Kernel.** Flattening, the event filter's reading of Channel and EventID
-(`event_filter_values`) and the keyword-search text (`source_values`) use the compiled
-kernel when it was built from the current `flatten_kernel.py`. Otherwise they run the same
-source as Python, unless `--flatten-backend cython` asked for the compiled one, which stops
-the run.
+**Kernel.** Flattening, the event filter (`event_is_wanted`), the keyword-search text
+(`source_values`) and the prefilter's column scan (`index_values`) use the compiled kernel
+when it was built from the current `flatten_kernel.py`. Otherwise they run the same source as
+Python, unless `--flatten-backend cython` asked for the compiled one, which stops the run.
+`LiteralMatcher` is the exception: it is slow as Python, so the prefilter then searches with
+pyahocorasick. Cython reads the kernel's annotations as C types and accepts no subclass for
+them, so they name only containers the package makes; values that come from an event are
+`Any`. `flatten_kernel.pxd` adds the matcher's types, which annotations cannot express. Array
+accesses stay bounds checked.
 
 **Timers.** Nested stage timers pause their parent, so index and output time does not also
 count as ingestion or detection. Worker stage times are summed apart from wall time. RSS is
@@ -690,7 +703,7 @@ All the logic lives in the `zircolite/` package. `zircolite.py` is a shim that c
 | `__main__.py` | Entry point for `python -m zircolite` |
 | `assets.py` | Resolution of the shipped `config/`, `rules/`, `templates/` and `gui/viewer/` |
 | `streaming.py` | `StreamingEventProcessor`: single-pass read, flatten, transform, insert |
-| `flatten_kernel.py` | Flattening kernel, the event filter's value reader (`event_filter_values`) and the keyword text (`source_values`); the Python reference, also compiled as `_flatten_native` |
+| `flatten_kernel.py` | Flattening kernel, the event filter's verdict (`event_is_wanted`), the keyword text (`source_values`), the prefilter's column scan (`index_values`) and literal search (`LiteralMatcher`); the Python reference, also compiled as `_flatten_native` with the types in `flatten_kernel.pxd` |
 | `jsonstream.py` | Validating JSON-array reader with an optional C parser |
 | `results.py` | Temporary detection row storage, incremental JSON output, and the per-file merge of sliced results (`merge_result_spools`) |
 | `spellings.py` | Field spellings a column does not carry, recorded and restored on output |
@@ -732,7 +745,7 @@ All the logic lives in the `zircolite/` package. `zircolite.py` is a shim that c
 |---------|---------|
 | `msgspec` | Fast JSON parsing |
 | `ijson` | Incremental JSON-array parsing |
-| `pyahocorasick`, `pyroaring` | Literal prefilter |
+| `pyahocorasick`, `pyroaring` | Literal prefilter: its search without the compiled kernel, and its row sets |
 | `regex` | Rule `REGEXP` matching with a per-value time limit |
 | `rich`, `rich-argparse` | Terminal output and coloured help |
 | `RestrictedPython` | Sandbox for field transforms |
@@ -859,6 +872,10 @@ SQLite ships no `REGEXP`; Zircolite registers one, with compiled patterns in an 
 
 - **Patterns are validated first** with Python's `re`; unsupported constructs such as
   `\p{L}` mark the rule as broken.
+- **Repeats at either end are not searched.** The function only answers whether a value
+  matches, so `\w+foo.*` is searched as `\wfoo`: the same values, without trying every length.
+  Patterns with top-level alternation, possessive repeats or flags other than `i`, `m` and `s`
+  run as written, and warnings always quote the rule's own pattern.
 - **Values are coerced with `str()`**, as `LIKE` converts numbers to text.
 - **Each match has a one-second budget** (`REGEX_TIMEOUT_SECONDS`). The logs choose the
   input to every rule regex, and a backtracking pattern such as

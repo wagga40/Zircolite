@@ -15,11 +15,11 @@ Dependencies live in `pyproject.toml` and `pdm.lock` only. `uv sync` and
 `poetry install` (2.2+) read the same `pyproject.toml`
 ([From source](docs/Usage.md#from-source)); CI and the release builds use PDM.
 
-Installing also compiles `zircolite/flatten_kernel.py` into
-`zircolite._flatten_native` (see `setup.py`) when a C compiler is available.
-Rerun `pdm install` after editing `flatten_kernel.py`: stale builds fall back
-to Python. Set `ZIRCOLITE_REQUIRE_NATIVE=1` to fail installation if compilation
-fails, as CI does.
+Installing also compiles `zircolite/flatten_kernel.py`, with the C types in
+`flatten_kernel.pxd`, into `zircolite._flatten_native` (see `setup.py`) when a C
+compiler is available. Rerun `pdm install` after editing either file: a build
+older than `flatten_kernel.py` falls back to Python. Set
+`ZIRCOLITE_REQUIRE_NATIVE=1` to fail installation if compilation fails, as CI does.
 
 ### Tasks
 

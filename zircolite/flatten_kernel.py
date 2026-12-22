@@ -2,8 +2,16 @@
 
 The Python module is the reference implementation. Both builds use the same
 scalar rules and keep transforms in the existing RestrictedPython sandbox.
+
+Annotations are C types in the compiled build, which takes no subclass for them.
+Only containers this package makes carry one; whatever comes from an event is
+``Any``, or a reader's OrderedDict would fail in one build and not the other.
+``flatten_kernel.pxd`` types what annotations cannot: ``LiteralMatcher``, whose
+loops run on every byte of the values it reads.
 """
 
+import sys
+from array import array
 from typing import Any
 
 from .utils import (
@@ -18,7 +26,7 @@ from .utils import (
 _MAX_PATH_TRIE_ENTRIES = 10000
 
 
-def batch_runs(batch: list[dict]) -> tuple[frozenset[str], list[tuple[frozenset[str], list[dict]]]]:
+def batch_runs(batch: list[Any]) -> tuple[frozenset[str], list[tuple[frozenset[str], list[Any]]]]:
     """Discover the schema and consecutive runs of like fields together.
 
     The nonempty batch is already bounded. Its order determines both row IDs
@@ -78,7 +86,7 @@ def join_unnamed_event_data(event_dict: Any) -> None:
 def _process_leaf(
     self,
     cached: Any,
-    last_part: str,
+    last_part: Any,
     obj: Any,
     json_line: dict[str, Any],
     split_fields: dict[str, Any] | None,
@@ -213,7 +221,7 @@ def _process_leaf(
     return split_fields
 
 
-def flatten_event(self, event_dict: dict, filename: str) -> dict | None:
+def flatten_event(self, event_dict: Any, filename: str) -> dict | None:
     """
     Flatten a single event dictionary and track discovered fields.
     Returns flattened dict or None if filtered out.
@@ -265,7 +273,9 @@ def flatten_event(self, event_dict: dict, filename: str) -> dict | None:
     # and is stored here rather than through a call. The fifth slot remembers
     # that schema and real-field bookkeeping already ran for that trie entry.
     # Only dicts are ever pushed, so every popped node is one.
-    stack: list[tuple[dict[str, Any], dict, str]] = [(event_dict, trie, "")]
+    node: dict
+    entry: list | None
+    stack: list[tuple[Any, dict, str]] = [(event_dict, trie, "")]
     while stack:
         obj, node, raw_path = stack.pop()
         for k, v in obj.items():
@@ -459,7 +469,46 @@ def event_filter_values(event_dict: Any, channel_plan: dict, channel_hint: Any,
     return channel, channel_hint, eventid, eventid_hint
 
 
-def _filter_value(event_dict: dict, field_plan: dict, hint: Any, eventid: bool) -> tuple:
+def event_is_wanted(event_dict: Any, evtx_paths: bool, channel_plan: dict, eventid_plan: dict,
+                    bounds: tuple) -> bool:
+    """``EventFilter.should_process_event`` for a raw event, read and decided in one call.
+
+    ``bounds`` is ``EventFilter.bounds``. ``evtx_paths`` says that below
+    ``Event`` only the usual ``System`` paths are configured, so an event with
+    no other top-level key can be read there directly. Anything but a plain
+    Channel and EventID takes the general reader.
+    """
+    channel: Any = None
+    eventid: Any = None
+    if evtx_paths and type(event_dict) is dict and len(event_dict) == 1:
+        event = event_dict.get("Event")
+        system = event.get("System") if type(event) is dict else None
+        if type(system) is dict:
+            channel = system.get("Channel")
+            eventid = system.get("EventID")
+            if type(eventid) is dict:
+                eventid = eventid.get("#text")
+            if type(eventid) is str:
+                try:
+                    eventid = int(eventid)
+                except ValueError:
+                    eventid = None
+    if type(channel) is not str or not channel or type(eventid) is not int:
+        channel, _, eventid, _ = event_filter_values(event_dict, channel_plan, None, eventid_plan, None)
+    channels, eventids = bounds
+    if channels:
+        if channel is None:
+            return True
+        allowed = channels.get(channel)
+        if allowed is None:
+            allowed = channels.get(channel.lower())
+            if allowed is None:
+                return False
+        return allowed is True or eventid is None or eventid in allowed
+    return eventids is None or eventid is None or eventid in eventids
+
+
+def _filter_value(event_dict: Any, field_plan: dict, hint: Any, eventid: bool) -> tuple:
     """A value read from every configured path, failing open.
 
     ``field_plan`` holds the configured paths grouped by top-level key. The
@@ -519,3 +568,249 @@ def _filter_value(event_dict: dict, field_plan: dict, hint: Any, eventid: bool) 
                 found = value
                 winner = path
     return found, winner
+
+
+def index_values(scan: Any, row_ids: tuple, values: tuple) -> int:
+    """Add the literals in one batch of a column's values to the prefilter's index.
+
+    ``scan`` is the column's ``prefilter._ColumnScan``. Returns how many rows
+    were added to its bitmaps, one per literal found. A value that is not text
+    can match a rule through SQLite's conversions, so its row stays uncertain.
+    """
+    cache = scan.cache
+    matches = cache.matches
+    recent = cache.values
+    touch = recent.move_to_end
+    short_values: dict = scan.short_values
+    long_values = scan.long_values
+    evicted: list = scan.evicted
+    resolve = scan.resolve
+    uncertain = scan.uncertain.add
+    near_bytes = scan.near_bytes
+    long_max_bytes = scan.long_max_bytes
+    added = 0
+    previous: Any = None
+    adders: tuple = ()
+    for i, value in enumerate(values):
+        if value is None:
+            continue
+        if type(value) is not str:
+            uncertain(row_ids[i])
+            added += 1
+            continue
+        if previous is None or value != previous:
+            size = len(value)
+            kept = False
+            if size <= 1024:
+                found = short_values.get(value)
+                if found is not None:
+                    adders = found
+                    kept = True
+                    if len(recent) >= 384 or cache.bytes >= near_bytes:
+                        touch(value)
+                else:
+                    adders = resolve(matches(value, _evicted=evicted))
+                    if evicted:
+                        for old in evicted:
+                            short_values.pop(old, None)
+                        evicted.clear()
+                    if value in recent:
+                        short_values[value] = adders
+                        kept = True
+            elif size <= 16384 and long_max_bytes > 0:
+                found = long_values.get(value)
+                if found is not None:
+                    long_values.move_to_end(value)
+                    adders = found[0]
+                    kept = True
+                else:
+                    adders = resolve(matches(value))
+                    cost = sys.getsizeof(value) + sys.getsizeof(adders) + 256
+                    if cost <= long_max_bytes:
+                        while long_values and (len(long_values) >= 8 or scan.long_bytes + cost > long_max_bytes):
+                            _, (_, freed) = long_values.popitem(last=False)
+                            scan.long_bytes -= freed
+                        long_values[value] = (adders, cost)
+                        scan.long_bytes += cost
+                        kept = True
+            else:
+                adders = resolve(matches(value))
+            previous = value if kept else None
+        for add in adders:
+            add(row_ids[i])
+        added += len(adders)
+    return added
+
+
+# The last three bytes, five bits apart, so that shifting drops the fourth.
+_ROLL_MASK = 0x7FFF
+# Knuth's multiplicative hash, for the four bytes looked up behind them.
+_MIX = 0x9E3779B1
+_UINT32 = 0xFFFFFFFF
+
+
+class LiteralMatcher:
+    """Finds which of many literals a value holds, ignoring ASCII case.
+
+    Each literal is filed under one run of four of its bytes, the one that
+    looks rarest. The scan hashes the last three bytes at every position, and
+    only where a filed run ends that way does it look the four bytes up and
+    compare the literal itself. UTF-8 never matches inside a character, so
+    comparing bytes compares text.
+
+    ``words`` must be folded already. Nothing in a search calls back into
+    Python, so the GIL keeps it whole when thread workers share a matcher.
+    Worth it compiled only: uncompiled installs search with pyahocorasick.
+    """
+
+    def __init__(self, words: Any) -> None:
+        self.words = []
+        raws = []
+        self.tiny = []
+        self.tiny_ascii = False
+        for word in words:
+            raw = word.encode("utf-8", "surrogatepass")
+            if len(raw) < 3:
+                self.tiny.append((word, raw))
+                self.tiny_ascii = self.tiny_ascii or word.isascii()
+            else:
+                self.words.append(word)
+                raws.append(raw)
+        count = len(raws)
+        bits = 8
+        while bits < 16 and (1 << bits) < 4 * count:
+            bits += 1
+        self.shift = 32 - bits
+        # Bit 1: a three-byte literal ends here. Bit 2: a longer one's run does.
+        self.near = bytearray(_ROLL_MASK + 1)
+        self.heads3 = array("i", bytes(4 << bits))
+        self.heads4 = array("i", bytes(4 << bits))
+        # Per literal: the next one filed under the same hash, where its run
+        # ends, where its bytes start in ``text``, how many, and the last
+        # search that found it.
+        self.following = array("i", bytes(4 * count + 4))
+        self.run_end = array("i", bytes(4 * count + 4))
+        self.start = array("i", bytes(4 * count + 4))
+        self.length = array("i", bytes(4 * count + 4))
+        self.found_in = array("q", bytes(8 * count + 8))
+        self.search = 0
+        self.text = b"".join(raws) + b"\0"
+        self._file(count, raws)
+
+    def _file(self, count: Any, raws: list) -> int:
+        # Typed copies: a module constant is a Python object to the compiled loops.
+        mask = _ROLL_MASK
+        mix = _MIX
+        uint32 = _UINT32
+        text = self.text
+        common = array("i", bytes(4 * 256))
+        for i in range(len(text)):
+            common[text[i]] += 1
+        # The bits of each byte's count: added up, a run's rarity on a log scale.
+        for i in range(256):
+            seen = common[i]
+            common[i] = 0
+            while seen:
+                common[i] += 1
+                seen >>= 1
+        filed = array("i", bytes(4 * (_ROLL_MASK + 1)))
+        start = 0
+        for e in range(count):
+            size = len(raws[e])
+            self.start[e] = start
+            self.length[e] = size
+            roll = 0
+            for i in range(size):
+                roll = ((roll << 5) ^ text[start + i]) & mask
+                if i > 2:
+                    filed[roll] += 1
+            start += size
+        for e in range(count):
+            size = self.length[e]
+            start = self.start[e]
+            first = 3 if size > 3 else 2
+            lowest = -1
+            roll = run = best_roll = best_run = 0
+            for i in range(size):
+                byte = text[start + i]
+                roll = ((roll << 5) ^ byte) & mask
+                run = ((run << 8) | byte) & uint32
+                if i < first:
+                    continue
+                score = (4 * filed[roll] + common[byte] + common[(run >> 8) & 255] + common[(run >> 16) & 255])
+                if self.near[roll]:
+                    # The scan already stops here for another literal.
+                    score >>= 1
+                if lowest < 0 or score < lowest:
+                    lowest = score
+                    best_roll = roll
+                    best_run = run
+                    self.run_end[e] = i
+            slot = ((best_run * mix) & uint32) >> self.shift
+            if size == 3:
+                self.near[best_roll] |= 1
+                self.following[e] = self.heads3[slot]
+                self.heads3[slot] = e + 1
+            else:
+                self.near[best_roll] |= 2
+                self.following[e] = self.heads4[slot]
+                self.heads4[slot] = e + 1
+        return 0
+
+    def find(self, value: Any) -> list:
+        """The literals ``value`` holds, each once, in no particular order."""
+        raw = value.encode("utf-8", "surrogatepass")
+        found: list = []
+        self._scan(raw, self.near, found)
+        if self.tiny and (self.tiny_ascii or not value.isascii()):
+            folded = raw.lower()
+            for word, tiny in self.tiny:
+                if tiny in folded:
+                    found.append(word)
+        return found
+
+    def _scan(self, data: Any, near: Any, found: list) -> int:
+        self.search += 1
+        mask = _ROLL_MASK
+        mix = _MIX
+        uint32 = _UINT32
+        shift = self.shift
+        roll = run = 0
+        for i in range(len(data)):
+            byte = data[i]
+            if 65 <= byte <= 90:
+                byte += 32
+            roll = ((roll << 5) ^ byte) & mask
+            run = ((run << 8) | byte) & uint32
+            kinds = near[roll]
+            if kinds and i > 1:
+                if kinds & 1:
+                    entry = self.heads3[(((run & 0xFFFFFF) * mix) & uint32) >> shift]
+                    if entry:
+                        self._compare(data, i, entry, found)
+                if kinds & 2:
+                    entry = self.heads4[((run * mix) & uint32) >> shift]
+                    if entry:
+                        self._compare(data, i, entry, found)
+        return 0
+
+    def _compare(self, data: Any, i: Any, entry: Any, found: list) -> int:
+        """Check the literals filed from ``entry`` on against the bytes around position ``i``."""
+        while entry:
+            e = entry - 1
+            entry = self.following[e]
+            begin = i - self.run_end[e]
+            size = self.length[e]
+            if self.found_in[e] == self.search or begin < 0 or begin + size > len(data):
+                continue
+            start = self.start[e]
+            for k in range(size):
+                byte = data[begin + k]
+                if 65 <= byte <= 90:
+                    byte += 32
+                if byte != self.text[start + k]:
+                    break
+            else:
+                self.found_in[e] = self.search
+                found.append(self.words[e])
+        return 0

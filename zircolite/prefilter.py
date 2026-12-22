@@ -9,11 +9,11 @@ import re
 import sqlite3
 import sys
 from collections import Counter, OrderedDict, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from typing import Any
+from typing import Any, NamedTuple
 
 import ahocorasick
 from pyroaring import BitMap64
@@ -129,6 +129,47 @@ class _Unbounded(Exception):
     """The pattern uses syntax this reader does not model."""
 
 
+def _class_end(pattern, i, stop):
+    """Index past the character class opening at ``i``, or raise."""
+    j = i + 1
+    if j < stop and pattern[j] == "^":
+        j += 1
+    if j < stop and pattern[j] == "]":
+        j += 1
+    while j < stop and pattern[j] != "]":
+        if pattern[j] == "[":
+            raise _Unbounded("nested or POSIX class")
+        j += 2 if pattern[j] == "\\" else 1
+    if j >= stop:
+        raise _Unbounded("unterminated class")
+    return j + 1
+
+
+def _group_end(pattern, i, stop):
+    """Index past the group opening at ``i``, or raise."""
+    depth, j = 1, i + 1
+    while j < stop and depth:
+        if pattern[j] == "\\":
+            j += 2
+            continue
+        if pattern[j] == "[":
+            # A class may hold parentheses; skip it whole.
+            k = j + 1
+            if k < stop and pattern[k] == "^":
+                k += 1
+            if k < stop and pattern[k] == "]":
+                k += 1
+            while k < stop and pattern[k] != "]":
+                k += 2 if pattern[k] == "\\" else 1
+            j = k + 1
+            continue
+        depth += {"(": 1, ")": -1}.get(pattern[j], 0)
+        j += 1
+    if depth:
+        raise _Unbounded("unbalanced group")
+    return j
+
+
 def _regex_runs(pattern, start, stop):
     """Literal runs every match of ``pattern[start:stop]`` must contain, or raise."""
     runs, run = [], []
@@ -151,43 +192,12 @@ def _regex_runs(pattern, start, stop):
             run, last_literal = [], False
             continue
         if char == "[":
-            j = i + 1
-            if j < stop and pattern[j] == "^":
-                j += 1
-            if j < stop and pattern[j] == "]":
-                j += 1
-            while j < stop and pattern[j] != "]":
-                if pattern[j] == "[":
-                    raise _Unbounded("nested or POSIX class")
-                j += 2 if pattern[j] == "\\" else 1
-            if j >= stop:
-                raise _Unbounded("unterminated class")
-            i = j + 1
+            i = _class_end(pattern, i, stop)
             runs.append("".join(run))
             run, last_literal = [], False
             continue
         if char == "(":
-            depth, j = 1, i + 1
-            while j < stop and depth:
-                if pattern[j] == "\\":
-                    j += 2
-                    continue
-                if pattern[j] == "[":
-                    # A class may hold parentheses; skip it whole.
-                    k = j + 1
-                    if k < stop and pattern[k] == "^":
-                        k += 1
-                    if k < stop and pattern[k] == "]":
-                        k += 1
-                    while k < stop and pattern[k] != "]":
-                        k += 2 if pattern[k] == "\\" else 1
-                    j = k + 1
-                    continue
-                depth += {"(": 1, ")": -1}.get(pattern[j], 0)
-                j += 1
-            if depth:
-                raise _Unbounded("unbalanced group")
-            i = j
+            i = _group_end(pattern, i, stop)
             runs.append("".join(run))
             run, last_literal = [], False
             continue
@@ -279,6 +289,81 @@ def _regex_expression(column, pattern):
     except _Unbounded:
         return None
     return _combine("or", leaves)
+
+
+def _regex_atoms(pattern, start):
+    """Top-level atoms of ``pattern[start:]`` as ``(start, repeat, stop)`` spans, or raise.
+
+    ``repeat`` is where a plain ``*`` or ``+`` on a one-character atom begins,
+    and equals ``stop`` for every other atom.
+    """
+    atoms = []
+    i, stop = start, len(pattern)
+    while i < stop:
+        begin, char = i, pattern[i]
+        single = True
+        if char == "\\":
+            if i + 1 >= stop:
+                raise _Unbounded("trailing escape")
+            nxt = pattern[i + 1]
+            if not nxt.isascii() or (nxt.isalnum() and nxt not in _REGEX_CLASS_ESCAPES):
+                raise _Unbounded("escape")
+            single = nxt not in "bBAZ"
+            i += 2
+        elif char == "[":
+            i = _class_end(pattern, i, stop)
+        elif char == "(":
+            i, single = _group_end(pattern, i, stop), False
+        elif char in "*+?{)|":
+            raise _Unbounded("stray")
+        else:
+            i, single = i + 1, char not in "^$"
+        repeat = i
+        if i < stop and pattern[i] in "*+?{":
+            if pattern[i] == "{":
+                match = _QUANTIFIER_BRACE.match(pattern, i, stop)
+                if match is None:
+                    raise _Unbounded("brace")
+                i, single = match.end(), False
+            else:
+                single = single and pattern[i] != "?"
+                i += 1
+            if i < stop and pattern[i] in "?+":
+                # A possessive repeat gives nothing back to what follows it.
+                single = single and pattern[i] == "?"
+                i += 1
+            if i < stop and pattern[i] in "*+?{":
+                raise _Unbounded("repeated quantifier")
+        atoms.append((begin, repeat if single else i, i))
+    return atoms
+
+
+def search_form(pattern):
+    """A pattern found in exactly the same values as ``pattern``, cheaper to search for.
+
+    A search only asks whether a match exists. ``x+`` at either end of a match
+    can always give up all but one repetition, and ``x*`` all of them, but the
+    engine tries every length: on script blocks of 10 KB, ``\\w+`...`` cost five
+    times as much as ``\\w`...``. Unmodelled syntax leaves the pattern as it is.
+    """
+    # Verbs, search anchors and unusual flags can make a match depend on its length.
+    if len(pattern) > 4096 or any(token in pattern for token in ("(*", "\\G", "\\K")):
+        return pattern
+    if any(set(flags) - set("ims") for flags in re.findall(r"\(\?([a-zA-Z0-9-]+)[:)]", pattern)):
+        return pattern
+    flags = re.match(r"\(\?[ims]+\)", pattern)
+    head = flags.group() if flags else ""
+    try:
+        atoms = _regex_atoms(pattern, len(head))
+    except _Unbounded:
+        return pattern
+    texts = [(pattern[begin:repeat], pattern[repeat:stop]) for begin, repeat, stop in atoms]
+    for end in (0, -1):
+        while texts and texts[end][1].startswith("*"):
+            del texts[end]
+        if texts and texts[end][1]:
+            texts[end] = (texts[end][0], "")
+    return head + "".join(atom + repeat for atom, repeat in texts)
 
 
 def _posting_budget(rows):
@@ -519,16 +604,6 @@ def _expression_from_json(data: Any) -> Any:
     return (sys.intern(kind), tuple(_expression_from_json(node) for node in value))
 
 
-def _leaves(expression):
-    if expression[0] == "literal":
-        yield expression[1]
-    elif expression[0] == "any":
-        yield from expression[1][1]
-    else:
-        for node in expression[1]:
-            yield from _leaves(node)
-
-
 def _collect_patterns(expression: Any, patterns: dict[str, set[str]]) -> None:
     kind, value = expression
     if kind == "literal":
@@ -582,38 +657,61 @@ def _equality_columns(expression: Any) -> Iterator[str]:
             yield from _equality_columns(node)
 
 
+class _Bound(NamedTuple):
+    """A plan bound to one set of column types, and what indexing it needs."""
+
+    plan: LiteralPlan
+    # Case-folded names of every column the statement reads.
+    columns: frozenset[str]
+    # The columns the plan's literals are looked for in, each with its literals.
+    literals: tuple[tuple[str, tuple[str, ...]], ...]
+
+
 # A worker meets the same statements on every file or slice it is handed, so
 # what one database taught about a plan is kept for the next. Nothing here
 # holds rows: each entry depends on the SQL text and on the facts in its key.
 #
 # The columns a plan compares with ``=``; only their affinity changes its bounds.
 _EQUALITIES: dict[str, frozenset[str]] = {}
-# (plan SQL, its equality columns holding text) -> (bound plan, leaf columns),
+# (plan SQL, its equality columns holding text) -> what binding the plan gave,
 # for the plans of the last database indexed: a bound copy of every plan of a
 # large ruleset weighs some 13 MiB.
-_BINDINGS: dict[tuple[str, frozenset[str]], tuple[LiteralPlan, frozenset[str]] | None] = {}
+_BINDINGS: dict[tuple[str, frozenset[str]], _Bound | None] = {}
 # Plan SQL -> the plan SQLite compiled for it: itself is tracked in _COMPILED_AS_IS,
 # and only rebalanced plans occupy _COMPILED.
 _COMPILED: dict[str, LiteralPlan] = {}
 _COMPILED_AS_IS: set[str] = set()
-# Column -> (its literals, their automaton) for the last database indexed.
+# Column -> (what was asked for, what finds it) for the last database indexed:
+# the matcher type, None for an automaton, and the literals.
 # Files of one kind and slices of a file often ask for the same ones again.
 # Keeping automata across every kind of database would add to a worker's peak.
-_AUTOMATA: dict[str, tuple[frozenset[str], Any]] = {}
+_AUTOMATA: dict[str, tuple[tuple[Any, frozenset[str]], Any]] = {}
+# What bindings are made of, each value once: thousands of rules read the same
+# few hundred column sets, and most look for the same channel.
+_SHARED: dict[Any, Any] = {}
 
 
 def forget_databases() -> None:
     """Drop what earlier databases taught about the plans."""
     _EQUALITIES.clear()
     _BINDINGS.clear()
+    _SHARED.clear()
     _COMPILED.clear()
     _COMPILED_AS_IS.clear()
     _AUTOMATA.clear()
 
 
+def _shared(value: Any) -> Any:
+    return _SHARED.setdefault(value, value)
+
+
+def _folded_columns(sql: str) -> frozenset[str]:
+    return frozenset(name.translate(_ASCII_FOLD) for name in scan_query(sql).columns)
+
+
 def _binding(plan: LiteralPlan, text_columns: set[str],
-             used: set[tuple[str, frozenset[str]]]) -> tuple[LiteralPlan, frozenset[str]] | None:
-    """``plan`` bound to these affinities with its leaf columns, or None if nothing bounds it.
+             used: set[tuple[str, frozenset[str]]]) -> _Bound | None:
+    """``plan`` bound to these affinities, or None if nothing bounds it.
 
     ``used`` collects what a database asked for, which is all the next one finds kept.
     """
@@ -630,7 +728,10 @@ def _binding(plan: LiteralPlan, text_columns: set[str],
     bound = None
     if expression is not None:
         bound_plan = plan if expression is plan.expression else replace(plan, expression=expression)
-        bound = (bound_plan, frozenset(column for column, _ in _leaves(expression)))
+        patterns: dict[str, set[str]] = defaultdict(set)
+        _collect_patterns(expression, patterns)
+        literals = tuple(_shared((column, tuple(sorted(found)))) for column, found in patterns.items())
+        bound = _Bound(bound_plan, _shared(_folded_columns(plan.sql)), literals)
     _BINDINGS[key] = bound
     return bound
 
@@ -638,23 +739,30 @@ def _binding(plan: LiteralPlan, text_columns: set[str],
 _HASH_PREFIX = 16
 
 
-def _shared_automaton(column: str, literals: set[str]) -> Any:
-    """``column``'s automaton over ``literals``: the last database's, when it asked for the same ones."""
-    key = frozenset(literals)
+def _shared_automaton(column: str, literals: set[str], matcher_type: Any = None) -> Any:
+    """What finds ``literals`` in ``column``: the last database's, when it asked for the same ones.
+
+    A ``matcher_type`` when the kernel is compiled, else an Aho-Corasick automaton.
+    """
+    key = (matcher_type, frozenset(literals))
     kept = _AUTOMATA.get(column)
     if kept is not None and kept[0] == key:
         return kept[1]
+    if matcher_type is not None:
+        matcher = matcher_type(literals)
+        _AUTOMATA[column] = (key, matcher)
+        return matcher
     automaton = ahocorasick.Automaton()
     if column == "hashes":
         # Thousands of long hashes have no shared suffix nodes. Keep short
         # unique keys and verify their full values in _ValueMatches. A prefix
         # shared with even one other literal stays unabridged for both.
-        counts = Counter(word[:_HASH_PREFIX] for word in key)
-        for literal in key:
+        counts = Counter(word[:_HASH_PREFIX] for word in literals)
+        for literal in literals:
             prefix = literal[:_HASH_PREFIX]
             automaton.add_word(prefix if counts[prefix] == 1 and literal.isascii() else literal, literal)
     else:
-        for literal in key:
+        for literal in literals:
             automaton.add_word(literal, literal)
     automaton.make_automaton()
     _AUTOMATA[column] = (key, automaton)
@@ -671,8 +779,11 @@ class _ValueMatches:
         *,
         verify_hashes: bool = False,
         small_literals: tuple[tuple[str, bytes], ...] | None = None,
+        find: Any = None,
     ) -> None:
         self.automaton = automaton
+        # A compiled matcher's search, used in place of the automaton.
+        self.find = find
         self.verify_hashes = verify_hashes
         self.small_literals = small_literals
         self.max_bytes = max_bytes
@@ -700,6 +811,8 @@ class _ValueMatches:
                     matched = (lit,) if raw in folded_bytes else ()
                 else:
                     matched = tuple(lit for lit, raw in small if raw in folded_bytes)
+        elif self.find is not None:
+            matched = tuple(self.find(value))
         else:
             folded = _fold_ascii(value)
             hits = {literal for _, literal in self.automaton.iter(folded)}
@@ -719,6 +832,42 @@ class _ValueMatches:
                 self.values[value] = (matched, size)
                 self.bytes += size
         return matched
+
+
+class _ColumnScan:
+    """What the scan of one column carries from a batch of rows to the next."""
+
+    __slots__ = ("adders", "bitmap_factory", "cache", "evicted", "long_bytes", "long_max_bytes",
+                 "long_values", "near_bytes", "postings", "short_values", "uncertain")
+
+    def __init__(self, cache: _ValueMatches, uncertain: Any, bitmap_factory: Any) -> None:
+        self.cache = cache
+        # Above this, ``cache`` may evict: values met again have to be marked as recent.
+        self.near_bytes = cache.max_bytes * 3 // 4
+        self.uncertain = uncertain
+        self.bitmap_factory = bitmap_factory
+        self.postings: dict[str, Any] = {}
+        # Literal -> the ``add`` of its bitmap.
+        self.adders: dict[str, Any] = {}
+        # Value -> the ``add`` of each literal in it, for the values ``cache`` holds.
+        self.short_values: dict[str, tuple[Any, ...]] = {}
+        # Filled by ``cache`` with the values it dropped.
+        self.evicted: list[str] = []
+        # The same for the few last values too long for ``cache``, with their size.
+        self.long_values: OrderedDict[str, tuple[tuple[Any, ...], int]] = OrderedDict()
+        self.long_bytes = 0
+        self.long_max_bytes = min(cache.max_bytes // 4, 64 * 1024)
+
+    def resolve(self, matched: tuple[str, ...]) -> tuple[Any, ...]:
+        """The ``add`` of each literal's bitmap, created on its first hit."""
+        found = []
+        for literal in matched:
+            add = self.adders.get(literal)
+            if add is None:
+                rows = self.postings[literal] = self.bitmap_factory()
+                add = self.adders[literal] = rows.add
+            found.append(add)
+        return tuple(found)
 
 
 def _evaluate(expression, postings, uncertain, *, constant_channel=None, empty=None):
@@ -815,11 +964,19 @@ class LiteralPrefilter:
 
     def __init__(self, connection, rules, *, automatic=False, automaton_factory=None, bitmap_factory=None,
                  max_postings=None, max_pattern_chars=1_000_000, prepared=None, census=None,
-                 max_cache_bytes=8 * 1024 * 1024, progress=None, sources_by_shape=None):
+                 max_cache_bytes=8 * 1024 * 1024, progress=None, sources_by_shape=None, kernel=None):
         self.connection = connection
+        if kernel is None:
+            from . import flatten_kernel as kernel
+        self._index_values = kernel.index_values
+        # The kernel's matcher beats pyahocorasick compiled, and is far slower in
+        # Python. Only the compiled build records what it was built from.
+        self._matcher_type = kernel.LiteralMatcher if hasattr(kernel, "SOURCE_SHA256") else None
         # Called with (rows scanned, rows) as the index is built.
         self.progress = progress
         self.plans: dict[str, LiteralPlan] = {}
+        # A rule's statement as written -> the SQL of the plan that stands for it.
+        self._statements: dict[str, str] = {}
         self.postings: dict[tuple[str, str], Any] = defaultdict(bitmap_factory or BitMap64)
         self.uncertain: dict[str, Any] = {}
         self.skipped_columns: dict[str, str] = {}
@@ -833,6 +990,8 @@ class LiteralPrefilter:
         self._projections: dict[Any, str | None] = {}
         self._constant_channel: str | None = None
         self._empty_bitmap: Any = None
+        # Plan SQL -> candidates, for the rule ``excludes`` was last asked about.
+        self._read: dict[str, Any] = {}
         self.reason = None
         self.accelerated = 0
         self.total_rows = 0
@@ -938,33 +1097,40 @@ class LiteralPrefilter:
         queries = rule_queries(rules)
         normalized = (self.prepared or prepare_rules(queries)).normalized
         here = frozenset(known)
-        # A compile check made on another database holds on this one only if
-        # no column brings a collation SQLite may not know.
-        compiled_on = here if plain_collations else None
         bound_here: set[tuple[str, frozenset[str]]] = set()
         demands: dict[Any, set[str]] = defaultdict(set)
         for query in queries:
             text = normalized.get(query) or normalize_rule_sql(query)
             plan = _plan_for(text)
-            if plan is None or plan.sql in self.plans or plan.max_literal_bytes > like_limit:
+            if plan is None or plan.max_literal_bytes > like_limit:
+                continue
+            if plan.sql in self.plans:
+                self._statements[query] = plan.sql
                 continue
             # Binding is cheap and compiling the WHERE clause is not, so a plan
             # with nothing to bound it on this table never reaches SQLite.
             bound = _binding(plan, text_columns, bound_here)
-            if bound is None or not bound[1] <= here:
+            if bound is None:
                 continue
-            runnable = self._runnable_plan(plan, text, compiled_on)
+            complete = bound.columns <= here
+            if not complete and not all(column in here for column, _ in bound.literals):
+                continue
+            # A check that passed on another database stands for one here when
+            # every column the statement names exists: it compiles the same.
+            runnable = self._runnable_plan(plan, text, complete and plain_collations)
             if runnable is None:
                 continue
             if runnable is not plan:
                 bound = _binding(runnable, text_columns, bound_here)
-                if bound is None or not bound[1] <= here:
+                if bound is None or not all(column in here for column, _ in bound.literals):
                     continue
-            plan, leaf_columns = bound
+            plan = bound.plan
             self.plans[plan.sql] = plan
+            self._statements[query] = plan.sql
+            for column, wanted in bound.literals:
+                patterns[column].update(wanted)
             if sources_by_shape and self.census and len(self.census) <= 128:
-                demands[census_bounds(plan.sql)].update(leaf_columns)
-            _collect_patterns(plan.expression, patterns)
+                demands[census_bounds(plan.sql)].update(column for column, _ in bound.literals)
         for stale in _BINDINGS.keys() - bound_here:
             # Thread workers share the memo; another may have dropped it.
             _BINDINGS.pop(stale, None)
@@ -996,7 +1162,7 @@ class LiteralPrefilter:
                 continue
             chars += size
             if self._shared_automata:
-                automaton = _shared_automaton(column, literals)
+                automaton = _shared_automaton(column, literals, self._matcher_type)
             else:
                 automaton = self.automaton_factory()
                 for literal in literals:
@@ -1010,63 +1176,31 @@ class LiteralPrefilter:
                 _AUTOMATA.pop(column, None)
         selected = tuple(automata)
         col_cache_bytes = max_cache_bytes // len(selected) if selected else 0
-        col_long_max_bytes = min(col_cache_bytes // 4, 64 * 1024)
-        col_near_bytes = col_cache_bytes * 3 // 4
-        caches: dict[str, _ValueMatches] = {}
-        col_postings: dict[str, dict[str, Any]] = {}
-        col_adders: dict[str, dict[str, Any]] = {}
-        col_value_adders: dict[str, dict[str, tuple[Any, ...]]] = {}
-        col_long_caches: dict[str, OrderedDict[str, tuple[tuple[Any, ...], int]]] = {}
-        col_long_bytes: dict[str, int] = {}
+        scans: dict[str, _ColumnScan] = {}
         for column, automaton in automata.items():
-            verify_hashes = column == "hashes" and self._shared_automata
+            find = automaton.find if self._shared_automata and self._matcher_type is not None else None
+            verify_hashes = column == "hashes" and self._shared_automata and find is None
             small_literals: tuple[tuple[str, bytes], ...] | None = None
             if self._shared_automata and not verify_hashes and len(patterns[column]) <= 8:
                 small_literals = tuple(
                     (lit, lit.encode("utf-8", "surrogatepass"))
                     for lit in sorted(patterns[column])
                 )
-            caches[column] = _ValueMatches(
-                automaton, col_cache_bytes,
-                verify_hashes=verify_hashes,
-                small_literals=small_literals,
+            scans[column] = _ColumnScan(
+                _ValueMatches(automaton, col_cache_bytes, verify_hashes=verify_hashes, small_literals=small_literals,
+                              find=find),
+                self.uncertain[column], self.bitmap_factory,
             )
-            col_postings[column] = {}
-            col_adders[column] = {}
-            col_value_adders[column] = {}
-            col_long_caches[column] = OrderedDict()
-            col_long_bytes[column] = 0
-        bitmap_factory = self.bitmap_factory
-        evicted: list[str] = []
-
-        def resolve_adders(column: str, matched: tuple[str, ...]) -> tuple[Any, ...]:
-            lit_postings = col_postings[column]
-            lit_adders = col_adders[column]
-            out = []
-            for literal in matched:
-                add_fn = lit_adders.get(literal)
-                if add_fn is None:
-                    bm = bitmap_factory()
-                    lit_postings[literal] = bm
-                    add_fn = bm.add
-                    lit_adders[literal] = add_fn
-                out.append(add_fn)
-            return tuple(out)
-
         def drop_column(column: str) -> None:
             nonlocal count
             self.skipped_columns[column] = "literal posting budget exceeded"
             del automata[column]
-            del caches[column]
+            del scans[column]
             del self.uncertain[column]
-            del col_postings[column]
-            del col_adders[column]
-            del col_value_adders[column]
-            del col_long_caches[column]
-            del col_long_bytes[column]
             count -= column_counts.pop(column)
 
         progress = self.progress
+        index_values = self._index_values
         scanned = 0
         for scan_columns, pair in self._scan_groups(selected, sources_by_shape, demands):
             if not automata:
@@ -1078,23 +1212,13 @@ class LiteralPrefilter:
                 continue
             ch_bms: tuple[Any, ...] = ()
             read_columns = scan_columns
-            if pair and "channel" in scan_columns and "channel" in caches:
+            if pair and "channel" in scan_columns and "channel" in scans:
                 read_columns = tuple(col for col in scan_columns if col != "channel")
-                ch_value = pair[0]
-                if isinstance(ch_value, str):
-                    ch_matched = caches["channel"].matches(ch_value)
-                    if ch_matched:
-                        lit_postings = col_postings["channel"]
-                        lit_adders = col_adders["channel"]
-                        bms = []
-                        for literal in ch_matched:
-                            bm = lit_postings.get(literal)
-                            if bm is None:
-                                bm = bitmap_factory()
-                                lit_postings[literal] = bm
-                                lit_adders[literal] = bm.add
-                            bms.append(bm)
-                        ch_bms = tuple(bms)
+                if isinstance(pair[0], str):
+                    scan = scans["channel"]
+                    matched = scan.cache.matches(pair[0])
+                    scan.resolve(matched)
+                    ch_bms = tuple(scan.postings[literal] for literal in matched)
             if read_columns:
                 quoted = ', '.join('"' + known[col].replace('"', '""') + '"' for col in read_columns)
                 query = f"SELECT row_id, {quoted} FROM logs"  # noqa: S608 -- quoted schema names
@@ -1129,90 +1253,9 @@ class LiteralPrefilter:
                             drop_column("channel")
                             ch_bms = ()
                     for column, values in zip(read_columns, column_values, strict=True):
-                        cache = caches.get(column)
-                        if cache is None:
+                        if column not in scans:
                             continue
-                        values_dict = cache.values
-                        touch = values_dict.move_to_end
-                        adder_cache = col_value_adders[column]
-                        adder_lookup = adder_cache.get
-                        long_cache = col_long_caches[column]
-                        long_bytes = col_long_bytes[column]
-                        uncertain = self.uncertain[column].add
-                        added = 0
-                        prev_val: str | None = None
-                        prev_adders: tuple[Any, ...] = ()
-                        prev_adder: Any = None
-                        prev_n = 0
-                        for row_id, value in zip(row_ids, values, strict=True):
-                            if value is None:
-                                continue
-                            if not isinstance(value, str):
-                                uncertain(row_id)
-                                added += 1
-                                continue
-                            if value == prev_val:
-                                if prev_n == 1:
-                                    prev_adder(row_id)
-                                    added += 1
-                                elif prev_n:
-                                    for add_fn in prev_adders:
-                                        add_fn(row_id)
-                                    added += prev_n
-                                continue
-                            val_len = len(value)
-                            is_cached = False
-                            if val_len <= 1024:
-                                adders = adder_lookup(value)
-                                if adders is not None:
-                                    is_cached = True
-                                    if len(values_dict) >= 384 or cache.bytes >= col_near_bytes:
-                                        touch(value)
-                                else:
-                                    matched = cache.matches(value, _evicted=evicted)
-                                    if evicted:
-                                        for old_key in evicted:
-                                            adder_cache.pop(old_key, None)
-                                        evicted.clear()
-                                    adders = resolve_adders(column, matched) if matched else ()
-                                    if value in values_dict:
-                                        adder_cache[value] = adders
-                                        is_cached = True
-                            elif val_len <= 16384 and col_long_max_bytes > 0:
-                                long_hit = long_cache.get(value)
-                                if long_hit is not None:
-                                    long_cache.move_to_end(value)
-                                    adders = long_hit[0]
-                                    is_cached = True
-                                else:
-                                    matched = cache.matches(value)
-                                    adders = resolve_adders(column, matched) if matched else ()
-                                    size = sys.getsizeof(value) + sys.getsizeof(adders) + 256
-                                    if size <= col_long_max_bytes:
-                                        while long_cache and (len(long_cache) >= 8 or long_bytes + size > col_long_max_bytes):
-                                            _, (_, removed) = long_cache.popitem(last=False)
-                                            long_bytes -= removed
-                                        long_cache[value] = (adders, size)
-                                        long_bytes += size
-                                        is_cached = True
-                            else:
-                                matched = cache.matches(value)
-                                adders = resolve_adders(column, matched) if matched else ()
-                            prev_val = value if is_cached else None
-                            prev_adders = adders
-                            prev_n = len(adders)
-                            if prev_n == 1:
-                                prev_adder = adders[0]
-                                prev_adder(row_id)
-                                added += 1
-                            elif prev_n:
-                                prev_adder = None
-                                for add_fn in adders:
-                                    add_fn(row_id)
-                                added += prev_n
-                            else:
-                                prev_adder = None
-                        col_long_bytes[column] = long_bytes
+                        added = index_values(scans[column], row_ids, values)
                         count += added
                         column_counts[column] += added
                         if count > max_postings:
@@ -1234,26 +1277,21 @@ class LiteralPrefilter:
             self.uncertain.clear()
         else:
             postings = self.postings
-            for column, lit_map in col_postings.items():
-                for literal, bm in lit_map.items():
-                    postings[(column, literal)] = bm
+            for column, scan in scans.items():
+                for literal, rows in scan.postings.items():
+                    postings[(column, literal)] = rows
 
-    def _runnable_plan(self, plan, text, columns=None):
+    def _runnable_plan(self, plan: LiteralPlan, text: str, comparable: bool) -> LiteralPlan | None:
         """The plan SQLite will execute for this rule, or None if it cannot run.
 
         Broken rules must still take the ordinary repair/error path. A rule too
         deep to prepare is retried by the rule loop as ``rebalance_sql(text)``,
         so index that form: it is the SQL the loop will pass to rewrite().
 
-        ``columns`` are this table's, when a check passed on another database
-        can stand for one here: a statement compiles the same wherever every
-        column it names exists. A check that failed is always made again.
+        ``comparable`` says a check passed on another database can stand for one
+        here. A check that failed is always made again.
         """
-        checked = False
-        if columns is not None and all(
-            name.translate(_ASCII_FOLD) in columns for name in scan_query(plan.sql).columns
-        ):
-            checked = True
+        if comparable:
             if plan.sql in _COMPILED_AS_IS:
                 return plan
             if (compiled := _COMPILED.get(plan.sql)) is not None:
@@ -1271,7 +1309,7 @@ class LiteralPrefilter:
                 self._explain(runnable)
             except sqlite3.Error:
                 return None
-        if checked:
+        if comparable:
             if runnable is plan:
                 _COMPILED_AS_IS.add(plan.sql)
             else:
@@ -1323,14 +1361,32 @@ class LiteralPrefilter:
             self._projections[bounds] = head
         return self._projections[bounds]
 
+    def _candidates(self, plan: LiteralPlan) -> Any:
+        return _evaluate(plan.expression, self.postings, self.uncertain,
+                         constant_channel=self._constant_channel, empty=self._empty_bitmap)
+
+    def excludes(self, queries: Sequence[str]) -> bool:
+        """Whether the index alone settles that no event matches any of a rule's statements.
+
+        Takes them as the rule has them. What was looked up is kept until the
+        next rule, for ``rewrite_bound``.
+        """
+        self._read.clear()
+        for query in queries:
+            plan = self.plans.get(self._statements.get(query, ""))
+            if plan is None:
+                return False
+            candidates = self._read[plan.sql] = self._candidates(plan)
+            if candidates is None or candidates:
+                return False
+        self.accelerated += len(queries)
+        return True
+
     def _rewrite_query(self, sql: str, *, project: bool, parameterized: bool) -> tuple[str, tuple[Any, ...]]:
         plan = self.plans.get(sql.strip().removesuffix(";").rstrip())
         if plan is None:
             return sql, ()
-        candidates = _evaluate(
-            plan.expression, self.postings, self.uncertain,
-            constant_channel=self._constant_channel, empty=self._empty_bitmap,
-        )
+        candidates = self._read[plan.sql] if plan.sql in self._read else self._candidates(plan)
         if candidates is None:
             self.unbounded_bypasses += 1
             if parameterized and project and self._source_fields:
@@ -1387,6 +1443,8 @@ class LiteralPrefilter:
         self._projections.clear()
         self._constant_channel = None
         self._empty_bitmap = None
+        self._read.clear()
+        self._statements.clear()
         self.plans.clear()
         self.postings.clear()
         self.uncertain.clear()

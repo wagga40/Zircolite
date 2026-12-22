@@ -13,7 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import tomllib
-from collections import Counter
+from collections import Counter, OrderedDict
 from contextlib import closing
 from copy import deepcopy
 from pathlib import Path
@@ -23,9 +23,11 @@ import yaml
 
 from zircolite import ProcessingConfig, ZircoliteCore
 from zircolite.config_loader import ConfigLoader
+from zircolite.event_filter import EventFilter
 from zircolite.prefilter import (
     _ASCII_FOLD,
     LiteralPrefilter,
+    _binding,
     _fold_ascii,
     _plan_for,
     _posting_budget,
@@ -72,6 +74,7 @@ def test_every_supported_installer_compiles_the_kernel():
     assert "distribution" not in project["tool"].get("pdm", {})
     assert project["tool"]["poetry"]["build"]["script"] == "setup.py"
     assert {"file": "zircolite/flatten_kernel.py"} in project["tool"]["uv"]["cache-keys"]
+    assert {"file": "zircolite/flatten_kernel.pxd"} in project["tool"]["uv"]["cache-keys"]
     assert "zircolite._flatten_native" in (ROOT / "setup.py").read_text(encoding="utf-8")
 
 
@@ -350,6 +353,38 @@ def test_path_trie_keeps_paths_apart_on_both_backends(monkeypatch):
     assert flatten_all("python") == expected
 
 
+FILTER_EVENTS = [
+    {"Event": {"System": {"Channel": "Security", "EventID": "4624"}}},
+    {"Event": {"System": {"Channel": "Security", "EventID": {"#text": "4688", "#attributes": {"q": 1}}}}},
+    {"Event": {"System": {"Channel": {"#text": "Application"}, "EventID": 1000}}},
+    {"Event": {"System": {"Channel": "", "EventID": "abc"}}},
+    {"Event": {"System": {"Channel": 7, "EventID": True}}},
+    {"Event": {"System": {"Channel": "System", "EventID": 7.9}}},
+    {"Event": {"System": "not a dict"}},
+    {"Channel": "Security", "EventID": 4624, "winlog": {"channel": "Security", "event_id": 4624}},
+    {"Channel": "Security", "winlog": {"channel": "System"}, "EventID": 1, "event": {"code": 2}},
+    {"channel": "Security", "eventid": "4624", "EventCode": "4624"},
+    {"Event": {"System": {"Channel": "Security"}}, "Channel": "Security", "EventID": None},
+    {},
+    ["not", "an", "event"],
+    "text",
+    # Read directly, or almost: one plain Channel and EventID under Event.System.
+    {"Event": {"System": {"Channel": "Security", "EventID": 4624}}},
+    {"Event": {"System": {"Channel": "SECURITY", "EventID": 4624}}},
+    {"Event": {"System": {"Channel": "Security", "EventID": 1}}},
+    {"Event": {"System": {"Channel": "Security", "EventID": {"#text": 4624}}}},
+    {"Event": {"System": {"Channel": "Security", "EventID": {"#text": {"#text": 4624}}}}},
+    {"Event": {"System": {"Channel": "Security", "EventID": False}}},
+    {"Event": {"System": {"Channel": "Security"}}},
+    {"Event": {"System": {"Channel": "System", "EventID": 1}}},
+    {"Event": {"System": {"Channel": "Unknown", "EventID": 4624}}},
+    {"Event": {"System": {"EventID": 1}}},
+    {"Event": {"System": {"Channel": "Security", "EventID": 4624}}, "EventID": 1},
+    {"Event": None},
+    OrderedDict(Event=OrderedDict(System=OrderedDict(Channel="Security", EventID=1))),
+]
+
+
 def test_event_filter_values_agree_on_both_backends():
     """The event filter reads Channel and EventID through the kernel; both builds must agree."""
     native_kernel = native("zircolite._flatten_native")
@@ -358,29 +393,68 @@ def test_event_filter_values_agree_on_both_backends():
     args = argparse.Namespace(all_transforms=False, transform_categories=None)
     processor = StreamingEventProcessor(CONFIG, args, ProcessingConfig(flatten_backend="python"))
     plans = (processor._channel_field_plan, processor._eventid_field_plan)
-    events = [
-        {"Event": {"System": {"Channel": "Security", "EventID": "4624"}}},
-        {"Event": {"System": {"Channel": "Security", "EventID": {"#text": "4688", "#attributes": {"q": 1}}}}},
-        {"Event": {"System": {"Channel": {"#text": "Application"}, "EventID": 1000}}},
-        {"Event": {"System": {"Channel": "", "EventID": "abc"}}},
-        {"Event": {"System": {"Channel": 7, "EventID": True}}},
-        {"Event": {"System": {"Channel": "System", "EventID": 7.9}}},
-        {"Event": {"System": "not a dict"}},
-        {"Channel": "Security", "EventID": 4624, "winlog": {"channel": "Security", "event_id": 4624}},
-        {"Channel": "Security", "winlog": {"channel": "System"}, "EventID": 1, "event": {"code": 2}},
-        {"channel": "Security", "eventid": "4624", "EventCode": "4624"},
-        {"Event": {"System": {"Channel": "Security"}}, "Channel": "Security", "EventID": None},
-        {},
-        ["not", "an", "event"],
-        "text",
-    ]
     for hints in ((None, None), (("Channel",), ("Event", "System", "EventID"))):
-        for event in events:
+        for event in FILTER_EVENTS:
             expected = python_kernel.event_filter_values(event, plans[0], hints[0], plans[1], hints[1])
             assert native_kernel.event_filter_values(event, plans[0], hints[0], plans[1], hints[1]) == expected, event
-    assert python_kernel.event_filter_values(events[0], plans[0], None, plans[1], None) == (
+    assert python_kernel.event_filter_values(FILTER_EVENTS[0], plans[0], None, plans[1], None) == (
         "Security", ("Event", "System", "Channel"), 4624, ("Event", "System", "EventID"))
-    assert python_kernel.event_filter_values(events[8], plans[0], None, plans[1], None)[::2] == (None, None)
+    assert python_kernel.event_filter_values(FILTER_EVENTS[8], plans[0], None, plans[1], None)[::2] == (None, None)
+
+
+def _filter_rule(channels="", eventids=""):
+    where = " AND ".join(part for part in (channels, eventids) if part) or "Image LIKE '%x%'"
+    return {"title": where, "rule": [f"SELECT * FROM logs WHERE {where}"]}
+
+
+@pytest.mark.parametrize("backend", ["python", "cython"])
+@pytest.mark.parametrize("eventid_fields", [
+    None, ["Event.System.EventID"], ["Event.System.EventID.#text"], ["Event.System.EventID", "winlog.event_id"],
+])
+@pytest.mark.parametrize("rules", [
+    [_filter_rule("Channel='Security'", "EventID=4624"), _filter_rule("Channel='System'")],
+    [_filter_rule(eventids="EventID IN (4624, 1000)")],
+    [_filter_rule()],
+], ids=["per channel", "eventid only", "disabled"])
+def test_the_kernel_reaches_the_event_filter_verdict(tmp_path, backend, eventid_fields, rules):
+    """Deciding in the kernel must never keep or drop an event EventFilter would not."""
+    if backend == "cython":
+        native("zircolite._flatten_native")
+    config = safe_load(Path(CONFIG).read_text(encoding="utf-8"))
+    config["transforms_enabled"] = False
+    if eventid_fields is not None:
+        config["event_filter"]["eventid_fields"] = eventid_fields
+        # A mapping that fills EventID from an unlisted path turns the filter off.
+        config["mappings"] = {raw: name for raw, name in config["mappings"].items()
+                              if name != "EventID" or raw in eventid_fields}
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    args = argparse.Namespace(all_transforms=False, transform_categories=None)
+    event_filter = EventFilter(rules)
+    processor = StreamingEventProcessor(str(path), args, ProcessingConfig(flatten_backend=backend),
+                                        event_filter=event_filter)
+    processor.chosen_input = "evtx"
+    assert processor._is_filter_active() == event_filter.is_enabled
+    verdicts = [processor._should_process_event(event) for event in FILTER_EVENTS]
+    assert verdicts == [event_filter.should_process_event(*processor._extract_event_filter_fields(event))
+                        for event in FILTER_EVENTS]
+    assert all(type(verdict) is bool for verdict in verdicts)
+    assert processor.events_filtered_count == verdicts.count(False)
+    assert (False in verdicts) == event_filter.is_enabled
+
+
+def test_both_backends_accept_dict_subclasses():
+    native("zircolite._flatten_native")
+    event = OrderedDict(Event=OrderedDict(System=OrderedDict(Channel="Security", EventID=4624),
+                                          EventData=OrderedDict(Data=OrderedDict({"#text": ["a", "b"]}))))
+    args = argparse.Namespace(all_transforms=False, transform_categories=None)
+    outputs = []
+    for backend in ("python", "cython"):
+        processor = StreamingEventProcessor(CONFIG, args, ProcessingConfig(flatten_backend=backend))
+        row = processor._flatten_event(deepcopy(event), "f.json")
+        outputs.append((row, processor._batch_runs([OrderedDict(row), row])))
+    assert outputs[0] == outputs[1]
+    assert outputs[0][0]["Data"] == "a\nb"
 
 
 def test_split_then_real_field_collision_matches_on_both_backends():
@@ -1279,6 +1353,171 @@ def test_an_automaton_is_built_once_for_the_same_literals(monkeypatch):
     assert counts == [2, 0, 1]
 
 
+def test_a_statement_is_walked_once_for_the_same_column_types(monkeypatch):
+    from zircolite import prefilter as module
+
+    walked = []
+    collect, columns = module._collect_patterns, module._folded_columns
+    monkeypatch.setattr(module, "_collect_patterns", lambda *args: (walked.append("literals"), collect(*args)))
+    monkeypatch.setattr(module, "_folded_columns", lambda sql: (walked.append("columns"), columns(sql))[1])
+    query = "SELECT * FROM logs WHERE text = 'a needle' AND Other LIKE '%quiet%'"
+    counts, literals = [], []
+    for schema in ("text TEXT, other TEXT", "text TEXT, other TEXT", "text INTEGER, other TEXT", "text TEXT, other TEXT"):
+        with closing(_table(schema)) as conn:
+            walked.clear()
+            with closing(LiteralPrefilter(conn, [{"rule": [query]}])) as prefilter:
+                literals.append(sorted(prefilter.uncertain))
+                assert conn.execute(prefilter.rewrite(query)).fetchall() == conn.execute(query).fetchall()
+            counts.append(sorted(set(walked)))
+    # Only the last database's reading is kept, so the fourth starts over.
+    assert counts == [["columns", "literals"], [], ["columns", "literals"], ["columns", "literals"]]
+    assert literals == [["other", "text"], ["other", "text"], ["other"], ["other", "text"]]
+
+
+def _scan_table():
+    """Values that reach every branch of the scan: repeats, long and huge text, other types, no text at all."""
+    rng = random.Random(4104)  # noqa: S311 -- reproducible test data
+    words = ["alpha", "BETA", "gamma\u00e9", "\u212a", "needle", "delta-7", "x" * 40, "powershell -enc", "\U0001f986"]
+    digests = [f"{rng.getrandbits(128):032x}" for _ in range(40)]
+    phrases = [" ".join(rng.choice(words) for _ in range(rng.randint(1, 6))) for _ in range(700)]
+    long_texts = [" ".join(rng.choice(words) for _ in range(size)) for size in (200, 260, 900, 2600) for _ in range(5)]
+    rows = []
+    for _ in range(3000):
+        text = rng.choice(phrases) if rng.random() < 0.9 else rng.choice(long_texts)
+        rows.append((
+            None if rng.random() < 0.1 else rng.choice([7, 2.5, b"alpha", ""]) if rng.random() < 0.05 else text,
+            rows[-1][1] if rows and rng.random() < 0.6 else rng.choice(phrases),
+            f"MD5={rng.choice(digests).upper()},IMPHASH={rng.choice(digests)}" if rng.random() < 0.7 else None,
+        ))
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    conn.execute("CREATE TABLE logs(row_id INTEGER PRIMARY KEY, text, few TEXT COLLATE NOCASE, Hashes TEXT)")
+    conn.executemany("INSERT INTO logs(text, few, Hashes) VALUES (?,?,?)", rows)
+    literals = ["alpha", "beta", "gamma\u00e9", "\u212a", "needle", "delta-7", "xxxx", "shell -e", "\U0001f986", "absent", "a beta"]
+    queries = [f"SELECT * FROM logs WHERE text LIKE '%{literal}%'" for literal in literals]
+    queries += ["SELECT * FROM logs WHERE few LIKE '%needle%'", "SELECT * FROM logs WHERE few LIKE '%gamma\u00e9 al%'"]
+    queries += [f"SELECT * FROM logs WHERE Hashes LIKE '%{digest}%'" for digest in [*digests[:30], "f" * 32]]
+    return conn, [{"rule": [query]} for query in queries]
+
+
+@pytest.mark.parametrize("limits", [
+    {}, {"max_cache_bytes": 0}, {"max_cache_bytes": 3000}, {"max_cache_bytes": 60_000}, {"max_postings": 0},
+    {"max_postings": 700}, {"max_postings": 5000},
+], ids=lambda limits: "-".join(f"{key}={value}" for key, value in limits.items()) or "defaults")
+def test_both_backends_index_the_same_rows(limits):
+    native("zircolite._flatten_native")
+    conn, rules = _scan_table()
+    outcomes = []
+    with closing(conn):
+        for backend in ("python", "cython"):
+            with closing(LiteralPrefilter(conn, rules, kernel=select_flatten_kernel(backend), **limits)) as prefilter:
+                outcomes.append((
+                    {key: list(rows) for key, rows in prefilter.postings.items()},
+                    {column: list(rows) for column, rows in prefilter.uncertain.items()},
+                    prefilter.skipped_columns, sorted(prefilter.plans), prefilter.stats(),
+                ))
+        assert outcomes[0] == outcomes[1]
+        postings, uncertain, skipped, *_ = outcomes[0]
+        assert bool(skipped) == ("max_postings" in limits)
+        for (column, literal), rows in postings.items():
+            values = conn.execute(f"SELECT row_id, {column} FROM logs")
+            assert rows == [row_id for row_id, value in values
+                            if isinstance(value, str) and literal in _fold_ascii(value)], (column, literal)
+        if not limits:
+            assert {literal for _, literal in postings} >= {"alpha", "needle", "gamma\u00e9", "\U0001f986"}
+            assert ("text", "absent") not in postings and uncertain["text"]
+
+
+_FUZZ_ALPHABETS = [
+    "ab", "abcABC", "aA.\\\\:-", "e\u00e9\u00c9\u0301", "k\u212aK\u0131I", "\ud83e\udd86\U0001f986", "\x00a\x7f\x80", "%_$'\"\n",
+]
+
+
+def _fuzz_cases(rounds):
+    """Literal sets with values made of them: overlapping, repeated, truncated, at either end."""
+    rng = random.Random(41)  # noqa: S311 -- reproducible test inputs
+    for _ in range(rounds):
+        alphabet = "".join(rng.sample(_FUZZ_ALPHABETS, rng.randint(1, 3)))
+        literals = {_fold_ascii("".join(rng.choices(alphabet, k=rng.choice([1, 2, 3, 3, 4, 5, 9, 30]))))
+                    for _ in range(rng.choice([1, 3, 12, 60]))}
+        literals |= {word[rng.randint(0, 3):] for word in list(literals)[:5]} - {""}
+        words = sorted(literals)
+        values = ["", *words, *(word.upper() for word in words[:4])]
+        for _ in range(12):
+            parts = [rng.choice(words) if rng.random() < 0.6 else "".join(rng.choices(alphabet, k=rng.randint(0, 6)))
+                     for _ in range(rng.randint(1, 8))]
+            text = "".join(part.swapcase() if rng.random() < 0.3 else part for part in parts)
+            values += [text, text[1:], text[:-1]]
+        yield words, values
+
+
+@pytest.mark.parametrize("backend", ["python", "cython"])
+def test_the_matcher_finds_every_literal_and_nothing_else(backend):
+    if backend == "cython":
+        native("zircolite._flatten_native")
+    matcher_type = select_flatten_kernel(backend).LiteralMatcher
+    found_any = 0
+    for words, values in _fuzz_cases(400 if backend == "cython" else 60):
+        matcher = matcher_type(words)
+        for value in values:
+            found = matcher.find(value)
+            folded = _fold_ascii(value)
+            assert sorted(found) == [word for word in words if word in folded], (words, value)
+            found_any += bool(found)
+    assert found_any > 500
+
+
+@pytest.mark.parametrize("backend", ["python", "cython"])
+def test_the_matcher_handles_the_shipped_literals(backend):
+    """Every literal of the largest ruleset, alone and joined, against a plain search."""
+    if backend == "cython":
+        native("zircolite._flatten_native")
+    rules = json.loads((ROOT / "rules" / "rules_windows_merged.json").read_text(encoding="utf-8"))
+    patterns: dict = {}
+    for rule in rules:
+        for query in rule.get("rule") or []:
+            plan = _plan_for(normalize_rule_sql(query))
+            if plan is not None:
+                bound = _binding(plan, set(), set())
+                for column, literals in bound.literals if bound else ():
+                    patterns.setdefault(column, set()).update(literals)
+    words = sorted(patterns["commandline"])
+    assert len(words) > 5000
+    matcher = select_flatten_kernel(backend).LiteralMatcher(words)
+    rng = random.Random(5)  # noqa: S311 -- reproducible test inputs
+    for word in words if backend == "cython" else rng.sample(words, 300):
+        assert word in matcher.find(word) and word in matcher.find(f"x{word.upper()}y" if word.isascii() else f"x{word}y")
+    for _ in range(40 if backend == "cython" else 5):
+        value = " ".join(rng.sample(words, 25))
+        assert sorted(matcher.find(value)) == [word for word in words if word in value]
+
+
+def test_the_matcher_without_literals_finds_nothing():
+    for backend in ("python", "auto"):
+        assert select_flatten_kernel(backend).LiteralMatcher([]).find("powershell") == []
+
+
+def test_each_backend_searches_with_its_own_matcher(monkeypatch):
+    """Runs of both backends in one process ask for the same literals, and must not be handed each other's search."""
+    import ahocorasick
+
+    native("zircolite._flatten_native")
+    built = []
+    automaton = ahocorasick.Automaton
+    monkeypatch.setattr("zircolite.prefilter.ahocorasick.Automaton", lambda: (built.append(1), automaton())[1])
+    conn, rules = _scan_table()
+    counts, seen = [], []
+    with closing(conn):
+        full_scans = [conn.execute(rule["rule"][0]).fetchall() for rule in rules]
+        for backend in ("cython", "python", "cython"):
+            before = len(built)
+            with closing(LiteralPrefilter(conn, rules, kernel=select_flatten_kernel(backend))) as prefilter:
+                assert not prefilter.skipped_columns
+                counts.append(len(built) - before)
+                seen.append([conn.execute(prefilter.rewrite(rule["rule"][0])).fetchall() for rule in rules])
+    assert counts[0] == counts[2] == 0 and counts[1] > 0
+    assert any(full_scans) and seen == [full_scans] * 3
+
+
 def test_an_injected_automaton_factory_is_never_shared():
     built = []
 
@@ -1342,6 +1581,96 @@ def test_a_rule_without_candidates_sends_sqlite_nothing(tmp_path):
         assert core.metrics.data["prefilter"][0]["applied_queries"] == 1
         assert core.full_results == []
     assert "SELECT 1 WHERE 0" not in statements
+
+
+def _executed_rules(core, tmp_path, monkeypatch):
+    """Titles handed to the full rule path while ``core`` runs its ruleset."""
+    executed = []
+    execute = ZircoliteCore._execute_rule
+
+    def recording(self, rule, **kwargs):
+        executed.append(rule["title"])
+        return execute(self, rule, **kwargs)
+
+    monkeypatch.setattr(ZircoliteCore, "_execute_rule", recording)
+    core.execute_ruleset(str(tmp_path / "unused.json"), keep_results=True, disable_progress=True)
+    return executed
+
+
+def _rule(title, *queries, **extra):
+    return {"id": title, "title": title, "level": "high", "rule": list(queries), **extra}
+
+
+def test_only_rules_with_a_candidate_are_executed(tmp_path, monkeypatch):
+    native("ahocorasick")
+    native("pyroaring")
+    absent, other, present = (f"SELECT * FROM logs WHERE text LIKE '%{word}%'"
+                              for word in ("absent-needle", "missing-needle", "needle"))
+    rules = [
+        _rule("absent", absent), _rule("both absent", absent, other), _rule("present", present),
+        _rule("one of two", absent, present), _rule("unbounded", "SELECT * FROM logs WHERE text = 'x' OR row_id = 2"),
+        _rule("not a list") | {"rule": absent},
+    ]
+    outcomes = []
+    for profile in (False, True):
+        with closing(ZircoliteCore(CONFIG, ProcessingConfig(rule_prefilter="literal", no_output=True,
+                                                            profile_rules=profile))) as core:
+            core.create_db("text TEXT")
+            core.insert_data_to_db([{"text": "a needle"}, *[{"text": "quiet"} for _ in range(30)]])
+            core.ruleset = rules
+            executed = _executed_rules(core, tmp_path, monkeypatch)
+            applied = core.metrics.data["prefilter"][0]["applied_queries"]
+            outcomes.append(([(r["title"], r["count"]) for r in core.full_results], applied))
+            if profile:
+                # Every rule has to show in the timing report.
+                assert executed == [rule["title"] for rule in rules] == list(core._profiling_data)
+            else:
+                assert executed == ["present", "one of two", "unbounded", "not a list"]
+        monkeypatch.undo()
+    # The skipped rules count as filtered whichever way they were settled.
+    assert outcomes[0] == outcomes[1] == ([("present", 1), ("one of two", 1), ("unbounded", 1)], 6)
+
+
+def test_the_candidates_of_a_rule_are_looked_up_once(tmp_path, monkeypatch):
+    native("ahocorasick")
+    native("pyroaring")
+    from zircolite import prefilter as module
+
+    evaluated = []
+    evaluate = module._evaluate
+
+    def counting(expression, *args, **kwargs):
+        if expression[0] == "literal":
+            evaluated.append(expression[1][1])
+        return evaluate(expression, *args, **kwargs)
+
+    monkeypatch.setattr(module, "_evaluate", counting)
+    with closing(ZircoliteCore(CONFIG, ProcessingConfig(rule_prefilter="literal", no_output=True))) as core:
+        core.create_db("text TEXT")
+        core.insert_data_to_db([{"text": "a needle, a thread"}, *[{"text": "quiet"} for _ in range(30)]])
+        core.ruleset = [_rule(word, f"SELECT * FROM logs WHERE text LIKE '%{word}%'")
+                        for word in ("needle", "absent", "thread")]
+        core.execute_ruleset(str(tmp_path / "unused.json"), keep_results=True, disable_progress=True)
+        assert [r["title"] for r in core.full_results] == ["needle", "thread"]
+    assert evaluated == ["needle", "absent", "thread"]
+
+
+def test_a_filter_that_fails_mid_run_leaves_every_rule_to_sqlite(tmp_path, monkeypatch):
+    native("ahocorasick")
+    native("pyroaring")
+    from zircolite import prefilter as module
+
+    def failing(*args, **kwargs):
+        raise MemoryError("no room")
+
+    with closing(ZircoliteCore(CONFIG, ProcessingConfig(rule_prefilter="literal", no_output=True))) as core:
+        core.create_db("text TEXT")
+        core.insert_data_to_db([{"text": "a needle"}, *[{"text": "quiet"} for _ in range(30)]])
+        core.ruleset = [_rule(word, f"SELECT * FROM logs WHERE text LIKE '%{word}%'") for word in ("absent", "needle")]
+        monkeypatch.setattr(module, "_evaluate", failing)
+        core.execute_ruleset(str(tmp_path / "unused.json"), keep_results=True, disable_progress=True)
+        assert [r["title"] for r in core.full_results] == ["needle"]
+        assert "no room" in core.metrics.data["prefilter"][0]["reason"]
 
 
 def test_a_broken_regex_is_reported_even_without_candidates(tmp_path):
@@ -1841,3 +2170,63 @@ def test_prepare_rules_stores_only_changed_normalizations():
     assert mixed.normalized[changed] == normalize_rule_sql(changed)
     assert mixed.normalized[changed] != changed
     clear_prepared_rules()
+
+
+@pytest.mark.parametrize("backend", ["python", "cython"])
+def test_flatten_kernel_produces_identical_output_across_backends(backend):
+    if backend == "cython":
+        native("zircolite._flatten_native")
+    kernel = select_flatten_kernel(backend)
+    result = kernel.flatten_event
+    assert callable(result)
+
+
+@pytest.mark.parametrize("backend", ["python", "cython"])
+def test_event_filter_values_handles_xml_dict_text_field(backend):
+    if backend == "cython":
+        native("zircolite._flatten_native")
+    kernel = select_flatten_kernel(backend)
+    event = {
+        "Event": {
+            "System": {"Channel": {"#text": "Security"}, "EventID": 4624},
+        }
+    }
+    channel_plan = {
+        "Event": [
+            (["System", "Channel"], "Event.System.Channel"),
+        ]
+    }
+    eventid_plan = {
+        "Event": [
+            (["System", "EventID"], "Event.System.EventID"),
+        ]
+    }
+    channel, channel_hint, eventid, eventid_hint = kernel.event_filter_values(
+        event, channel_plan, None, eventid_plan, None
+    )
+    assert channel == "Security"
+    assert eventid == 4624
+
+
+@pytest.mark.parametrize("backend", ["python", "cython"])
+def test_event_filter_values_fails_open_on_mixed_values(backend):
+    if backend == "cython":
+        native("zircolite._flatten_native")
+    kernel = select_flatten_kernel(backend)
+    event = {
+        "Event": {
+            "System": {"Channel": "Security"},
+            "Data": {"Channel": "System"},
+        }
+    }
+    channel_plan = {
+        "Event": [
+            (["System", "Channel"], "Event.System.Channel"),
+            (["Data", "Channel"], "Event.Data.Channel"),
+        ]
+    }
+    eventid_plan = {}
+    channel, _, eventid, _ = kernel.event_filter_values(
+        event, channel_plan, None, eventid_plan, None
+    )
+    assert channel is None
