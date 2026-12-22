@@ -1006,7 +1006,7 @@ settings for the runs that write one.
 |--------|-------------|
 | `--performance-json` | Report [scan status](#exit-codes), stage timings, kernel, prefilter use per file and sampled memory as JSON |
 | `--flatten-backend` | `auto` (default): compiled kernel if current, else Python; `python`; `cython`: stop when the compiled kernel cannot be used |
-| `--rule-prefilter` | [Literal prefilter](Internals.md#rule-execution): `auto` (default), `literal` (always build it) or `off` |
+| `--rule-prefilter` | [Literal prefilter](Internals.md#literal-prefilter): `auto` (default), `literal` (always build it) or `off` |
 | `--build-rule-cache` | Fill the rule cache (below) and exit, for the bundled rulesets or those given with `-r`, `-p` or `-Y` |
 | `--working-db` | `memory` (default) or `disk`: keep working databases in temporary files. Unrelated to `--dbfile` |
 | `--working-db-dir` | Existing directory for those files, and for `--timeline -` spool files (default: the system temporary directory) |
@@ -1016,7 +1016,7 @@ The report's `status` is `complete`, `partial`, `failed` or `interrupted`. In pa
 stage times are summed across workers and can exceed the wall-clock time.
 
 **Rule cache.** Zircolite analyses each ruleset's SQL once and keeps the result in your
-[cache directory](Internals.md#rule-execution). Binaries and the Docker image ship with the
+[cache directory](Internals.md#analysis-cache). Binaries and the Docker image ship with the
 bundled rulesets analysed. After a source install, `--build-rule-cache` prepares them before the
 first run, which otherwise takes about 2 seconds longer; `-U` refreshes them.
 `ZIRCOLITE_CACHE_DIR` moves the cache and `ZIRCOLITE_NO_CACHE=1` turns it off, along with the
