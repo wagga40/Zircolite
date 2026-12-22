@@ -1020,7 +1020,7 @@ stage times are summed across workers and can exceed the wall-clock time.
 bundled rulesets analysed. After a source install, `--build-rule-cache` prepares them before the
 first run, which otherwise takes about 2 seconds longer; `-U` refreshes them.
 `ZIRCOLITE_CACHE_DIR` moves the cache and `ZIRCOLITE_NO_CACHE=1` turns it off, along with the
-[viewer files](Viewer.md#making-a-package) `--package` keeps there.
+[viewer files](Internals.md#wrapping-for-file) `--package` keeps there.
 
 ### General
 
