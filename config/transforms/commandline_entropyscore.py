@@ -2,9 +2,15 @@ def transform(param):
     if len(param) < 2:
         return 'LOW:0.00'
     n = len(param)
-    freq_map = {}
-    for c in param:
-        freq_map[c] = freq_map.get(c, 0) + 1
+    # Characters in the order they appear, which fixes the order of the sum below
+    freq_map = dict.fromkeys(param, 0)
+    if len(freq_map) <= 128:
+        for c in freq_map:
+            freq_map[c] = param.count(c)
+    else:
+        # One scan per distinct character would be quadratic on varied text
+        for c in param:
+            freq_map[c] = freq_map[c] + 1
     entropy = 0.0
     for count in freq_map.values():
         freq = count / n

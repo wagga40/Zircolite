@@ -4,7 +4,8 @@ Several transforms under config/transforms/ used regexes such as ``a.*b.*c``,
 ``\\$\\{[^}]+\\}`` or two greedy ``.+`` around a token. On a crafted
 CommandLine or ScriptBlockText value (tokens repeated with the closing part
 left out) Python's backtracking engine spent seconds to hours on one value.
-They were rewritten to do the same matching in linear time.
+They were rewritten to do the same matching in linear time. Others compared or
+decoded far more than the answer needed, and were rewritten to skip that work.
 
 tests/fixtures/transforms_pre_redos/ keeps the previous version of each file
 as the reference: on short inputs, where backtracking is cheap, both versions
@@ -13,6 +14,7 @@ must return exactly the same string.
 
 import argparse
 import random
+import re
 import time
 from pathlib import Path
 
@@ -127,6 +129,18 @@ CASES = {
         [_fill("ls", FIELD_MAX), _fill(" copy ", FIELD_MAX), _fill(" xcopy ", FIELD_MAX),
          _fill("sqlcmd ", FIELD_MAX), _fill(" zip ", FIELD_MAX)],
     ),
+    "image_typosquatdetect.py": (
+        ["svchost", "svch0st", "lsass", "chrome", "chrorne", ".exe", ".EXE", ".com", "C:\\", "x64", "0", "1"],
+        ["C:\\" + _fill("a", FIELD_MAX - 7) + ".exe", _fill("svch0st", FIELD_MAX)],
+    ),
+    "queryname_typosquatdetect.py": (
+        ["paypal", "paypa1", "google", "microsoft", "rnicrosoft", ".com", ".co", ".uk", ".tk", "www.", "."],
+        [_fill("a", FIELD_MAX - 4) + ".com", _fill("paypa1", FIELD_MAX - 3) + ".tk"],
+    ),
+    "commandline_entropyscore.py": (
+        ["powershell", "-enc", "SQBFAFgA", "AAAAAAAA", "whoami", "\u6f22", "\u00e9"],
+        [_fill("ab", FIELD_MAX), "".join(map(chr, range(0x4E00, 0x4E00 + 20000)))],
+    ),
 }
 
 _FILLER = [" ", " ", "\n", "\t", "'", '"', "\\", "-", ".", "a", "X", "1", "_", "é",
@@ -170,7 +184,57 @@ def _creds_inputs(count, seed):
     return values
 
 
+def _look_alikes(names, wrap, count, seed):
+    """Names within a few edits of the ones a look-alike check protects."""
+    rng = random.Random(seed)  # noqa: S311 -- reproducible test data
+    swaps = {"m": "rn", "w": "vv", "o": "0", "l": "1"}
+    letters = "abcdefghijklmnopqrstuvwxyz01-"
+    values = []
+    for _ in range(count):
+        name = list(rng.choice(names))
+        for _ in range(rng.randint(0, 3)):
+            at = rng.randrange(len(name))
+            edit = rng.choice(["replace", "insert", "delete", "swap"])
+            if edit == "replace":
+                name[at] = rng.choice(letters)
+            elif edit == "insert":
+                name.insert(at, rng.choice(letters))
+            elif edit == "swap":
+                name[at] = swaps.get(name[at], name[at])
+            elif len(name) > 1:
+                del name[at]
+        values.append(wrap.format("".join(name)))
+    return values
+
+
+def _protected_names(name):
+    return re.findall(r"'([a-z0-9]{3,16})'", (NEW_DIR / name).read_text())
+
+
+# Files whose interesting inputs random tokens seldom build
+SHAPED_INPUTS = {
+    "commandline_extracted_creds.py": lambda name: _creds_inputs(3000, seed=7),
+    "image_typosquatdetect.py":
+        lambda name: _look_alikes(_protected_names(name), "C:\\Windows\\{}.exe", 1500, seed=3),
+    "queryname_typosquatdetect.py":
+        lambda name: _look_alikes(_protected_names(name), "www.{}.com", 1500, seed=4),
+}
+
+
 REALISTIC = {
+    "image_typosquatdetect.py": [
+        ("C:\\Windows\\svch0st.exe", "TYPOSQUAT:svchost(HOMOGLYPH)"),
+        ("C:\\Windows\\System32\\svchost.exe", ""),
+    ],
+    "queryname_typosquatdetect.py": [
+        ("www.paypa1.com", "TYPOSQUAT_BANK:paypal(HOMOGLYPH,CHAR_SWAP)"),
+        ("rnicrosoft.co.uk", "TYPOSQUAT_TECH:microsoft(HOMOGLYPH,CHAR_MANIP)"),
+        ("www.paypal.com", ""),
+    ],
+    "commandline_entropyscore.py": [
+        ("cmd /c whoami", "MEDIUM:3.24"),
+        ("a", "LOW:0.00"),
+    ],
     "commandline_extracted_creds.py": [
         ("net user admin P@ssw0rd /add", "admin|P@ssw0rd"),
         ('net use \\\\dc01\\c$ /USER:CORP\\admin "S3cret pass"',
@@ -218,8 +282,8 @@ def test_same_output_as_previous_version(processor, name):
     new = _func(processor, NEW_DIR / name)
     alphabet = CASES[name][0]
     values = _random_inputs(alphabet, 1500, seed=len(name))
-    if name == "commandline_extracted_creds.py":
-        values += _creds_inputs(3000, seed=7)
+    if name in SHAPED_INPUTS:
+        values += SHAPED_INPUTS[name](name)
     values += [value for value, _ in REALISTIC.get(name, [])]
     differ = [(v, old(v), new(v)) for v in values if old(v) != new(v)]
     assert differ == [], f"{name}: first differences {differ[:3]}"
@@ -274,3 +338,19 @@ def test_case_folded_keywords_decide_as_before(processor, name):
     values = [v for value in _KEYWORD_VALUES for v in _folded_variants(value)]
     differ = [(v, old(v), new(v)) for v in values if old(v) != new(v)]
     assert differ == [], f"{name}: first differences {differ[:3]}"
+
+
+def test_entropy_of_many_distinct_characters_costs_no_more(processor):
+    """Counting each character with a search of its own is quadratic here."""
+    value = "".join(map(chr, range(0x4E00, 0x4E00 + 20000)))
+
+    def cost(func):
+        spent = []
+        for _ in range(3):
+            started = time.process_time()
+            func(value)
+            spent.append(time.process_time() - started)
+        return min(spent)
+
+    name = "commandline_entropyscore.py"
+    assert cost(_func(processor, NEW_DIR / name)) < 4 * cost(_func(processor, OLD_DIR / name))
