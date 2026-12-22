@@ -270,7 +270,7 @@
 
   <div class="sub-bar" role="toolbar" aria-label="Selected process actions">
     {#if current?.guid && guidField}
-      <span class="sel-label" title={current.image ?? ''}>{basename(current.image) || 'unknown image'}{#if current.pid} ({current.pid}){/if}</span>
+      <span class="sel-label" title={current.image ?? ''}>{basename(current.image) || 'unknown image'}{current.pid ? ` (${current.pid})` : ''}</span>
       <button type="button" onclick={() => current && eventsOf(current)}>Events of this process</button>
       {#if current.activity}
         {#each ACTIVITY as kind (kind.key)}

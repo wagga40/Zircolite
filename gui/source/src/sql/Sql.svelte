@@ -41,6 +41,7 @@
   let tablesOpen = $state(typeof window !== 'undefined' ? window.innerWidth >= 1100 : false);
   let schemaFilter = $state('');
   let elapsedMs = $state<number | null>(null);
+  const took = $derived(elapsedMs === null ? '' : ` in ${(elapsedMs / 1000).toFixed(2)} s`);
   let inspected = $state<{ column: string; value: string } | null>(null);
   let copiedInspected = $state(false);
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -358,9 +359,9 @@
     {:else if data}
       <p class="note" class:stale={result.slot.pending}>
         {#if data.more}
-          The first {formatCount(SQL_ROW_LIMIT)} rows{filters ? ' that pass the column filters' : ''}{#if elapsedMs !== null} in {(elapsedMs / 1000).toFixed(2)} s{/if}; {filters ? 'narrow the filters' : 'add a WHERE or LIMIT'} to see others.
+          The first {formatCount(SQL_ROW_LIMIT)} rows{filters ? ' that pass the column filters' : ''}{took}; {filters ? 'narrow the filters' : 'add a WHERE or LIMIT'} to see others.
         {:else}
-          {formatCount(data.rows.length)} {data.rows.length === 1 ? 'row' : 'rows'}{filters ? ' pass the column filters' : ''}{#if elapsedMs !== null} in {(elapsedMs / 1000).toFixed(2)} s{/if}
+          {formatCount(data.rows.length)} {data.rows.length === 1 ? 'row' : 'rows'}{filters ? ' pass the column filters' : ''}{took}
         {/if}
       </p>
     {/if}
