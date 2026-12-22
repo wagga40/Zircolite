@@ -70,7 +70,7 @@ def transform(param):
             failed_line = line_end(start.end())
 
     # Reflection-based assembly loading
-    if re.search(r'\[system\.reflection\.assembly\]::load|\[reflection\.assembly\]::load', param_lower):
+    if '[system.reflection.assembly]::load' in param_lower or '[reflection.assembly]::load' in param_lower:
         findings.append('STAGER:REFLECTION_LOAD')
 
     # Staged IEX with download
@@ -87,15 +87,16 @@ def transform(param):
         findings.append('STAGER:INMEMORY_NET')
 
     # AMSI bypass followed by execution
-    if re.search(r'amsi', param_lower) and re.search(r'iex|invoke-expression|\.invoke\(', param_lower):
+    if 'amsi' in param_lower and re.search(r'iex|invoke-expression|\.invoke\(', param_lower):
         findings.append('STAGER:AMSI_THEN_EXEC')
 
     # AppDomain abuse
-    if re.search(r'appdomain\.currentdomain|definedynamicassembly|definedynamicmodule', param_lower):
+    if ('appdomain.currentdomain' in param_lower or 'definedynamicassembly' in param_lower
+            or 'definedynamicmodule' in param_lower):
         findings.append('STAGER:APPDOMAIN')
 
     # Runspace abuse (PowerShell-in-PowerShell)
-    if (re.search(r'\[powershell\]::create\(\)|runspacefactory', param_lower)
+    if ('[powershell]::create()' in param_lower or 'runspacefactory' in param_lower
             or in_order(param_lower, ['addscript', 'begininvoke'])):
         findings.append('STAGER:RUNSPACE')
 

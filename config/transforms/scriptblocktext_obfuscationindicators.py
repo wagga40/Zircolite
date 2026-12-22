@@ -1,21 +1,32 @@
 def transform(param):
     import re
     indicators = []
+    param_lower = param.lower()
+    ascii_text = param.isascii()
+
+    def mentions(words, pattern):
+        # Looking for fixed words in the lowercased text gives the answer of the
+        # case-insensitive search, far faster, as long as the text is ASCII:
+        # IGNORECASE also matches the dotless I or the long S, lower() does not.
+        if ascii_text:
+            return any([word in param_lower for word in words])
+        return re.search(pattern, param, re.IGNORECASE)
     
     # Character substitution (e.g., `I`E`X)
-    if re.search(r'`[A-Za-z]', param):
+    if '`' in param and re.search(r'`[A-Za-z]', param):
         indicators.append('CHAR_SUBST')
     
     # String concatenation (e.g., 'Inv'+'oke')
-    if re.search(r"'[^']+'\s*\+\s*'[^']+'", param):
+    if "'" in param and '+' in param and re.search(r"'[^']+'\s*\+\s*'[^']+'", param):
         indicators.append('STR_CONCAT')
     
-    # -Join operator obfuscation
-    if re.search(r'-[jJ][oO][iI][nN]', param):
+    # -Join operator obfuscation. lower() turns nothing but ASCII letters into
+    # '-join' or '-enc', so these two hold for any text.
+    if '-join' in param_lower:
         indicators.append('JOIN_OP')
     
     # Format string obfuscation
-    if re.search(r'-[fF]\s*[\'"]', param):
+    if '-f' in param_lower and re.search(r'-[fF]\s*[\'"]', param):
         indicators.append('FORMAT_STR')
     
     # Variable substitution in strings: re.search(r'\$\{[^}]+\}', param)
@@ -23,32 +34,32 @@ def transform(param):
     # '}' matches as soon as any '}' comes after it. The regex form scans
     # to the end of the input from every '${' when there is no '}', which
     # is quadratic on '${${${...'.
-    var_open = re.search(r'\$\{[^}]', param)
+    var_open = '${' in param and re.search(r'\$\{[^}]', param)
     if var_open and param.find('}', var_open.end()) != -1:
         indicators.append('VAR_SUBST')
     
     # Encoded command indicator
-    if re.search(r'-[eE][nN][cC][oO]?[dD]?[eE]?[dD]?[cC]?[oO]?[mM]?[mM]?[aA]?[nN]?[dD]?', param):
+    if '-enc' in param_lower:
         indicators.append('ENC_CMD')
     
     # GzipStream / IO.Compression obfuscation
-    if re.search(r'[Gg][Zz][Ii][Pp][Ss][Tt][Rr][Ee][Aa][Mm]', param, re.IGNORECASE):
+    if mentions(['gzipstream'], r'gzipstream'):
         indicators.append('GZIPSTREAM')
     
     # FromBase64String obfuscation
-    if re.search(r'[Ff][Rr][Oo][Mm][Bb][Aa][Ss][Ee]64[Ss][Tt][Rr][Ii][Nn][Gg]', param, re.IGNORECASE):
+    if mentions(['frombase64string'], r'frombase64string'):
         indicators.append('FROMBASE64')
     
     # IO.Compression namespace
-    if re.search(r'[Ii][Oo]\.[Cc][Oo][Mm][Pp][Rr][Ee][Ss][Ss][Ii][Oo][Nn]', param, re.IGNORECASE):
+    if mentions(['io.compression'], r'io\.compression'):
         indicators.append('IO_COMPRESSION')
     
     # DeflateStream obfuscation
-    if re.search(r'[Dd][Ee][Ff][Ll][Aa][Tt][Ee][Ss][Tt][Rr][Ee][Aa][Mm]', param, re.IGNORECASE):
+    if mentions(['deflatestream'], r'deflatestream'):
         indicators.append('DEFLATESTREAM')
     
     # MemoryStream obfuscation
-    if re.search(r'[Mm][Ee][Mm][Oo][Rr][Yy][Ss][Tt][Rr][Ee][Aa][Mm]', param, re.IGNORECASE):
+    if mentions(['memorystream'], r'memorystream'):
         indicators.append('MEMORYSTREAM')
     
     return '|'.join(indicators) if indicators else ''
