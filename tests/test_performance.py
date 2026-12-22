@@ -660,8 +660,7 @@ def test_evtx_results_skip_only_proven_null_columns(tmp_path, field_mappings_fil
             if done == 0:
                 # DDL can add a non-NULL value without incrementing total_changes.
                 conn.execute("ALTER TABLE logs ADD COLUMN NewField TEXT DEFAULT 'new'")
-                for row in expected:
-                    row["NewField"] = "new"
+                expected[:] = [dict(sorted({**row, "NewField": "new"}.items())) for row in expected]
 
         core.execute_ruleset("", keep_results=True, show_table=False,
                              progress_callback=on_progress if layout == "schema_change" else None)
