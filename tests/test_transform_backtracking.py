@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from zircolite.streaming import StreamingEventProcessor
+from zircolite.streaming import _RESTRICTED_BUILTINS, StreamingEventProcessor
 
 ROOT = Path(__file__).parent.parent
 NEW_DIR = ROOT / "config" / "transforms"
@@ -394,36 +394,55 @@ def test_case_folded_keywords_decide_as_before(processor, name):
     assert differ == [], f"{name}: first differences {differ[:3]}"
 
 
-def _cost(func, value):
-    """Least CPU time of three runs, which other processes disturb least."""
-    spent = []
-    for _ in range(3):
-        started = time.process_time()
-        func(value)
-        spent.append(time.process_time() - started)
-    return min(spent)
-
-
 def test_entropy_of_many_distinct_characters_costs_no_more(processor):
     """Counting each character with a search of its own is quadratic here."""
     value = "".join(map(chr, range(0x4E00, 0x4E00 + 20000)))
+
+    def cost(func):
+        spent = []
+        for _ in range(3):
+            started = time.process_time()
+            func(value)
+            spent.append(time.process_time() - started)
+        return min(spent)
+
     name = "commandline_entropyscore.py"
-    assert _cost(_func(processor, NEW_DIR / name), value) < 4 * _cost(_func(processor, OLD_DIR / name), value)
+    assert cost(_func(processor, NEW_DIR / name)) < 4 * cost(_func(processor, OLD_DIR / name))
+
+
+def _calls(monkeypatch, module, names, func, value):
+    """How often a transform calls these functions of a sandbox module."""
+    stand_in = _RESTRICTED_BUILTINS[module]
+    calls = []
+
+    def counted(name, original):
+        return staticmethod(lambda *args, **kwargs: calls.append(name) or original(*args, **kwargs))
+
+    with monkeypatch.context() as patch:
+        for name in names:
+            patch.setattr(type(stand_in), name, counted(name, getattr(stand_in, name)))
+        func(value)
+    return len(calls)
 
 
 @pytest.mark.parametrize("name", B64_FILES)
-def test_runs_that_cannot_be_text_are_ruled_out_cheaply(processor, name):
+def test_runs_that_cannot_be_text_never_reach_chardet(processor, monkeypatch, name):
     """Paths and long identifiers look like Base64; chardet is slow to say no."""
     rng = random.Random(11)  # noqa: S311 -- reproducible test data
     value = " ".join(base64.b64encode(rng.randbytes(18)).decode() for _ in range(300))
-    assert _cost(_func(processor, NEW_DIR / name), value) < _cost(_func(processor, OLD_DIR / name), value) / 2
+    before, after = (_calls(monkeypatch, "chardet", ["detect"], _func(processor, folder / name), value)
+                     for folder in (OLD_DIR, NEW_DIR))
+    assert (before, after) == (300, 0)
 
 
 @pytest.mark.parametrize("name", [f"scriptblocktext_{kind}.py" for kind in (
     "obfuscationindicators", "packerindicators", "reflectionabuse", "shellcodeindicators")])
-def test_a_script_without_any_keyword_is_settled_cheaply(processor, name):
+def test_a_script_without_any_keyword_costs_no_regex(processor, monkeypatch, name):
     value = _fill("function Get-Report { param($Path) Write-Output (Test-Path $Path) }\n", FIELD_MAX)
-    assert _cost(_func(processor, NEW_DIR / name), value) < _cost(_func(processor, OLD_DIR / name), value) / 3
+    before, after = (_calls(monkeypatch, "re", ["search", "findall"], _func(processor, folder / name), value)
+                     for folder in (OLD_DIR, NEW_DIR))
+    assert before > 3
+    assert after == 0
 
 
 def test_network_iocs_list_domains_in_order(processor):
