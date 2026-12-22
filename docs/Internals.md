@@ -268,8 +268,8 @@ detections are identical with the filter on or off.
   None of it holds rows. Only the last database's bounds and searches are kept.
   Up to 2,048 recently used short terms share immutable expression nodes across
   statements. With these caches, building the filter and walking the rules of a
-  database where nothing matches takes about 52 ms with the default ruleset (1,448 admitted
-  rules, 153 columns).
+  1,500-event Sysmon database of 162 columns where almost nothing matches takes about 33 ms
+  with `rules_windows_sysmon.json`.
 
 ## Processing modes
 

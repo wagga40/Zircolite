@@ -100,6 +100,27 @@ The script prints the summary and the path to the JSON report. Use
 [benchmark tool guide](https://github.com/wagga40/Zircolite/tree/master/tools#tool-benchmarkpy)
 for the complete comparison command.
 
+## Compiled filter and literal search
+
+A later test on December 22 compared `8fcd176` with `2cc6d67`. The newer one
+gives the [compiled kernel](Internals.md#processing-modes) C types and hands it the event
+filter's verdict, the prefilter's field scan and the literal search. It also skips a rule as
+soon as the prefilter finds no event for it, and searches cheaper forms of slow regexes. Both
+versions returned the same detections, and wrote the same Timesketch, timeline, package, CSV
+and NDJSON exports on HANCITOR.
+
+| Input | Wall time (s) | Time saved | CPU time (s) | CPU saved | Peak RSS (MiB) | Detections |
+|---|---:|---:|---:|---:|---:|---:|
+| HANCITOR | 2.53 → 2.44 | 3.5% | 18.5 → 17.0 | 8.0% | 1,496 → 1,458 | 162,224 |
+| T001 | 14.96 → 13.17 | 12.0% | 130.3 → 115.0 | 11.7% | 2,692 → 2,702 | 264,202 |
+| SOC, 450 files | 17.62 → 13.53 | 23.3% | 163.4 → 123.7 | 24.3% | 1,592 → 1,581 | 288,297 |
+
+The two versions alternated for five runs each on HANCITOR and three on the others, after
+one warm-up, with ten workers, 4,527 rules and JSON output. Arrows show the medians. Both
+used `evtx` 0.18.0 and msgspec 0.23.0. The SOC files gain most: they are small, so
+running the rules takes most of the time. The compiled literal search alone is 3.3 to 6.3
+times faster than the Aho–Corasick automaton it replaces, on values from the three inputs.
+
 ## EVTX prefilter and worker memory
 
 In a separate test, the optimized Zircolite build used **7.3–16.2% less peak
