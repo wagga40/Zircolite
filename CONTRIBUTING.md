@@ -255,7 +255,7 @@ module. Three surfaces have more than one place to touch:
 4. Update the dataclass in `zircolite/config.py` if the value reaches the
    engine.
 5. Add tests in `tests/test_cli.py` and a resolution test in
-   `tests/test_yaml_merge.py`, and document the flag in `docs/Usage.md`. An
+   `tests/test_yaml_merge.py`, and document the flag in `docs/CLI.md`. An
    option with no YAML equivalent skips steps 2 and 3, but `docs/Usage.md` must
    list it as CLI-only.
 
@@ -282,11 +282,11 @@ Also, when changing behaviour:
 
 1. **Update the tests.** A regression test should fail before your fix and pass
    after it; if it passes both ways it is not testing the bug.
-2. **Update the docs.** `docs/Usage.md`, `docs/Advanced.md`, `docs/Viewer.md`
-   and `docs/Internals.md` are user-facing and are expected to match the code.
-   Give each fact one home and link to it from elsewhere;
+2. **Update the docs.** `docs/CLI.md`, `docs/Usage.md`, `docs/Advanced.md`,
+   `docs/Viewer.md` and `docs/Internals.md` are user-facing and are expected to
+   match the code. Give each fact one home and link to it from elsewhere;
    `tests/test_docs_links.py` checks every link and anchor in `README.md`,
-   `CONTRIBUTING.md` and `docs/*.md`.
+   `CONTRIBUTING.md` and `docs/*.md`, and fails on a paragraph over 80 words.
 
 ## Releasing
 

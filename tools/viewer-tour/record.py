@@ -28,8 +28,8 @@ from playwright.async_api import async_playwright
 WIDTH, HEIGHT = 1280, 800
 REST = (930, 86)  # where the cursor waits on the Overview: blank header space, no hover target
 
-# The storyboard below is tied to EVTX-ATTACK-SAMPLES: a rule title, two event times, plink.exe PID 2312
-# and the 87 sessions of its Logons view. Another corpus needs those targets changed.
+# The storyboard below is tied to EVTX-ATTACK-SAMPLES: a rule title, an event time and plink.exe PID 2312.
+# Another corpus needs those targets changed.
 
 # The arrow follows real mouse events, so it shows exactly where Playwright points.
 # It lives in a manual popover so it can be raised above a modal <dialog> in the top layer.
@@ -266,14 +266,6 @@ class Tour:
     async def is_attr(self, locator, name: str, value: str) -> bool:
         return await locator.count() > 0 and (await locator.first.get_attribute(name)) == value
 
-    async def first_header(self, table: str, text: str) -> bool:
-        header = self.page.locator(f'{table} thead th').first
-        return await header.count() > 0 and (await header.inner_text()).strip().startswith(text)
-
-    async def attr_is_number(self, selector: str, name: str, test) -> bool:
-        value = await self.attr(selector, name)
-        return value not in (None, '') and test(float(value))
-
     async def drawer_read(self, drawer) -> bool:
         heading = drawer.locator('h2')
         if await heading.count() == 0 or (await heading.inner_text()).strip() in ('', 'Event'):
@@ -354,7 +346,7 @@ async def warm_text_index(page) -> None:
 
 async def overview(t: Tour) -> None:
     await t.ready_number('#overview-tiles', 'data-events', 'the overview')
-    await t.hold(2.2, 'overview')
+    await t.hold(1.8, 'overview')
 
 
 async def detections(t: Tour) -> None:
@@ -362,18 +354,18 @@ async def detections(t: Tour) -> None:
     await t.nav('Detections')
     async with t.loading():
         await t.ready_number('#detections-summary', 'data-rules', 'the detections')
-    await t.hold(0.5, 'detections')
+    await t.hold(0.4, 'detections')
     row = p.locator('button[data-key]', has_text='Hacktool Execution - Imphash - Sysmon').first
     await t.click(row, fx=0.25)
     async with t.loading():
         await p.locator('li.rule .details').first.wait_for()
-    await t.hold(2.0, 'rule-expanded')
+    await t.hold(1.6, 'rule-expanded')
     show = p.locator('li.rule:has(button[aria-expanded="true"]) .details button', has_text='Show events').first
     before = await t.build()
     await t.click(show)
     async with t.loading():
         await t.results(before)
-    await t.hold(0.9, 'explore-rule')
+    await t.hold(0.6, 'explore-rule')
 
 
 async def explore(t: Tour) -> None:
@@ -384,7 +376,7 @@ async def explore(t: Tour) -> None:
         await p.locator('[data-field-key="image"]').wait_for()
         await asyncio.sleep(0.1)
         await t.results()
-    await t.hold(1.5, 'columns-for-family')
+    await t.hold(1.0, 'columns-for-family')
     chip = p.locator('ul[aria-label="Active filters"] li button').first
     before = await t.build()
     await t.click(chip)
@@ -399,27 +391,13 @@ async def explore(t: Tour) -> None:
     await p.keyboard.press('Enter')
     async with t.loading():
         await t.results(before)
-    await t.hold(1.0, 'image-filter')
-    funnel = p.locator('[data-column-funnel="image"]')
-    await t.click(funnel)
-    menu = p.locator('[data-column-menu]')
-    async with t.loading():
-        await menu.locator('li[data-value]').first.wait_for()
-    await t.hold(0.6, 'funnel-menu')
-    rare = menu.get_by_role('button', name='Rarest first')
-    await t.click(rare)
-    async with t.loading():
-        await t.until(lambda: t.is_attr(rare, 'aria-pressed', 'true'), 'rarest first')
-        await t.until(lambda: t.is_attr(menu.locator('section.values'), 'aria-busy', 'false'), 'the rarest values')
-    await t.hold(1.6, 'rarest-first')
-    await p.keyboard.press('Escape')
-    await menu.wait_for(state='detached')
+    await t.hold(0.6, 'image-filter')
     sort = p.locator('#result-grid [role=columnheader] button.sort', has_text='Level').first
     before = await t.build()
     await t.click(sort, fx=0.3)
     async with t.loading():
         await t.results(before)
-    await t.hold(1.0, 'sorted')
+    await t.hold(0.5, 'sorted')
 
 
 async def event_drawer(t: Tour) -> None:
@@ -444,87 +422,45 @@ async def event_drawer(t: Tour) -> None:
         await drawer.wait_for()
         await t.until(lambda: heading_is('2019-05-27 01:28:42'), 'the encoded event')
         await t.until(lambda: drawer.get_by_role('button', name='Show what CommandLine decodes to').count(), 'the decode button')
-    await t.hold(1.2, 'drawer-detections')
+    await t.hold(0.9, 'drawer-detections')
     decode = drawer.get_by_role('button', name='Show what CommandLine decodes to')
     # Bring the end of the encoded value and its Decode button into the drawer's upper half.
     async with t.coarse(5):
         await decode.evaluate("""(button) => {
-            const aside = button.closest('aside');
-            const top = button.getBoundingClientRect().top - aside.getBoundingClientRect().top + aside.scrollTop;
-            aside.scrollTo({ top: top - 250, behavior: 'smooth' });
+            const body = button.closest('.drawer-scroll');
+            const top = button.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
+            body.scrollTo({ top: top - 250, behavior: 'smooth' });
         }""")
         await t.glide(decode, duration=0.55)
-        await t.until(lambda: drawer.evaluate('(a) => new Promise((r) => { let last = a.scrollTop; const tick = () => requestAnimationFrame(() => { if (a.scrollTop === last) r(true); else { last = a.scrollTop; tick(); } }); setTimeout(tick, 60); })'), 'the drawer scroll')
-    await t.hold(0.4, 'drawer-encoded')
+        await t.until(lambda: drawer.locator('.drawer-scroll').evaluate('(a) => new Promise((r) => { let last = a.scrollTop; const tick = () => requestAnimationFrame(() => { if (a.scrollTop === last) r(true); else { last = a.scrollTop; tick(); } }); setTimeout(tick, 60); })'), 'the drawer scroll')
+    await t.hold(0.3, 'drawer-encoded')
     await t.click(decode)
     async with t.loading():
         await drawer.locator('.decoded pre').first.wait_for()
-    await t.hold(2.6, 'decoded')
-
-    # A download cradle: its process made a network connection and wrote a file.
-    await t.click(await row_with('2019-07-29 21:33:23'), fx=0.12)
-    async with t.loading():
-        await drawer.evaluate('(a) => { a.scrollTop = 0; }')
-        await t.until(lambda: heading_is('2019-07-29 21:33:23'), 'the cradle event')
-        await t.until(lambda: drawer.locator('section.activity button[data-events]').count(), 'the process activity')
-        await drawer.evaluate('(a) => { a.scrollTop = 0; }')
-    await t.hold(0.6, 'drawer-activity')
-    await t.glide(drawer.locator('section.activity button', has_text='Network').first, duration=0.5)
-    await t.hold(1.4)
-    show = drawer.get_by_role('button', name='Show in all events')
-    before = await t.build()
-    await t.click(show)
-    async with t.loading():
-        await t.results(before)
-        await asyncio.sleep(0.2)
-    await t.hold(1.5, 'shown-in-all')
+    await t.hold(2.0, 'decoded')
     await p.keyboard.press('Escape')
     async with t.loading():
         await drawer.wait_for(state='detached')
-    await t.hold(0.1)
+    # The views that follow show every event, and the PowerShell filter would leave Logons empty.
+    before = await t.build()
+    await t.click(p.locator('ul[aria-label="Active filters"] li button').first)
+    async with t.loading():
+        await t.results(before)
+    await t.hold(0.2)
 
 
 async def timeline(t: Tour) -> None:
     await t.nav('Timeline')
     async with t.loading():
         await t.ready_number('#timeline-marks', 'data-count', 'the timeline')
-    await t.hold(2.4, 'timeline')
+    await t.hold(1.8, 'timeline')
 
 
 async def attack(t: Tour) -> None:
     await t.nav('ATT&CK')
     async with t.loading():
         await t.ready_number('#attack-matrix', 'data-techniques', 'the ATT&CK matrix')
-    await t.hold(2.4, 'attack')
-
-
-async def entities(t: Tour) -> None:
-    p = t.page
-    await t.nav('Entities')
-    async with t.loading():
-        await t.ready_number('#entities-table', 'data-rows', 'the hosts')
-    await t.hold(1.0, 'entities-hosts')
-    await t.click(p.get_by_role('button', name='Users', exact=True))
-    async with t.loading():
-        await t.until(lambda: t.is_attr(p.get_by_role('button', name='Users', exact=True), 'aria-pressed', 'true'), 'users')
-        await t.until(lambda: t.first_header('#entities-table', 'Users'), 'the users column')
-        await t.ready_number('#entities-table', 'data-rows', 'the users')
-    await t.hold(1.5, 'entities-users')
-
-
-async def stacking(t: Tour) -> None:
-    p = t.page
-    await t.nav('Stacking')
-    async with t.loading():
-        await t.ready_number('#stacking-table', 'data-rows', 'the stack')
-    await t.hold(1.2, 'stacking-image')
-    preset = p.locator('[aria-label="Stack"] button', has_text='ServiceName + ImagePath')
-    await t.click(preset)
-    async with t.loading():
-        await t.until(lambda: t.is_attr(preset, 'aria-pressed', 'true'), 'the preset')
-        await t.until(lambda: t.first_header('#stacking-table', 'ServiceName'), 'the service column')
-        await t.ready_number('#stacking-table', 'data-rows', 'the service stack')
-    await t.hold(1.8, 'stacking-services')
+    await t.hold(1.8, 'attack')
 
 
 async def logons(t: Tour) -> None:
@@ -544,20 +480,7 @@ async def logons(t: Tour) -> None:
         await p.locator('main.logons').wait_for()
         await t.until(answered, 'every logon table')
     await t.glide((700, 380), duration=0.5)
-    await t.hold(2.2, 'logons-graph')
-    sessions = p.locator('#sessions-table')
-    # Sessions sit far below; jump there, then to the table's right edge, where Special privileges is.
-    await sessions.evaluate('(el) => { el.closest("section").scrollIntoView({ block: "start" }); el.closest(".wrap").scrollLeft = 10000; }')
-    privileges = sessions.locator('thead th', has_text='Special privileges').first
-    cell = privileges.locator('input').first
-    await t.hold(0.5, 'logons-sessions')
-    await t.click(cell, fx=0.3)
-    await t.type('*', delay=0.1)
-    await asyncio.sleep(0.15)
-    await p.keyboard.press('Enter')
-    async with t.loading():
-        await t.until(lambda: t.attr_is_number('#sessions-table', 'data-rows', lambda n: 0 < n < 87), 'the privileged sessions')
-    await t.hold(2.2, 'logons-privileged')
+    await t.hold(1.8, 'logons-graph')
 
 
 async def processes(t: Tour) -> None:
@@ -572,14 +495,10 @@ async def processes(t: Tour) -> None:
     async with t.loading():
         await drawer.wait_for()
         await t.until(lambda: t.drawer_read(drawer), 'the process start')
-    await t.hold(1.2, 'process-event')
+    await t.hold(1.0, 'process-event')
     await p.keyboard.press('Escape')
     async with t.loading():
         await drawer.wait_for(state='detached')
-    network = p.locator('main.processes header .actions button', has_text='Network').first
-    await network.wait_for()
-    await t.glide(network, duration=0.5)
-    await t.hold(1.5, 'process-activity')
 
 
 async def sql(t: Tour) -> None:
@@ -592,34 +511,25 @@ async def sql(t: Tour) -> None:
     await t.click(editor, fx=0.3, fy=0.3)
     await p.keyboard.press('ControlOrMeta+A')
     await p.keyboard.press('Backspace')
-    await t.type('SELECT Image, count(*) AS n FROM events WHERE Image IS NOT NULL GROUP BY Image ORDER BY n DESC LIMIT 10', delay=0.024)
+    await t.type('SELECT Image, count(*) AS n FROM events WHERE Image IS NOT NULL GROUP BY Image ORDER BY n DESC', delay=0.018)
     await asyncio.sleep(0.25)
     run = p.get_by_role('button', name='Run', exact=True)
     await t.click(run)
     async with t.loading():
         await t.ready_number('#sql-result', 'data-rows', 'the SQL result')
-    await t.hold(2.4, 'sql-result')
+    await t.hold(2.0, 'sql-result')
 
 
 async def closing(t: Tour) -> None:
-    p = t.page
     await t.nav('Overview')
     async with t.loading():
         await t.ready_number('#overview-tiles', 'data-events', 'the overview')
-    await t.hold(0.5, 'overview-again')
-    await t.click(p.get_by_role('button', name='Run details'))
-    dialog = p.locator('dialog[open]')
-    async with t.loading():
-        await dialog.wait_for()
-    await t.hold(2.2, 'run-details')
-    await t.click(p.get_by_role('button', name='Close run details'))
-    async with t.loading():
-        await dialog.wait_for(state='detached')
+    await t.hold(0.2, 'overview-again')
     await t.glide(REST, duration=0.6)
-    await t.hold(0.8, 'end')
+    await t.hold(0.6, 'end')
 
 
-STORYBOARD = [overview, detections, explore, event_drawer, timeline, attack, entities, stacking, logons, processes, sql, closing]
+STORYBOARD = [overview, detections, explore, event_drawer, timeline, attack, logons, processes, sql, closing]
 
 
 async def privacy_pass(browser, url: str) -> list[str]:

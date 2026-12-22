@@ -3,22 +3,102 @@
 <head>
   <meta charset="UTF-8">
   <title>Zircolite Documentation</title>
-  <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1" />
   <meta name="description" content="Zircolite - Standalone Sigma-based detection tool for EVTX, Auditd, Sysmon for Linux, XML, CSV and JSON logs">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0">
-  <link rel="stylesheet" href="//cdn.jsdelivr.net/npm/docsify@5/dist/themes/core.min.css">
-  <link rel="stylesheet" href="//cdn.jsdelivr.net/npm/docsify@5/dist/themes/addons/vue.min.css">
-  <link rel="stylesheet" href="//cdn.jsdelivr.net/npm/docsify@5/dist/themes/addons/core-dark.min.css" media="(prefers-color-scheme: dark)">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/docsify@5/dist/themes/core.min.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/docsify@5/dist/themes/addons/core-dark.min.css" media="(prefers-color-scheme: dark)">
   <style>
-    /* Keep prose and the 960px explainer diagrams in the same responsive column. */
+    /* The palette of the diagrams in pics/, so pages, code and drawings read as one. */
     :root {
-      --content-max-width: 960px;
+      --color-bg: #fff;
+      --color-text: #16211e;
+      --theme-color: #00697a;
+      --strong-color: var(--color-text);
+      --border-color: #cfd8d4;
+      --code-bg: #eef1ef;
+      --table-row-alt-bg: #f8faf8;
+      --codeblock-comment: #4a5955;
+      --codeblock-keyword: #00697a;
+      --codeblock-function: #00697a;
+      --codeblock-selector: #1c6b47;
+      --codeblock-tag: #5a2f96;
+      --codeblock-variable: #755600;
+      --codeblock-important: #a3134e;
+      --codeblock-operator: #4a5955;
+      --codeblock-punctuation: #4a5955;
+      --codeblock-property: #00697a;
+
+      --content-max-width: 960px; /* the drawings' width */
+      --font-size: 15px;
+      --font-size-xxxl: 2rem;
+      --font-size-xxl: 1.6rem;
+      --font-size-xl: 1.3rem;
+      --font-size-l: 1.1rem;
+      --font-size-mono: 0.85rem;
+      --font-weight: 400;
+      --link-underline-thickness: 1px;
     }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --color-bg: #0b1315;
+        --color-text: #e2ebe8;
+        --theme-color: #53c2cf;
+        --border-color: #26393f;
+        --code-bg: #13232a;
+        --table-row-alt-bg: #0e191c;
+        --codeblock-comment: #9daea9;
+        --codeblock-keyword: #53c2cf;
+        --codeblock-function: #53c2cf;
+        --codeblock-selector: #5ac38e;
+        --codeblock-tag: #b79be6;
+        --codeblock-variable: #e0b43f;
+        --codeblock-important: #f2568e;
+        --codeblock-operator: #9daea9;
+        --codeblock-punctuation: #9daea9;
+        --codeblock-property: #53c2cf;
+        --button-color: #0b1315;
+      }
+    }
+
+    /* A ligature joins "fi" or "--" into one glyph, which bends boxes and hides a dash. */
+    pre, code { font-variant-ligatures: none; }
+    .markdown-section code.option { white-space: nowrap; }
   </style>
 </head>
 <body>
   <div id="app"></div>
   <script>
+    // Mermaid weighs 3 MB, so only a page that holds a chart loads it.
+    let mermaidLoading;
+    function loadMermaid() {
+      mermaidLoading ??= new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = 'https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js';
+        script.onload = () => {
+          const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+          mermaid.initialize({
+            startOnLoad: false,
+            theme: 'base',
+            themeVariables: {
+              darkMode: dark,
+              fontSize: '14px',
+              fontFamily: 'system-ui, sans-serif',
+              primaryColor: dark ? '#13232a' : '#eef1ef',
+              primaryTextColor: dark ? '#e2ebe8' : '#16211e',
+              primaryBorderColor: dark ? '#53c2cf' : '#00697a',
+              lineColor: dark ? '#9daea9' : '#4a5955',
+              edgeLabelBackground: dark ? '#0b1315' : '#ffffff'
+            }
+          });
+          resolve();
+        };
+        script.onerror = reject;
+        document.head.append(script);
+      });
+      return mermaidLoading;
+    }
+
     window.$docsify = {
       name: 'Zircolite',
       repo: 'wagga40/Zircolite',
@@ -39,31 +119,32 @@
             return this.origin.code.apply(this, arguments);
           }
         }
-      }
+      },
+      plugins: [
+        function(hook) {
+          hook.doneEach(async function() {
+            // A browser breaks a line at the hyphens of an option name.
+            for (const code of document.querySelectorAll(':not(pre) > code')) {
+              code.classList.toggle('option', code.textContent.startsWith('-') && code.textContent.length <= 40);
+            }
+            if (document.querySelector('.mermaid')) {
+              await loadMermaid();
+              mermaid.run({ querySelector: '.mermaid' });
+            }
+          });
+        }
+      ]
     }
   </script>
   <!-- Docsify v5 -->
-  <script src="//cdn.jsdelivr.net/npm/docsify@5/dist/docsify.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/docsify@5/dist/docsify.min.js"></script>
   <!-- Search plugin -->
-  <script src="//cdn.jsdelivr.net/npm/docsify@5/dist/plugins/search.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/docsify@5/dist/plugins/search.min.js"></script>
   <!-- Syntax highlighting for the languages the docs use -->
-  <script src="//cdn.jsdelivr.net/npm/prismjs@1/components/prism-bash.min.js"></script>
-  <script src="//cdn.jsdelivr.net/npm/prismjs@1/components/prism-yaml.min.js"></script>
-  <script src="//cdn.jsdelivr.net/npm/prismjs@1/components/prism-json.min.js"></script>
-  <script src="//cdn.jsdelivr.net/npm/prismjs@1/components/prism-sql.min.js"></script>
-  <script src="//cdn.jsdelivr.net/npm/prismjs@1/components/prism-powershell.min.js"></script>
-  <!-- Mermaid diagram support -->
-  <script src="//cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
-  <script>
-    mermaid.initialize({
-      startOnLoad: false,
-      theme: window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'default'
-    });
-    window.$docsify.plugins = (window.$docsify.plugins || []).concat(function(hook) {
-      hook.doneEach(function() {
-        mermaid.run({ querySelector: '.mermaid' });
-      });
-    });
-  </script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1/components/prism-bash.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1/components/prism-yaml.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1/components/prism-json.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1/components/prism-sql.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1/components/prism-powershell.min.js"></script>
 </body>
 </html>

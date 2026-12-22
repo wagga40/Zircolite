@@ -401,7 +401,7 @@ pdm run python tools/svg-theme-variants.py docs/pics/how-it-works.svg
 ## viewer-tour/
 
 Records the README's tour of the Zircolite Viewer, `docs/pics/viewer-tour.webp`: a
-looping animated WebP of every view, played in headless Chromium with a drawn cursor.
+looping animated WebP of the main views, played in headless Chromium with a drawn cursor.
 
 ```sh
 tools/viewer-tour/make-tour.sh <unpacked package or its .zip> gui/viewer [output.webp]
@@ -427,14 +427,14 @@ Chromium) and Pillow outside the project's environment, and `img2webp` and `webp
 
 The work directory is a new temporary one unless `TOUR_WORK` names it; neither it nor the
 output path may contain a space. `TOUR_FPS`, `TOUR_MODE` (`lossless`, `lossy` or `mixed`),
-`TOUR_Q` and `TOUR_METHOD` change the encoding. On the current tour, lossless at 15 frames a
-second gave 1.8 MB for 70 s, smaller than lossy at quality 70 and 12 frames a second
-(2.0 MB), because most frames change little and lossy blurs the text.
+`TOUR_Q` and `TOUR_METHOD` change the encoding. Lossless is the default because
+most frames change little: the current tour takes 1.5 MB for 37 s. Lossy came out larger
+on an earlier tour and blurred the text.
 
 The storyboard is tied to the public
 [EVTX-ATTACK-SAMPLES](https://github.com/sbousseaden/EVTX-ATTACK-SAMPLES) corpus: a rule
-title, two event times, plink.exe PID 2312 and the Logons view's 87 sessions. Another
-corpus needs those targets changed in `record.py`. Make the package from relative paths,
+title, an event time and plink.exe PID 2312. Another corpus needs those targets changed in
+`record.py`. Make the package from relative paths,
 so no local path reaches its manifest:
 
 ```sh

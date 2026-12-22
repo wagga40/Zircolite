@@ -102,7 +102,7 @@
           {#if detectedPct !== null && !filtered}
             {formatCount(tileTotal)} of {formatCount(manifest.totals.events)} events ({detectedPct}%) with detections
           {:else}
-            {formatCount(tileTotal)} {tileTotal === 1 ? 'event' : 'events'} with detections{#if detectedPct !== null} ({detectedPct}% of package){/if}{filtered ? ' under the current filters' : ''}
+            {formatCount(tileTotal)} {tileTotal === 1 ? 'event' : 'events'} with detections{detectedPct === null ? '' : ` (${detectedPct}% of package)`}{filtered ? ' under the current filters' : ''}
           {/if}
         {:else if panelsSlot.stopped}Stopped{:else}Counting detections{/if}
       </output>

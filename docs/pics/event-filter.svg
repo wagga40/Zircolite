@@ -37,7 +37,7 @@
     .sieve { fill: none; stroke: var(--signal); stroke-width: 6; stroke-dasharray: 7 4; }
     .feeds { fill: none; stroke: var(--strip); stroke-dasharray: 4 4; }
     .bin { fill: none; stroke: var(--rule); stroke-dasharray: 5 4; }
-    .gone { opacity: 0.45; }
+    .gone { opacity: 0.65; }
     .count text { fill: var(--danger); font-size: 24px; font-weight: 600; }
     .big { font-size: 15px; font-weight: 600; }
 
@@ -71,7 +71,7 @@
       0%, 10.95% { opacity: 0; transform: translate(-228px, -119px); }
       12.86% { opacity: 1; transform: translate(-228px, -119px); }
       19.52%, 21.43% { opacity: 1; transform: translate(0px, -119px); }
-      26.67%, 100% { opacity: 0.45; transform: none; }
+      26.67%, 100% { opacity: 0.65; transform: none; }
     }
     @keyframes e3 {
       0%, 18.1% { opacity: 0; transform: translate(-440px, 16px); }
@@ -83,7 +83,7 @@
       0%, 25.24% { opacity: 0; transform: translate(-228px, -151px); }
       27.14% { opacity: 1; transform: translate(-228px, -151px); }
       33.81%, 35.71% { opacity: 1; transform: translate(0px, -151px); }
-      40.95%, 100% { opacity: 0.45; transform: none; }
+      40.95%, 100% { opacity: 0.65; transform: none; }
     }
     @keyframes e5 {
       0%, 32.38% { opacity: 0; transform: translate(-440px, -16px); }
@@ -95,7 +95,7 @@
       0%, 39.52% { opacity: 0; transform: translate(-228px, -183px); }
       41.43% { opacity: 1; transform: translate(-228px, -183px); }
       48.1%, 50% { opacity: 1; transform: translate(0px, -183px); }
-      55.24%, 100% { opacity: 0.45; transform: none; }
+      55.24%, 100% { opacity: 0.65; transform: none; }
     }
     @keyframes e7 {
       0%, 46.67% { opacity: 0; transform: translate(-440px, -48px); }
@@ -107,7 +107,7 @@
       0%, 53.81% { opacity: 0; transform: translate(-228px, -215px); }
       55.71% { opacity: 1; transform: translate(-228px, -215px); }
       62.38%, 64.29% { opacity: 1; transform: translate(0px, -215px); }
-      69.52%, 100% { opacity: 0.45; transform: none; }
+      69.52%, 100% { opacity: 0.65; transform: none; }
     }
     @keyframes n0 { 0%, 26.67% { opacity: 1; } 28.1%, 100% { opacity: 0; } }
     @keyframes n1 { 0%, 26.67% { opacity: 0; } 28.1%, 40.95% { opacity: 1; } 42.38%, 100% { opacity: 0; } }

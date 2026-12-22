@@ -96,6 +96,31 @@ def test_every_picture_in_docs_is_used():
     assert unused == [], f"docs/pics holds files no page shows: {unused}"
 
 
+MAX_WORDS = 80
+LIST_ITEM = re.compile(r"\s*(?:[-*]|\d+\.)\s")
+
+
+def long_blocks(path: Path) -> list[str]:
+    """Paragraphs and list items over MAX_WORDS. Tables, code and link targets do not count."""
+    blocks: list[list[str]] = [[]]
+    for line in [*prose_lines(path), ""]:
+        if not line.strip() or line.lstrip().startswith("|"):
+            blocks.append([])
+        elif LIST_ITEM.match(line) or HEADING.match(line):
+            blocks.append([line])
+        else:
+            blocks[-1].append(line)
+    texts = (re.sub(r"\]\([^)]*\)", "]", " ".join(block)) for block in blocks)
+    return [f"{len(text.split())} words: {text[:60]}…" for text in texts if len(text.split()) > MAX_WORDS]
+
+
+@pytest.mark.parametrize("page", [WORKSPACE_ROOT / "README.md", *sorted(DOCS.glob("*.md"))],
+                         ids=lambda p: str(p.relative_to(WORKSPACE_ROOT)))
+def test_paragraphs_stay_short(page):
+    """Internals.md doubled in two months, one clause at a time."""
+    assert long_blocks(page) == [], f"split these in {page.name}, or say less"
+
+
 class TestTheCheckerItself:
     """The helpers above decide what counts as broken; pin their edge cases."""
 
@@ -120,3 +145,13 @@ class TestTheCheckerItself:
         page = tmp_path / "page.md"
         page.write_text("Write `[x](missing.md)` and [y](https://example.com).\n", encoding="utf-8")
         assert links(page) == []
+
+    def test_long_blocks_counts_prose_only(self, tmp_path):
+        page = tmp_path / "page.md"
+        words = "word " * 50
+        page.write_text(
+            f"{words}\n{words}\n\n- {words}\n- {words}\n\n| {words} | {words} |\n\n"
+            f"```text\n{words}\n{words}\n```\n\n[one](a.md#{'x-' * 90})\n",
+            encoding="utf-8",
+        )
+        assert [block.split(":")[0] for block in long_blocks(page)] == ["100 words"]
