@@ -142,7 +142,7 @@ class RowSpool:
             first = True
             for start in range(0, len(self._rows), _CHUNK_ROWS):
                 block = encode_lines(self._rows[start:start + _CHUNK_ROWS])
-                yield (b"\n" if first else b",\n") + block[:-1].replace(b"\n", b",\n") + b"\n"
+                yield (b"\n" if first else b",\n") + block[:-1].replace(b"\n", b"\n,") + b"\n"
                 first = False
             return
         if self.file is None:

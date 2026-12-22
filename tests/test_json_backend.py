@@ -117,15 +117,19 @@ def test_row_spool_json_chunks_preserves_embedded_newlines_and_spills():
         assert spool._rows is None  # spilled past _MAX_IN_MEMORY_ROWS
         assert list(spool) == rows
 
-        # Also test in-memory json_chunks path with embedded newlines
+        # Also test in-memory json_chunks path with embedded newlines and byte parity with spilled path
         small = RowSpool()
         try:
             for row in rows[:5]:
                 small.append(row)
+            in_mem_chunks = b"".join(small.json_chunks())
             buf = bytearray()
             write_result_json(buf.extend, {"title": "T", "count": 5, "matches": small})
             parsed = loads(bytes(buf))
             assert parsed["matches"] == rows[:5]
+            small._spill()
+            assert in_mem_chunks == b"".join(small.json_chunks())
+            assert b"\n," in in_mem_chunks
         finally:
             small.close()
     finally:
@@ -194,6 +198,10 @@ def test_spool_files_add_record_reuses_scratch_and_preserves_add(tmp_path):
         from compression import zstd
 
         raw = zstd.decompress(raw)
+    elif path.suffix == ".gz":
+        import gzip
+
+        raw = gzip.decompress(raw)
     assert decode_lines(raw) == [
         {"msg": "x" * 200, "n": 1},
         {"msg": "short", "n": 2},
