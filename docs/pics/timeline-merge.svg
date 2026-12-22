@@ -11,8 +11,8 @@
       --signal: #00697a;
       --strip: #7c8b87;
       --danger: #a3134e;
-      --sev-1: #24835a;
-      --sev-2: #9c7409;
+      --sev-1: #207650;
+      --sev-2: #876407;
       --sev-unknown: #5a2f96;
       --signal-tint: rgb(0 105 122 / 0.1);
     }
@@ -28,7 +28,7 @@
         --danger: #f2568e;
         --sev-1: #5ac38e;
         --sev-2: #e0b43f;
-        --sev-unknown: #8a5fc6;
+        --sev-unknown: #9a74d1;
         --signal-tint: rgb(83 194 207 / 0.14);
       }
     }

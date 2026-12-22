@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 422" width="960" height="422" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 456" width="960" height="456" role="img" aria-labelledby="t d">
   <title id="t">Median wall time for Zircolite, RSigma, Hayabusa and Chainsaw</title>
   <desc id="d">Median of three runs on a 10-core Apple M1 Max, each tool with its own rules. On 454,806 events in four Sysmon files (478 MiB), Zircolite took 2.4 s, RSigma 0.31.0 (main) took 5.0 s, Hayabusa 4.5.2 took 20.3 s and Chainsaw 2.18.1 took 47.4 s. On 1,868,682 events from eleven channels in eight files (13.3 GiB), Zircolite took 12.7 s, RSigma 31.3 s, Hayabusa 101.1 s and Chainsaw 178.1 s.</desc>
   <style>
@@ -8,11 +8,13 @@
         --ink-2: #9daea9;
         --rule: #26393f;
         --signal: #53c2cf;
-        --other: #4b5f6c;
+        --other: #5f7570;
       }
     text { fill: var(--ink); font: 13px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
     .card { fill: var(--paper); stroke: var(--rule); }
     .ink2 { fill: var(--ink-2); font-weight: 400; }
+    .title { font-size: 15px; font-weight: 600; }
+    .title .ink2 { font-size: 13px; }
     .step { font-weight: 600; }
     .strong { font-weight: 600; }
     .divider { stroke: var(--rule); }
@@ -30,33 +32,34 @@
       *, *::before, *::after { animation: none !important; }
     }
   </style>
-  <rect class="card" x="0.5" y="0.5" width="959" height="421" rx="14"/>
-  <text class="step" x="24" y="40">One channel<tspan class="ink2" dx="10">4 Sysmon EVTX · 478 MiB · 454,806 events</tspan></text>
-  <text class="strong" x="24" y="71">Zircolite</text>
-  <rect class="bar zl grow" style="animation-delay:0.00s" x="190" y="56" width="31.9" height="22" rx="4"/>
-  <text class="value zl-text fade" style="animation-delay:0.70s" x="229.9" y="71">2.4 s</text>
-  <text x="24" y="103">RSigma 0.31.0 (main)</text>
-  <rect class="bar other grow" style="animation-delay:0.12s" x="190" y="88" width="66.3" height="22" rx="4"/>
-  <text class="value other-text fade" style="animation-delay:0.82s" x="264.3" y="103">5.0 s</text>
-  <text x="24" y="135">Hayabusa 4.5.2</text>
-  <rect class="bar other grow" style="animation-delay:0.24s" x="190" y="120" width="270.2" height="22" rx="4"/>
-  <text class="value other-text fade" style="animation-delay:0.94s" x="468.2" y="135">20.3 s</text>
-  <text x="24" y="167">Chainsaw 2.18.1</text>
-  <rect class="bar other grow" style="animation-delay:0.36s" x="190" y="152" width="630.0" height="22" rx="4"/>
-  <text class="value other-text fade" style="animation-delay:1.06s" x="828.0" y="167">47.4 s</text>
-  <path class="divider" d="M24 194.0h912"/>
-  <text class="step" x="24" y="224">Eleven channels<tspan class="ink2" dx="10">8 EVTX · 13.3 GiB · 1,868,682 events</tspan></text>
-  <text class="strong" x="24" y="255">Zircolite</text>
-  <rect class="bar zl grow" style="animation-delay:0.48s" x="190" y="240" width="44.8" height="22" rx="4"/>
-  <text class="value zl-text fade" style="animation-delay:1.18s" x="242.8" y="255">12.7 s</text>
-  <text x="24" y="287">RSigma 0.31.0 (main)</text>
-  <rect class="bar other grow" style="animation-delay:0.60s" x="190" y="272" width="110.8" height="22" rx="4"/>
-  <text class="value other-text fade" style="animation-delay:1.30s" x="308.8" y="287">31.3 s</text>
-  <text x="24" y="319">Hayabusa 4.5.2</text>
-  <rect class="bar other grow" style="animation-delay:0.72s" x="190" y="304" width="357.4" height="22" rx="4"/>
-  <text class="value other-text fade" style="animation-delay:1.42s" x="555.4" y="319">101.1 s</text>
-  <text x="24" y="351">Chainsaw 2.18.1</text>
-  <rect class="bar other grow" style="animation-delay:0.84s" x="190" y="336" width="630.0" height="22" rx="4"/>
-  <text class="value other-text fade" style="animation-delay:1.54s" x="828.0" y="351">178.1 s</text>
-  <text class="ink2" x="480" y="408" text-anchor="middle">Median of three runs on a 10-core M1 Max. Each panel has its own scale. Shorter is better.</text>
+  <rect class="card" x="0.5" y="0.5" width="959" height="455" rx="14"/>
+  <text class="title" x="24" y="38">Median wall time<tspan class="ink2" dx="10">shorter is better</tspan></text>
+  <text class="step" x="24" y="74">One channel<tspan class="ink2" dx="10">4 Sysmon EVTX · 478 MiB · 454,806 events</tspan></text>
+  <text class="strong" x="24" y="105">Zircolite</text>
+  <rect class="bar zl grow" style="animation-delay:0.00s" x="190" y="90" width="31.9" height="22" rx="4"/>
+  <text class="value zl-text fade" style="animation-delay:0.70s" x="229.9" y="105">2.4 s</text>
+  <text x="24" y="137">RSigma 0.31.0 (main)</text>
+  <rect class="bar other grow" style="animation-delay:0.12s" x="190" y="122" width="66.3" height="22" rx="4"/>
+  <text class="value other-text fade" style="animation-delay:0.82s" x="264.3" y="137">5.0 s</text>
+  <text x="24" y="169">Hayabusa 4.5.2</text>
+  <rect class="bar other grow" style="animation-delay:0.24s" x="190" y="154" width="270.2" height="22" rx="4"/>
+  <text class="value other-text fade" style="animation-delay:0.94s" x="468.2" y="169">20.3 s</text>
+  <text x="24" y="201">Chainsaw 2.18.1</text>
+  <rect class="bar other grow" style="animation-delay:0.36s" x="190" y="186" width="630.0" height="22" rx="4"/>
+  <text class="value other-text fade" style="animation-delay:1.06s" x="828.0" y="201">47.4 s</text>
+  <path class="divider" d="M24 228h912"/>
+  <text class="step" x="24" y="258">Eleven channels<tspan class="ink2" dx="10">8 EVTX · 13.3 GiB · 1,868,682 events</tspan></text>
+  <text class="strong" x="24" y="289">Zircolite</text>
+  <rect class="bar zl grow" style="animation-delay:0.48s" x="190" y="274" width="44.8" height="22" rx="4"/>
+  <text class="value zl-text fade" style="animation-delay:1.18s" x="242.8" y="289">12.7 s</text>
+  <text x="24" y="321">RSigma 0.31.0 (main)</text>
+  <rect class="bar other grow" style="animation-delay:0.60s" x="190" y="306" width="110.8" height="22" rx="4"/>
+  <text class="value other-text fade" style="animation-delay:1.30s" x="308.8" y="321">31.3 s</text>
+  <text x="24" y="353">Hayabusa 4.5.2</text>
+  <rect class="bar other grow" style="animation-delay:0.72s" x="190" y="338" width="357.4" height="22" rx="4"/>
+  <text class="value other-text fade" style="animation-delay:1.42s" x="555.4" y="353">101.1 s</text>
+  <text x="24" y="385">Chainsaw 2.18.1</text>
+  <rect class="bar other grow" style="animation-delay:0.84s" x="190" y="370" width="630.0" height="22" rx="4"/>
+  <text class="value other-text fade" style="animation-delay:1.54s" x="828.0" y="385">178.1 s</text>
+  <text class="ink2" x="480" y="442" text-anchor="middle">Median of three runs on a 10-core M1 Max. Each panel has its own scale.</text>
 </svg>

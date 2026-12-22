@@ -11,9 +11,9 @@
       --signal: #00697a;
       --strip: #7c8b87;
       --danger: #a3134e;
-      --sev-1: #24835a;
-      --sev-2: #9c7409;
-      --sev-3: #c2531a;
+      --sev-1: #207650;
+      --sev-2: #876407;
+      --sev-3: #b34a15;
       --sev-4: #a3134e;
       --signal-tint: rgb(0 105 122 / 0.1);
       --danger-tint: rgb(163 19 78 / 0.12);

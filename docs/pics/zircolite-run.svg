@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 472" width="960" height="472" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 504" width="960" height="504" role="img" aria-labelledby="t d">
   <title id="t">A Zircolite run in the terminal</title>
-  <desc id="d">Excerpts from python3 zircolite.py on sample_bitsadmin.evtx with the merged Windows ruleset: 4,529 rules load and one medium-severity rule matches one event. The summary shows the detection count, rule coverage and output file.</desc>
+  <desc id="d">Excerpts from python3 zircolite.py on sample_bitsadmin.evtx with the merged Windows ruleset: 4,527 rules load and one medium-severity rule matches one event. The summary shows the files and events read, the detection count, rule coverage and output file.</desc>
   <style>
     .term { fill: #0e191c; }
     .bar { fill: #13232a; }
@@ -62,16 +62,16 @@
     }
   </style>
   <defs>
-    <clipPath id="screen"><rect x="21" y="31" width="918" height="440"/></clipPath>
+    <clipPath id="screen"><rect x="21" y="31" width="918" height="472"/></clipPath>
   </defs>
 
-  <rect class="term" x="0.5" y="0.5" width="959" height="471" rx="14"/>
+  <rect class="term" x="0.5" y="0.5" width="959" height="503" rx="14"/>
   <path class="bar" d="M14.5 0.5h931a14 14 0 0 1 14 14v16.5h-959v-16.5a14 14 0 0 1 14-14z"/>
   <circle class="dot" cx="22" cy="16" r="5.5"/>
   <circle class="dot" cx="40" cy="16" r="5.5"/>
   <circle class="dot" cx="58" cy="16" r="5.5"/>
   <text class="title" x="480" y="20.5" text-anchor="middle">zircolite</text>
-  <rect class="edge" x="0.5" y="0.5" width="959" height="471" rx="14"/>
+  <rect class="edge" x="0.5" y="0.5" width="959" height="503" rx="14"/>
 
   <g class="screen">
     <!-- prompt: the command types out behind a sliding cover -->
@@ -121,10 +121,10 @@
       <text x="90" y="209"><tspan class="d">  │ </tspan>Loaded compiled ruleset <tspan class="c">rules/rules_windows_merged.json</tspan></text>
     </g>
     <g class="o events">
-      <text x="90" y="225">4529 rules loaded</text>
+      <text x="90" y="225">4527 rules loaded</text>
     </g>
     <g class="o exec">
-      <text x="90" y="241">Running <tspan class="c">4,529</tspan> rules on <tspan class="c">sample_bitsadmin.evtx</tspan></text>
+      <text x="90" y="241">Running <tspan class="c">4,527</tspan> rules on <tspan class="c">sample_bitsadmin.evtx</tspan></text>
     </g>
     <g class="o table">
       <text y="261"><tspan x="90" textLength="780" lengthAdjust="spacingAndGlyphs" class="d">┏━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━┓</tspan></text>
@@ -138,14 +138,16 @@
       <text y="345" x="90" class="c">╭──────────────────────────────────────────── Summary ─────────────────────────────────────────────╮</text>
       <text y="361"><tspan x="90" class="c">│</tspan><tspan x="106" class="d">  Status</tspan><tspan x="254" class="g s">Scan complete</tspan><tspan x="862" class="c">│</tspan></text>
       <text y="377"><tspan x="90" class="c">│</tspan><tspan x="106" class="d">◷ Duration</tspan><tspan x="254" class="y">0.2s</tspan><tspan x="862" class="c">│</tspan></text>
-      <rect class="by" x="254" y="381" width="55" height="15"/>
-      <text y="393"><tspan x="90" class="c">│</tspan><tspan x="106" class="d">◎ Detections</tspan><tspan x="262" class="k s">1 MED</tspan><tspan x="862" class="c">│</tspan></text>
-      <text y="409"><tspan x="90" class="c">│</tspan><tspan x="106" class="d">◫ Coverage</tspan><tspan x="254" class="c s">1/4,529</tspan><tspan> rules matched (</tspan><tspan class="c">&lt;0.1%</tspan><tspan>)  </tspan><tspan class="d">░░░░░░░░░░░░░░░░</tspan><tspan x="862" class="c">│</tspan></text>
-      <text y="425"><tspan x="90" class="c">│</tspan><tspan x="106" class="d">∑ Matched</tspan><tspan x="254" class="m s">1</tspan><tspan> event match across </tspan><tspan class="c s">1</tspan><tspan> rule</tspan><tspan x="862" class="c">│</tspan></text>
+      <text y="393"><tspan x="90" class="c">│</tspan><tspan x="106" class="d">▤ Files</tspan><tspan x="254" class="c s">1</tspan><tspan x="862" class="c">│</tspan></text>
+      <text y="409"><tspan x="90" class="c">│</tspan><tspan x="106" class="d">≡ Events</tspan><tspan x="254" class="m s">1</tspan><tspan x="862" class="c">│</tspan></text>
+      <rect class="by" x="254" y="413" width="55" height="15"/>
+      <text y="425"><tspan x="90" class="c">│</tspan><tspan x="106" class="d">◎ Detections</tspan><tspan x="262" class="k s">1 MED</tspan><tspan x="862" class="c">│</tspan></text>
+      <text y="441"><tspan x="90" class="c">│</tspan><tspan x="106" class="d">◫ Coverage</tspan><tspan x="254" class="c s">1/4,527</tspan><tspan> rules matched (</tspan><tspan class="c">&lt;0.1%</tspan><tspan>)  </tspan><tspan class="d">░░░░░░░░░░░░░░░░</tspan><tspan x="862" class="c">│</tspan></text>
+      <text y="457"><tspan x="90" class="c">│</tspan><tspan x="106" class="d">∑ Matched</tspan><tspan x="254" class="m s">1</tspan><tspan> event match across </tspan><tspan class="c s">1</tspan><tspan> rule</tspan><tspan x="862" class="c">│</tspan></text>
     </g>
     <g class="o output">
-      <text y="441"><tspan x="90" class="c">│</tspan><tspan x="106" class="d">↳ Detections file</tspan><tspan x="254" class="c">detected_events.json</tspan><tspan x="862" class="c">│</tspan></text>
-      <text y="457" x="90" class="c">╰──────────────────────────────────────────────────────────────────────────────────────────────────╯</text>
+      <text y="473"><tspan x="90" class="c">│</tspan><tspan x="106" class="d">↳ Detections file</tspan><tspan x="254" class="c">detected_events.json</tspan><tspan x="862" class="c">│</tspan></text>
+      <text y="489" x="90" class="c">╰──────────────────────────────────────────────────────────────────────────────────────────────────╯</text>
     </g>
   </g>
 </svg>

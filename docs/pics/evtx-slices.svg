@@ -11,10 +11,10 @@
       --signal: #00697a;
       --strip: #7c8b87;
       --danger: #a3134e;
-      --sev-0: #687b8a;
+      --sev-0: #5b6d7b;
       --sev-unknown: #5a2f96;
-      --amber: #9a6a00;
-      --olive: #4f7a28;
+      --amber: #8f6200;
+      --olive: #4c7626;
     }
     @media (prefers-color-scheme: dark) {
       :root {
@@ -27,7 +27,7 @@
         --strip: #5f7570;
         --danger: #f2568e;
         --sev-0: #93a6b4;
-        --sev-unknown: #8a5fc6;
+        --sev-unknown: #9a74d1;
         --amber: #e0a93a;
         --olive: #8cc152;
       }

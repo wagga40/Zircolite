@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 420" width="960" height="420" role="img" aria-labelledby="t d">
   <title id="t">The literal prefilter</title>
-  <desc id="d">A rule matching CommandLine LIKE '%mimikatz%' OR '%sekurlsa::%' yields two literals every match must contain. One Aho–Corasick pass over the CommandLine column marks rows 2, 4 and 6 in per-literal bitmaps, whose union is the candidate set; SQLite then runs the rule's full WHERE only on those rows, rejects row 4 (EventID 4688) and skips the other five, so the detections, rows 2 and 6, are exactly those of a full scan. A rule with no usable literal runs as written over the whole table.</desc>
+  <desc id="d">A rule matching CommandLine LIKE '%mimikatz%' OR '%sekurlsa::%' yields two literals every match must contain. One search of the CommandLine column marks rows 2, 4 and 6 in per-literal bitmaps, whose union is the candidate set; SQLite then runs the rule's full WHERE only on those rows, rejects row 4 (EventID 4688) and skips the other five, so the detections, rows 2 and 6, are exactly those of a full scan. A rule with no usable literal runs as written over the whole table.</desc>
   <style>
     :root {
       --paper: #eef1ef;
@@ -128,7 +128,7 @@
   <rect class="card" x="0.5" y="0.5" width="959" height="419" rx="14"/>
 
   <text class="step" x="24" y="34"><tspan class="n">1</tspan>  Rule → literals</text>
-  <text class="step" x="360" y="34"><tspan class="n">2</tspan>  One Aho–Corasick pass <tspan class="ink2">over CommandLine, for every rule at once</tspan></text>
+  <text class="step" x="360" y="34"><tspan class="n">2</tspan>  One search <tspan class="ink2">over CommandLine, for every rule at once</tspan></text>
   <text class="step" x="24" y="254"><tspan class="n">3</tspan>  Bitmaps <tspan class="ink2">one per literal, then OR</tspan></text>
   <text class="step" x="376" y="254"><tspan class="n">4</tspan>  SQLite checks candidates only</text>
   <text class="step" x="664" y="254"><tspan class="n">5</tspan>  Same detections as a full scan</text>
@@ -139,7 +139,7 @@
   <rect class="panel" x="376.5" y="268.5" width="272" height="116" rx="6"/>
   <rect class="panel" x="664.5" y="268.5" width="272" height="116" rx="6"/>
 
-  <!-- behind the table text: the automaton's cursor and the detections -->
+  <!-- behind the table text: the search's cursor and the detections -->
   <g class="scene">
     <g class="an scan">
       <rect class="scanbar" x="498" y="72.5" width="262" height="19"/>

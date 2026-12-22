@@ -19,13 +19,6 @@ flowchart LR
     K --> O2["Timeline"]
     K --> O3["Template exports"]
     K --> O4["Package spool<br/>→ Parquet + Viewer"]
-
-    classDef input fill:#e8f1fb,stroke:#3b82c4,color:#123
-    classDef work fill:#eef7ee,stroke:#3f9a4b,color:#123
-    classDef out fill:#fdf3e4,stroke:#d08a1e,color:#321
-    class F,P,S input
-    class W,D,C,K work
-    class O1,O2,O3,O4 out
 ```
 
 A **part** is one working database: a file, an EVTX slice, or every file in a unified
@@ -194,7 +187,7 @@ those patterns name once, finds which events contain each pattern's necessary li
 candidate events. SQLite still evaluates the whole condition on every candidate, so
 detections are identical with the filter on or off.
 
-![A rule's LIKE literals feed one Aho–Corasick pass over the column; the rows holding a literal form a bitmap of candidates, SQLite runs the full WHERE on those rows only, and the detections equal a full scan's](pics/prefilter.svg)
+![One search of the column finds every rule's LIKE literals; the rows holding a literal form a bitmap of candidates, SQLite runs the full WHERE on those rows only, and the detections equal a full scan's](pics/prefilter.svg)
 
 - `auto` builds it for databases of 1,000 events or more and rulesets with 32 or more
   eligible queries; `literal` forces it, `off` disables it.
