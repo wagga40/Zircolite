@@ -120,7 +120,7 @@ results in your cache directory, so that later runs and worker processes do not 
 - Without a cache file, the main process hands its analysis to the workers through the run's
   temporary directory. Library callers never write a cache.
 
-[Usage → Performance](Usage.md#performance) covers the options and variables.
+[Command-line options](CLI.md#performance) covers the options and variables.
 
 ### Census pruning
 

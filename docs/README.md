@@ -47,7 +47,8 @@ file or directory to `--ruleset`. See [rulesets and updates](Usage.md#rulesets-a
 
 | Page | Covers |
 |------|--------|
-| [Usage](Usage.md) | Installation, [Docker](Usage.md#docker), rulesets, input, output, configuration, troubleshooting, CLI reference |
+| [Usage](Usage.md) | Installation, [Docker](Usage.md#docker), rulesets, input, output, configuration, troubleshooting |
+| [Command-line options](CLI.md) | Every option, and the exit codes |
 | [Advanced](Advanced.md) | Field transforms, large datasets, filtering, templates |
 | [Zircolite Viewer](Viewer.md) | Packages and the offline browser viewer |
 | [Internals](Internals.md) | How Zircolite works, and why |

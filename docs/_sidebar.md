@@ -1,5 +1,6 @@
 * [Home](README.md)
 * [Usage](Usage.md)
+* [Command-line options](CLI.md)
 * [Advanced](Advanced.md)
 * [Zircolite Viewer](Viewer.md)
 * [Internals](Internals.md)

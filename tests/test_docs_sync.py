@@ -1,6 +1,6 @@
 """Fail the build when the documentation and the code disagree.
 
-CLAUDE.md asks for docs to be updated alongside behaviour, and README/Usage
+CLAUDE.md asks for docs to be updated alongside behaviour, and CLI/Usage
 carry hand-written tables of every flag and every YAML key. Conventions do not
 survive contact with a busy afternoon: the audit that prompted these tests
 found a flag table missing four short forms, a CLI-only list missing one of its
@@ -21,6 +21,7 @@ import pytest
 WORKSPACE_ROOT = Path(__file__).parent.parent
 DOCS = WORKSPACE_ROOT / "docs"
 USAGE = DOCS / "Usage.md"
+CLI_REFERENCE = DOCS / "CLI.md"
 
 sys.path.insert(0, str(WORKSPACE_ROOT))
 
@@ -40,6 +41,7 @@ class _Stop(Exception):
 
 
 USAGE_TEXT = USAGE.read_text(encoding="utf-8")
+CLI_TEXT = CLI_REFERENCE.read_text(encoding="utf-8")
 ALL_DOCS_TEXT = "\n".join(
     p.read_text(encoding="utf-8")
     for p in [*sorted(DOCS.glob("*.md")), WORKSPACE_ROOT / "README.md"]
@@ -58,18 +60,15 @@ class TestEveryFlagIsDocumented:
     """A flag users can type has to appear in the reference."""
 
     def test_no_undocumented_flag(self):
-        documented = set(re.findall(r"`(--?[A-Za-z0-9][\w-]*)`", ALL_DOCS_TEXT))
+        documented = set(re.findall(r"`(--?[A-Za-z0-9][\w-]*)`", CLI_TEXT))
         missing = sorted(all_option_strings() - documented)
-        assert missing == [], (
-            "these flags exist but appear nowhere in docs/ or README.md: "
-            f"{missing}"
-        )
+        assert missing == [], f"these flags exist but are not in docs/CLI.md: {missing}"
 
     def test_no_documented_flag_that_does_not_exist(self):
         """Catches a flag renamed in the code and left behind in the docs."""
-        # Only Usage.md's option tables: prose elsewhere quotes other tools'
+        # Only CLI.md's option tables: prose elsewhere quotes other tools'
         # switches (sigma-cli's -t, PowerShell's -enc) that are not ours.
-        table_rows = re.findall(r"^\|\s*(`-[^|]+?`)\s*\|", USAGE_TEXT, re.MULTILINE)
+        table_rows = re.findall(r"^\|\s*(`-[^|]+?`)\s*\|", CLI_TEXT, re.MULTILINE)
         documented = {
             flag
             for row in table_rows
@@ -77,7 +76,7 @@ class TestEveryFlagIsDocumented:
         }
         unknown = sorted(documented - all_option_strings())
         assert unknown == [], (
-            f"docs/Usage.md documents flags the code does not define: {unknown}"
+            f"docs/CLI.md documents flags the code does not define: {unknown}"
         )
 
 
@@ -171,7 +170,7 @@ class TestVersionHasOneSource:
 
     @pytest.mark.parametrize(
         "doc", ["docs/README.md", "README.md", "docs/Usage.md", "docs/Advanced.md",
-                "docs/Viewer.md", "docs/Internals.md"]
+                "docs/Viewer.md", "docs/Internals.md", "docs/CLI.md"]
     )
     def test_docs_do_not_pin_the_version(self, doc):
         text = (WORKSPACE_ROOT / doc).read_text(encoding="utf-8")
