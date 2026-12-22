@@ -373,8 +373,7 @@ comes first. More workers use [more memory](#memory-usage).
 cuts at 128 MiB and halves that, down to 16 MiB, when the EVTX input holds less than one
 slice per CPU core, or when the machine has under about 1 GiB of RAM per core. A Sysmon log
 of 157 MiB read on ten cores is cut into ten slices rather than three, and takes about a
-third less time for about twice the CPU time and memory
-([figures](Benchmark.md#slice-size)). Give a number of MiB to set the size yourself:
+third less time for about twice the CPU time and memory. Give a number of MiB to set the size yourself:
 
 ```shell
 python3 zircolite.py --events Security.evtx --slice-size 128   # the size of large inputs, on any machine

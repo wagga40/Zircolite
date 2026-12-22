@@ -452,7 +452,7 @@ database of its own. A file holding less than two slices' worth of both is read 
   reported as read in part.
 
 The chunk bound of 2,048 is a compromise. In the November 2026
-[slice tests](Benchmark.md#large-evtx-files) on eleven channels, peak memory was
+slice tests on eleven channels, peak memory was
 2.7 GiB with 2,048 chunks and 3.4 GiB with 4,096. Cutting the bound to 1,024
 lowered the peak to 2.4 GiB at the cost of 6.5% more CPU time. A corpus
 of medium files can use more workers once its large files are split, and so more memory.

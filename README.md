@@ -24,9 +24,10 @@ offline, in one command.
   decoding, IOC extraction, LOLBin detection, …).
 - **Exports**: JSON, CSV, and templates for Splunk, Elastic, OpenSearch, Timesketch, SARIF
   and ATT&CK Navigator.
-- **Timeline**: chronological CSV or JSON lines for detections or every ingested event,
-  with event descriptions, matching rules and correlation evidence ([`--timeline`](docs/Usage.md#timeline)).
-- **Zircolite Viewer**: every event and detection in one zip that opens offline in a browser.
+- **[Timeline](docs/Usage.md#timeline)**: every event, or only the detections, in time order as
+  CSV or JSON lines.
+- **[Zircolite Viewer](#zircolite-viewer)**: every event and detection in one zip that opens
+  offline in a browser.
 
 📖 Read the **[documentation](https://wagga40.github.io/Zircolite/)**, also in [`docs/`](docs).
 
@@ -63,16 +64,16 @@ operating system: checksums, extraction, compilers and Docker permissions.
 
 ## Quick start
 
-From source, prefix these commands with `pdm run` or `uv run`. The included Sysmon
-sample produces one medium-severity Bitsadmin match in `detected_events.json`.
+The included Sysmon sample produces one medium-severity Bitsadmin match in
+`detected_events.json`:
 
 ```shell
 python3 zircolite.py --events tests/fixtures/sample_bitsadmin.evtx
 ```
 
-For the binary, replace `python3 zircolite.py` with `./Zircolite` or `.\Zircolite.exe`.
-For [Docker](docs/Usage.md#docker), mount the logs and results folders.
-Scan each format separately and check the **Files** count in the summary.
+From source, prefix the commands with `pdm run` or `uv run`. With the binary, type `./Zircolite`
+or `.\Zircolite.exe` instead of `python3 zircolite.py`. [Docker](docs/Usage.md#docker) needs the
+logs and results folders mounted.
 
 ```shell
 # Windows logs use rules/rules_windows_merged.json by default
@@ -95,7 +96,8 @@ python3 zircolite.py --events logs/ --timeline
 python3 zircolite.py --events logs/ --timeline detections.csv --timeline-scope detections
 ```
 
-More [sample logs](https://github.com/sbousseaden/EVTX-ATTACK-SAMPLES) are available.
+A run reads one log format: scan each format separately, and check the **Files** count in the
+summary. More [sample logs](https://github.com/sbousseaden/EVTX-ATTACK-SAMPLES) are available.
 
 > [!IMPORTANT]
 > The default rulesets can contain noisy or slow rules.
@@ -112,13 +114,12 @@ More [sample logs](https://github.com/sbousseaden/EVTX-ATTACK-SAMPLES) are avail
 
 ## Zircolite Viewer
 
-`--package` writes one zip holding every event of the run, with the detections and
-correlation alerts linked to them. Extract it and open `index.html`: the viewer runs offline
-in the browser, to search, filter and pivot through the events, the detections, the ATT&CK
-matrix, logons and process trees, or to query them in SQL. Share a package as you would the
-logs it came from. See [Zircolite Viewer](docs/Viewer.md).
+`--package` writes one zip with every event of the run and its detections. Extract it and open
+`index.html` to search the events, follow detections, logons and process trees, or query it all in
+SQL, offline. A package holds everything the logs do, so share it with the same care. See
+[Zircolite Viewer](docs/Viewer.md).
 
-![A tour of the Zircolite Viewer: the Overview, a critical detection and its events, a column filter and a column's rarest values, an event with its PowerShell command decoded and its process activity, the timeline, the ATT&CK matrix, entities, stacking, lateral movement and privileged sessions, the process tree and the SQL console](docs/pics/viewer-tour.webp)
+![A tour of the Zircolite Viewer, from the Overview through detections, events, timeline, ATT&CK matrix, logons and process tree to the SQL console](docs/pics/viewer-tour.webp)
 
 ## Benchmark
 
@@ -128,12 +129,8 @@ logs it came from. See [Zircolite Viewer](docs/Viewer.md).
   <img alt="Median wall time in seconds on a 10-core M1 Max. On one channel, Zircolite took 2.4, RSigma 5.0, Hayabusa 20.3 and Chainsaw 47.4. On eleven channels, Zircolite took 12.7, RSigma 31.3, Hayabusa 101.1 and Chainsaw 178.1." src="docs/pics/benchmark-light.svg">
 </picture>
 
-On a 10-core Apple M1 Max, Zircolite finished both scans fastest, in **2.4 s**
-and **12.7 s**. Peak memory across its ten workers and parent process reached
-1,456 MiB and 2,799 MiB. [RSigma on `main`](docs/Benchmark.md#rsigma-on-main)
-finished second at **5.0 s** and **31.3 s** and used the least memory,
-204 MiB and 297 MiB. See the [four-tool comparison](docs/Benchmark.md#results)
-and [Zircolite’s before-and-after results](docs/Benchmark.md#changes-since-4110).
+Zircolite finished both scans fastest; [RSigma](docs/Benchmark.md#rsigma-on-main) came second and
+used the least memory. [CPU time, memory, detections and method](docs/Benchmark.md).
 
 ## Tutorials, references and related projects
 
@@ -157,5 +154,5 @@ and [Velociraptor](https://docs.velociraptor.app/exchange/artifacts/pages/window
 ## License
 
 - The **code** is under the [GNU Lesser General Public License](https://www.gnu.org/licenses/lgpl-3.0.en.html).
-- EVTX parsing uses [`evtx`](https://github.com/omerbenamram/pyevtx-rs) (pyevtx-rs), under the MIT or Apache-2.0 licence. Release packages list every bundled library and its licence in `THIRD_PARTY_LICENSES`.
-- The **rules** keep the licence of their source: the SigmaHQ rules are under the [Detection Rule License (DRL) 1.1](https://github.com/SigmaHQ/Detection-Rule-License/blob/main/LICENSE.Detection.Rules.md), and the community sources under the DRL 1.1, GPL 3.0, Apache License 2.0, MIT License or CC0 1.0, [each named here](https://github.com/wagga40/Zircolite-Rules-v2/blob/main/docs/sources.md). The texts are in [`rules/licenses/`](rules/licenses/). `rules_windows_all.json` combines them, each rule keeping its own. Release packages credit every ruleset in `THIRD_PARTY_LICENSES`.
+- The **rules** keep the licence of their source: the [Detection Rule License 1.1](https://github.com/SigmaHQ/Detection-Rule-License/blob/main/LICENSE.Detection.Rules.md) for SigmaHQ, and the DRL 1.1, GPL 3.0, Apache 2.0, MIT or CC0 1.0 for the [community sources](https://github.com/wagga40/Zircolite-Rules-v2/blob/main/docs/sources.md). The texts are in [`rules/licenses/`](rules/licenses/).
+- EVTX parsing uses [`evtx`](https://github.com/omerbenamram/pyevtx-rs), under MIT or Apache 2.0. Release packages credit every bundled library and ruleset in `THIRD_PARTY_LICENSES`.

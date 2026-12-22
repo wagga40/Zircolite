@@ -33,9 +33,9 @@ uv sync --python 3.14+gil
 uv run python3 zircolite.py --events tests/fixtures/sample_bitsadmin.evtx
 ```
 
-Expect one medium-severity Bitsadmin match in `detected_events.json`. For directories,
-scan [each format separately](Usage.md#automatic-log-type-detection) and check **Files**
-in the summary. Add `--package` to explore the events in the [Zircolite Viewer](Viewer.md).
+Expect one medium-severity Bitsadmin match in `detected_events.json`. In a directory, scan
+[each format separately](Usage.md#automatic-log-type-detection) and check **Files** in the
+summary. Add `--package` to explore the events in the [Zircolite Viewer](Viewer.md).
 
 ## Which ruleset?
 
@@ -43,23 +43,15 @@ The default `rules/rules_windows_merged.json` covers Windows with or without Sys
 For Linux use `--ruleset rules/rules_linux.json`. For your own Sigma rules, pass a YAML
 file or directory to `--ruleset`. See [rulesets and updates](Usage.md#rulesets-and-rules).
 
-## Windows EVTX benchmark
-
-On a 10-core Apple M1 Max, Zircolite scanned 454,806 events in **2.4 s** and
-1,868,682 events in **12.7 s**. RSigma took **5.0 s** and **31.3 s** and used
-the least memory of the four tools, peaking at 204 MiB and 297 MiB.
-See the [full comparison](Benchmark.md#results) and the
-[RSigma measurements and setup](Benchmark.md#rsigma-on-main).
-
 ## Contents
 
 | Page | Covers |
 |------|--------|
-| [Usage](Usage.md) | Installation, [Docker](Usage.md#docker), scans, rulesets, input, output, configuration, troubleshooting, CLI reference |
+| [Usage](Usage.md) | Installation, [Docker](Usage.md#docker), rulesets, input, output, configuration, troubleshooting, CLI reference |
 | [Advanced](Advanced.md) | Field transforms, large datasets, filtering, templates |
 | [Zircolite Viewer](Viewer.md) | Packages and the offline browser viewer |
-| [Internals](Internals.md) | Architecture, rule execution, the package pipeline, SQLite behaviour, packaging |
-| [Benchmark](Benchmark.md) | Wall time, CPU time, peak memory and detections for Zircolite, RSigma, Hayabusa and Chainsaw |
+| [Internals](Internals.md) | How Zircolite works, and why |
+| [Benchmark](Benchmark.md) | Speed, memory and detections against RSigma, Hayabusa and Chainsaw |
 
 Contributing, building and releasing are covered in
 [CONTRIBUTING.md](https://github.com/wagga40/Zircolite/blob/master/CONTRIBUTING.md).
