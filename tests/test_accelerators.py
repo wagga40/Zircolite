@@ -27,6 +27,7 @@ from zircolite.event_filter import EventFilter
 from zircolite.prefilter import (
     _ASCII_FOLD,
     LiteralPrefilter,
+    _binding,
     _fold_ascii,
     _plan_for,
     _posting_budget,
@@ -73,6 +74,7 @@ def test_every_supported_installer_compiles_the_kernel():
     assert "distribution" not in project["tool"].get("pdm", {})
     assert project["tool"]["poetry"]["build"]["script"] == "setup.py"
     assert {"file": "zircolite/flatten_kernel.py"} in project["tool"]["uv"]["cache-keys"]
+    assert {"file": "zircolite/flatten_kernel.pxd"} in project["tool"]["uv"]["cache-keys"]
     assert "zircolite._flatten_native" in (ROOT / "setup.py").read_text(encoding="utf-8")
 
 
@@ -1423,6 +1425,97 @@ def test_both_backends_index_the_same_rows(limits):
         if not limits:
             assert {literal for _, literal in postings} >= {"alpha", "needle", "gamma\u00e9", "\U0001f986"}
             assert ("text", "absent") not in postings and uncertain["text"]
+
+
+_FUZZ_ALPHABETS = [
+    "ab", "abcABC", "aA.\\\\:-", "e\u00e9\u00c9\u0301", "k\u212aK\u0131I", "\ud83e\udd86\U0001f986", "\x00a\x7f\x80", "%_$'\"\n",
+]
+
+
+def _fuzz_cases(rounds):
+    """Literal sets with values made of them: overlapping, repeated, truncated, at either end."""
+    rng = random.Random(41)  # noqa: S311 -- reproducible test inputs
+    for _ in range(rounds):
+        alphabet = "".join(rng.sample(_FUZZ_ALPHABETS, rng.randint(1, 3)))
+        literals = {_fold_ascii("".join(rng.choices(alphabet, k=rng.choice([1, 2, 3, 3, 4, 5, 9, 30]))))
+                    for _ in range(rng.choice([1, 3, 12, 60]))}
+        literals |= {word[rng.randint(0, 3):] for word in list(literals)[:5]} - {""}
+        words = sorted(literals)
+        values = ["", *words, *(word.upper() for word in words[:4])]
+        for _ in range(12):
+            parts = [rng.choice(words) if rng.random() < 0.6 else "".join(rng.choices(alphabet, k=rng.randint(0, 6)))
+                     for _ in range(rng.randint(1, 8))]
+            text = "".join(part.swapcase() if rng.random() < 0.3 else part for part in parts)
+            values += [text, text[1:], text[:-1]]
+        yield words, values
+
+
+@pytest.mark.parametrize("backend", ["python", "cython"])
+def test_the_matcher_finds_every_literal_and_nothing_else(backend):
+    if backend == "cython":
+        native("zircolite._flatten_native")
+    matcher_type = select_flatten_kernel(backend).LiteralMatcher
+    found_any = 0
+    for words, values in _fuzz_cases(400 if backend == "cython" else 60):
+        matcher = matcher_type(words)
+        for value in values:
+            found = matcher.find(value)
+            folded = _fold_ascii(value)
+            assert sorted(found) == [word for word in words if word in folded], (words, value)
+            found_any += bool(found)
+    assert found_any > 500
+
+
+@pytest.mark.parametrize("backend", ["python", "cython"])
+def test_the_matcher_handles_the_shipped_literals(backend):
+    """Every literal of the largest ruleset, alone and joined, against a plain search."""
+    if backend == "cython":
+        native("zircolite._flatten_native")
+    rules = json.loads((ROOT / "rules" / "rules_windows_merged.json").read_text(encoding="utf-8"))
+    patterns: dict = {}
+    for rule in rules:
+        for query in rule.get("rule") or []:
+            plan = _plan_for(normalize_rule_sql(query))
+            if plan is not None:
+                bound = _binding(plan, set(), set())
+                for column, literals in bound.literals if bound else ():
+                    patterns.setdefault(column, set()).update(literals)
+    words = sorted(patterns["commandline"])
+    assert len(words) > 5000
+    matcher = select_flatten_kernel(backend).LiteralMatcher(words)
+    rng = random.Random(5)  # noqa: S311 -- reproducible test inputs
+    for word in words if backend == "cython" else rng.sample(words, 300):
+        assert word in matcher.find(word) and word in matcher.find(f"x{word.upper()}y" if word.isascii() else f"x{word}y")
+    for _ in range(40 if backend == "cython" else 5):
+        value = " ".join(rng.sample(words, 25))
+        assert sorted(matcher.find(value)) == [word for word in words if word in value]
+
+
+def test_the_matcher_without_literals_finds_nothing():
+    for backend in ("python", "auto"):
+        assert select_flatten_kernel(backend).LiteralMatcher([]).find("powershell") == []
+
+
+def test_each_backend_searches_with_its_own_matcher(monkeypatch):
+    """Runs of both backends in one process ask for the same literals, and must not be handed each other's search."""
+    import ahocorasick
+
+    native("zircolite._flatten_native")
+    built = []
+    automaton = ahocorasick.Automaton
+    monkeypatch.setattr("zircolite.prefilter.ahocorasick.Automaton", lambda: (built.append(1), automaton())[1])
+    conn, rules = _scan_table()
+    counts, seen = [], []
+    with closing(conn):
+        full_scans = [conn.execute(rule["rule"][0]).fetchall() for rule in rules]
+        for backend in ("cython", "python", "cython"):
+            before = len(built)
+            with closing(LiteralPrefilter(conn, rules, kernel=select_flatten_kernel(backend))) as prefilter:
+                assert not prefilter.skipped_columns
+                counts.append(len(built) - before)
+                seen.append([conn.execute(prefilter.rewrite(rule["rule"][0])).fetchall() for rule in rules])
+    assert counts[0] == counts[2] == 0 and counts[1] > 0
+    assert any(full_scans) and seen == [full_scans] * 3
 
 
 def test_an_injected_automaton_factory_is_never_shared():

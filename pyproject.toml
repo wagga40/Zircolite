@@ -48,6 +48,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["zircolite"]
+package-data = { zircolite = ["flatten_kernel.pxd"] }
 
 # Poetry installs the root project with its own builder rather than the backend
 # above: it needs the package named (zircolite.py sits beside zircolite/) and runs
@@ -67,7 +68,7 @@ python = ">=3.12,<3.16"
 # uv reuses an editable build until one of these changes; without the kernel in
 # the list, `uv sync` would keep a kernel older than its source.
 [tool.uv]
-cache-keys = [{ file = "pyproject.toml" }, { file = "setup.py" }, { file = "zircolite/flatten_kernel.py" }]
+cache-keys = [{ file = "pyproject.toml" }, { file = "setup.py" }, { file = "zircolite/flatten_kernel.py" }, { file = "zircolite/flatten_kernel.pxd" }]
 # Leave a release a few days to be yanked before uv resolves to it.
 exclude-newer = "3 days"
 # Released in step with Zircolite by the same maintainer: holding it back only

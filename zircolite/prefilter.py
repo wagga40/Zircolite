@@ -681,10 +681,11 @@ _BINDINGS: dict[tuple[str, frozenset[str]], _Bound | None] = {}
 # and only rebalanced plans occupy _COMPILED.
 _COMPILED: dict[str, LiteralPlan] = {}
 _COMPILED_AS_IS: set[str] = set()
-# Column -> (its literals, their automaton) for the last database indexed.
+# Column -> (what was asked for, what finds it) for the last database indexed:
+# the matcher type, None for an automaton, and the literals.
 # Files of one kind and slices of a file often ask for the same ones again.
 # Keeping automata across every kind of database would add to a worker's peak.
-_AUTOMATA: dict[str, tuple[frozenset[str], Any]] = {}
+_AUTOMATA: dict[str, tuple[tuple[Any, frozenset[str]], Any]] = {}
 # What bindings are made of, each value once: thousands of rules read the same
 # few hundred column sets, and most look for the same channel.
 _SHARED: dict[Any, Any] = {}
@@ -738,23 +739,30 @@ def _binding(plan: LiteralPlan, text_columns: set[str],
 _HASH_PREFIX = 16
 
 
-def _shared_automaton(column: str, literals: set[str]) -> Any:
-    """``column``'s automaton over ``literals``: the last database's, when it asked for the same ones."""
-    key = frozenset(literals)
+def _shared_automaton(column: str, literals: set[str], matcher_type: Any = None) -> Any:
+    """What finds ``literals`` in ``column``: the last database's, when it asked for the same ones.
+
+    A ``matcher_type`` when the kernel is compiled, else an Aho-Corasick automaton.
+    """
+    key = (matcher_type, frozenset(literals))
     kept = _AUTOMATA.get(column)
     if kept is not None and kept[0] == key:
         return kept[1]
+    if matcher_type is not None:
+        matcher = matcher_type(literals)
+        _AUTOMATA[column] = (key, matcher)
+        return matcher
     automaton = ahocorasick.Automaton()
     if column == "hashes":
         # Thousands of long hashes have no shared suffix nodes. Keep short
         # unique keys and verify their full values in _ValueMatches. A prefix
         # shared with even one other literal stays unabridged for both.
-        counts = Counter(word[:_HASH_PREFIX] for word in key)
-        for literal in key:
+        counts = Counter(word[:_HASH_PREFIX] for word in literals)
+        for literal in literals:
             prefix = literal[:_HASH_PREFIX]
             automaton.add_word(prefix if counts[prefix] == 1 and literal.isascii() else literal, literal)
     else:
-        for literal in key:
+        for literal in literals:
             automaton.add_word(literal, literal)
     automaton.make_automaton()
     _AUTOMATA[column] = (key, automaton)
@@ -771,8 +779,11 @@ class _ValueMatches:
         *,
         verify_hashes: bool = False,
         small_literals: tuple[tuple[str, bytes], ...] | None = None,
+        find: Any = None,
     ) -> None:
         self.automaton = automaton
+        # A compiled matcher's search, used in place of the automaton.
+        self.find = find
         self.verify_hashes = verify_hashes
         self.small_literals = small_literals
         self.max_bytes = max_bytes
@@ -800,6 +811,8 @@ class _ValueMatches:
                     matched = (lit,) if raw in folded_bytes else ()
                 else:
                     matched = tuple(lit for lit, raw in small if raw in folded_bytes)
+        elif self.find is not None:
+            matched = tuple(self.find(value))
         else:
             folded = _fold_ascii(value)
             hits = {literal for _, literal in self.automaton.iter(folded)}
@@ -956,6 +969,9 @@ class LiteralPrefilter:
         if kernel is None:
             from . import flatten_kernel as kernel
         self._index_values = kernel.index_values
+        # The kernel's matcher beats pyahocorasick compiled, and is far slower in
+        # Python. Only the compiled build records what it was built from.
+        self._matcher_type = kernel.LiteralMatcher if hasattr(kernel, "SOURCE_SHA256") else None
         # Called with (rows scanned, rows) as the index is built.
         self.progress = progress
         self.plans: dict[str, LiteralPlan] = {}
@@ -1146,7 +1162,7 @@ class LiteralPrefilter:
                 continue
             chars += size
             if self._shared_automata:
-                automaton = _shared_automaton(column, literals)
+                automaton = _shared_automaton(column, literals, self._matcher_type)
             else:
                 automaton = self.automaton_factory()
                 for literal in literals:
@@ -1162,7 +1178,8 @@ class LiteralPrefilter:
         col_cache_bytes = max_cache_bytes // len(selected) if selected else 0
         scans: dict[str, _ColumnScan] = {}
         for column, automaton in automata.items():
-            verify_hashes = column == "hashes" and self._shared_automata
+            find = automaton.find if self._shared_automata and self._matcher_type is not None else None
+            verify_hashes = column == "hashes" and self._shared_automata and find is None
             small_literals: tuple[tuple[str, bytes], ...] | None = None
             if self._shared_automata and not verify_hashes and len(patterns[column]) <= 8:
                 small_literals = tuple(
@@ -1170,7 +1187,8 @@ class LiteralPrefilter:
                     for lit in sorted(patterns[column])
                 )
             scans[column] = _ColumnScan(
-                _ValueMatches(automaton, col_cache_bytes, verify_hashes=verify_hashes, small_literals=small_literals),
+                _ValueMatches(automaton, col_cache_bytes, verify_hashes=verify_hashes, small_literals=small_literals,
+                              find=find),
                 self.uncertain[column], self.bitmap_factory,
             )
         def drop_column(column: str) -> None:

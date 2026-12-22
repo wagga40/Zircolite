@@ -7,6 +7,7 @@ there.
 
 import hashlib
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -28,6 +29,8 @@ def native_kernel() -> list[Extension]:
     staged = STAGING / "zircolite" / "_flatten_native.py"
     staged.parent.mkdir(parents=True, exist_ok=True)
     (staged.parent / "__init__.py").touch()
+    # Cython takes the C types of a module from the .pxd beside it.
+    shutil.copyfile(KERNEL.with_suffix(".pxd"), staged.with_suffix(".pxd"))
     digest = hashlib.sha256(source).hexdigest()
     staged.write_bytes(source + f'\n\nSOURCE_SHA256 = "{digest}"\n'.encode())
     extensions = cythonize(
