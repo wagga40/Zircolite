@@ -1435,11 +1435,12 @@ class StreamingEventProcessor:
     def _evtx_early_filter_allows(self, raw_data: str | bytes) -> bool | None:
         """Early-filter an EVTX JSON record using a typed msgspec struct.
 
-        Returns ``True`` to keep, ``False`` to drop (incrementing
-        ``_events_filtered_count``), or ``None`` when the JSON shape must fall
-        back to full ``loads`` + ``_should_process_event``. Syntax errors raise
-        ``JSONDecodeError`` so the caller records skipped rows and honors
-        ``strict_evtx``.
+        Assumes the standard single-``<Event>``-root EVTX JSON envelope; other
+        shapes fall back to full decoding. Returns ``True`` to keep, ``False``
+        to drop (incrementing ``_events_filtered_count``), or ``None`` when the
+        JSON shape must fall back to full ``loads`` + ``_should_process_event``.
+        Syntax errors raise ``JSONDecodeError`` so the caller records skipped
+        rows and honors ``strict_evtx``.
         """
         if self.event_filter is None:
             return True
@@ -1461,6 +1462,7 @@ class StreamingEventProcessor:
         else:
             if isinstance(raw_eid, dict):
                 raw_eid = raw_eid.get("#text")
+                # Support EventID.#text-only configs when EventID nests a second #text mapping.
                 if self._evtx_eventid_text_only and isinstance(raw_eid, dict):
                     raw_eid = raw_eid.get("#text")
             elif self._evtx_eventid_text_only:
@@ -1837,7 +1839,7 @@ class StreamingEventProcessor:
                 except JSONDecodeError:
                     events = []
                     for line in chunk.splitlines():
-                        if not line:
+                        if not line.strip():
                             continue
                         line = line.removeprefix(b"\xef\xbb\xbf")
                         try:

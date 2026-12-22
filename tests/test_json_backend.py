@@ -176,6 +176,8 @@ def test_row_spool_prespill_checkpoint_and_multichunk_spill():
 
 
 def test_spool_files_add_record_reuses_scratch_and_preserves_add(tmp_path):
+    from pathlib import Path
+
     from zircolite.package_spool import _SpoolFiles
 
     files = _SpoolFiles(tmp_path / "part-0000000")
@@ -192,7 +194,7 @@ def test_spool_files_add_record_reuses_scratch_and_preserves_add(tmp_path):
     assert files._rows == 3
     assert files.longest == len(dumps({"msg": "x" * 200, "n": 1}))
     assert len(files.paths) == 1
-    path = tmp_path / files.paths[0]
+    path = Path(files.paths[0])
     raw = path.read_bytes()
     if path.suffix == ".zst":
         from compression import zstd
@@ -253,10 +255,14 @@ def test_export_presorted_matches_sorted_across_flat_correlation_and_timesketch(
     rec = part_default.finish()
     assert Path(rec.files["ndjson"]).read_bytes() == b"".join(export_rows("ndjson", [unsorted_result], "SystemTime"))
 
-    # Presorted flat row + timesketch reserved-key collision ("message") + correlation alert
+    # Presorted flat row + non-colliding flat timesketch row + timesketch reserved-key collision ("message") + correlation alert
     presorted_flat = {
         "title": "R", "id": "id-1", "description": "d", "rule_level": "high",
         "matches": [{"A": 1, "SystemTime": "2026-01-01T00:00:00Z", "message": "collide", "z": "last"}],
+    }
+    presorted_ts_flat = {
+        "title": "TS", "id": "id-ts", "description": "d", "rule_level": "medium",
+        "matches": [{"Alpha": 1, "EventID": 4688, "SystemTime": "2026-01-01T00:00:00Z", "zeta": "ok"}],
     }
     nested_non_corr = {
         "title": "N", "id": "id-n", "description": "d", "rule_level": "low",
@@ -267,14 +273,15 @@ def test_export_presorted_matches_sorted_across_flat_correlation_and_timesketch(
         "result_type": "correlation",
         "matches": [{"result_type": "correlation", "group_keys": {"z": 1, "a": 2}, "evidence": [{"z": 1, "a": 2}]}],
     }
+    dataset = (presorted_flat, presorted_ts_flat, nested_non_corr, corr_result)
     all_row_kinds = ("ndjson", "splunk", "splunk-id", "elk", "zinc", "timesketch")
     for kind in all_row_kinds:
         assert b"".join(
-            export_rows(kind, [presorted_flat, nested_non_corr, corr_result], "SystemTime", presorted=True)
+            export_rows(kind, dataset, "SystemTime", presorted=True)
         ) == b"".join(
-            export_rows(kind, [presorted_flat, nested_non_corr, corr_result], "SystemTime", presorted=False)
+            export_rows(kind, dataset, "SystemTime", presorted=False)
         )
-    for res in (presorted_flat, nested_non_corr, corr_result):
+    for res in dataset:
         assert b"".join(export_sarif_results(res, presorted=True)) == b"".join(
             export_sarif_results(res, presorted=False)
         )
@@ -285,7 +292,7 @@ def test_export_presorted_matches_sorted_across_flat_correlation_and_timesketch(
     all_kinds = (*all_row_kinds, "sarif")
     spool_multi = ExportSpool(directory=str(multi_dir), kinds=all_kinds, time_field="SystemTime")
     part_multi = spool_multi.open_part(presorted=True)
-    for res in (presorted_flat, nested_non_corr, corr_result):
+    for res in dataset:
         part_multi.sink(res)
     multi_rec = part_multi.finish()
     for kind in all_kinds:
@@ -293,10 +300,10 @@ def test_export_presorted_matches_sorted_across_flat_correlation_and_timesketch(
         expected = (
             b"".join(
                 b"".join(export_sarif_results(res, presorted=False))
-                for res in (presorted_flat, nested_non_corr, corr_result)
+                for res in dataset
             )
             if kind == "sarif"
-            else b"".join(export_rows(kind, [presorted_flat, nested_non_corr, corr_result], "SystemTime", presorted=False))
+            else b"".join(export_rows(kind, dataset, "SystemTime", presorted=False))
         )
         assert actual == expected
 
@@ -323,17 +330,17 @@ def test_iter_select_query_keys_stay_sorted_after_field_spelling_rename():
 
     core = ZircoliteCore(config="config/config.yaml")
     try:
-        core.create_db("processid TEXT, Alpha TEXT, zeta TEXT")
+        # SQLite column names are case-insensitive, so use distinct `Zeta` (ASCII 90, between 'P'=80 and 'p'=112).
+        core.create_db("processid TEXT, Alpha TEXT, Zeta TEXT")
         cur = core.db_connection.cursor()
-        cur.execute("INSERT INTO logs (row_id, processid, Alpha, zeta) VALUES (1, '10', 'a', 'z')")
-        cur.execute("INSERT INTO logs (row_id, processid, Alpha, zeta) VALUES (2, '20', 'a', 'z')")
-        # Row 2 renames 'processid' (after 'Alpha' and before 'zeta') to 'ProcessID' (between 'Alpha' and 'zeta', before lowercase!)
+        cur.execute("INSERT INTO logs (row_id, processid, Alpha, Zeta) VALUES (1, '10', 'a', 'Z')")
+        cur.execute("INSERT INTO logs (row_id, processid, Alpha, Zeta) VALUES (2, '20', 'a', 'Z')")
+        # Row 2 renames 'processid' (after 'Zeta') to 'ProcessID' (between 'Alpha' and 'Zeta').
         record_spellings(cur, 2, [(0, ("ProcessID",))])
         core.db_connection.commit()
         rows = core.execute_select_query("SELECT * FROM logs ORDER BY row_id")
-        assert list(rows[0].keys()) == sorted(rows[0].keys())
-        assert list(rows[1].keys()) == sorted(rows[1].keys())
-        assert "ProcessID" in rows[1]
+        assert list(rows[0].keys()) == ["Alpha", "Zeta", "processid", "row_id"]
+        assert list(rows[1].keys()) == ["Alpha", "ProcessID", "Zeta", "row_id"]
     finally:
         core.close()
 
@@ -351,6 +358,7 @@ def test_stream_json_events_chunked_recovers_mid_chunk_errors_and_bom(tmp_path):
     for i in range(2, 600):
         lines.append(f'{{"EventID":{i},"Pad":"{pad}"}}\n'.encode())
     lines.append(b"\n")
+    lines.append(b"   \t  \n")
     lines.append(b"{corrupt json line\n")
     lines.append(b"[1, 2, 3]\n")  # valid JSON, non-dict -> skipped during flatten
     lines.append(b'\xef\xbb\xbf{"EventID":999,"Pad":"after-bom"}\n')
@@ -375,6 +383,23 @@ def test_stream_json_events_chunked_recovers_mid_chunk_errors_and_bom(tmp_path):
         assert events[-1]["EventID"] == 1199
         assert proc._skipped_records == 2
         assert proc.ingest_degraded is True
+
+
+def test_stream_json_events_strips_leading_bom_on_fast_path(tmp_path):
+    from zircolite.config import ProcessingConfig
+    from zircolite.streaming import StreamingEventProcessor
+
+    path = tmp_path / "bom.jsonl"
+    path.write_bytes(b'\xef\xbb\xbf{"EventID":1,"Msg":"first"}\n{"EventID":2,"Msg":"second"}\n')
+    proc = StreamingEventProcessor(
+        config_file="config/config.yaml",
+        args_config=None,
+        processing_config=ProcessingConfig(),
+    )
+    events = list(proc.stream_json_events(str(path)))
+    assert [(e["EventID"], e["Msg"]) for e in events] == [(1, "first"), (2, "second")]
+    assert proc._skipped_records == 0
+    assert proc.ingest_degraded is False
 
 
 def test_stream_json_events_records_oversized_int_in_rounded_fields(tmp_path):

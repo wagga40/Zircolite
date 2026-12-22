@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from . import prefilter, sqlscan
-from ._json import dumps, loads
+from ._json import JSONEncodeError, dumps, loads
 from .prefilter import rule_queries
 from .sqlscan import QueryScan
 
@@ -243,10 +243,13 @@ def _lines(index: dict[str, str], recovered: dict[str, tuple[bytes, bytes]]) -> 
         yield dumps(None if plan is None else prefilter.plan_to_json(plan, text))
 
 
+_SAVE_ERRORS: tuple[type[Exception], ...] = (OSError, KeyError, ValueError, *JSONEncodeError)
+
+
 def _save(path: Path, index: dict[str, str], recovered: dict[str, tuple[bytes, bytes]]) -> None:
     try:
         _write(path, index, recovered)
-    except (OSError, KeyError, TypeError, ValueError) as exc:
+    except _SAVE_ERRORS as exc:
         logger.debug(f"Rule analysis cache not written: {exc}")
 
 
