@@ -14,7 +14,6 @@ import logging
 import os
 import sys
 import threading
-import time
 import zipfile
 import zlib
 from collections import deque
@@ -36,7 +35,7 @@ from .attack import TACTIC_ORDER, extract_attack_tactics, extract_attack_techniq
 from .config import RULE_LEVELS
 from .config_loader import DEFAULT_AFTER, DEFAULT_BEFORE, DEFAULT_LIMIT
 from .correlations import is_correlation_plan_rule
-from .package_cache import prepare_archive
+from .package_cache import archive_date_time, prepare_archive, write_entry
 from .package_spool import (
     UID_PART_SHIFT,
     PackageError,
@@ -572,13 +571,6 @@ def find_viewer() -> Viewer:
     return Viewer(descriptor.parent, str(meta.get("version", "")), copy, wrap)
 
 
-def _archive_date_time() -> tuple[int, int, int, int, int, int]:
-    source_date_epoch = os.environ.get("SOURCE_DATE_EPOCH")
-    if source_date_epoch:
-        return time.gmtime(int(source_date_epoch))[:6]
-    return time.localtime(time.time())[:6]
-
-
 def _chunk_payload(label: bytes, index: int, block: bytes) -> bytes:
     return b"".join((b"__zircolite.chunk(", label, b",", str(index).encode(), b',"', base64.b64encode(block), b'");\n'))
 
@@ -601,7 +593,7 @@ def _zip_info_for_raw(
     header_offset: int,
     date_time: tuple[int, int, int, int, int, int] | None = None,
 ) -> tuple[zipfile.ZipInfo, bool]:
-    zinfo = zipfile.ZipInfo(entry, date_time=date_time if date_time is not None else _archive_date_time())
+    zinfo = zipfile.ZipInfo(entry, date_time=date_time if date_time is not None else archive_date_time())
     zinfo.flag_bits &= 0x800
     zinfo.compress_type = zipfile.ZIP_DEFLATED
     zinfo.external_attr = (0o40775 << 16) | 0x10 if entry.endswith("/") else 0o600 << 16
@@ -749,7 +741,7 @@ def _wrap(archive: zipfile.ZipFile, source: Path, name: str, folder: str, kind: 
     total_chunks = (file_size + CHUNK_BYTES - 1) // CHUNK_BYTES
     max_workers = min(4, usable_cpus())
     level = DATA_ZIP_LEVEL if archive.compresslevel is None else archive.compresslevel
-    date_time = _archive_date_time()
+    date_time = archive_date_time()
     if total_chunks <= 1 or max_workers <= 1:
         return _wrap_sequential(archive, source, name, folder, kind, level, date_time, wrote)
     return _wrap_parallel(archive, source, name, folder, kind, level, max_workers, date_time, wrote)
@@ -827,7 +819,7 @@ def write_package(viewer: Viewer, data: PackageData, destination: Path, work: Pa
                 with contextlib.suppress(OSError):
                     source.unlink()
         manifest = dumps({**data.manifest, "viewer": viewer.version, "files": files})
-        archive.writestr("data/manifest.js", b"__zircolite.manifest(" + manifest + b");\n")
+        write_entry(archive, "data/manifest.js", b"__zircolite.manifest(" + manifest + b");\n")
     target = _fresh_name(destination)
     os.replace(temporary, target)
     return target

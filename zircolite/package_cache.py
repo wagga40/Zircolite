@@ -4,6 +4,7 @@ import hashlib
 import os
 import shutil
 import tempfile
+import time
 import zipfile
 import zlib
 from contextlib import suppress
@@ -35,10 +36,25 @@ def _valid(path: Path, entries: dict[str, bytes]) -> bool:
     return True
 
 
+def archive_date_time() -> tuple[int, int, int, int, int, int]:
+    """The timestamp of every entry: ``SOURCE_DATE_EPOCH`` when set, else now."""
+    source_date_epoch = os.environ.get("SOURCE_DATE_EPOCH")
+    if source_date_epoch:
+        return time.gmtime(int(source_date_epoch))[:6]
+    return time.localtime(time.time())[:6]
+
+
+def write_entry(archive: zipfile.ZipFile, name: str, payload: bytes) -> None:
+    """``writestr`` by name, dated by ``archive_date_time``: zipfile reads the variable from 3.14 only."""
+    info = zipfile.ZipInfo(name, date_time=archive_date_time())
+    info.external_attr = 0o600 << 16
+    archive.writestr(info, payload, compress_type=archive.compression, compresslevel=archive.compresslevel)
+
+
 def _write_static(path: Path, entries: dict[str, bytes]) -> None:
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=ZIP_LEVEL) as archive:
         for name, payload in entries.items():
-            archive.writestr(name, payload)
+            write_entry(archive, name, payload)
 
 
 def _mtime_ns(path: Path) -> int:

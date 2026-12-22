@@ -695,6 +695,7 @@ class TestTask2BOptimizations:
     def test_parallel_raw_deflate_zip_passes_testzip_and_unzip_and_is_deterministic(self, spool, tmp_path, monkeypatch):
         import shutil
         import subprocess
+        import time
 
         monkeypatch.setattr(package, "CHUNK_BYTES", 96)
         monkeypatch.setattr(package, "usable_cpus", lambda: 4)
@@ -713,10 +714,14 @@ class TestTask2BOptimizations:
         work_b.mkdir()
 
         zip_a = write_package(viewer, data, dest_a, work_a)
+        # Zip timestamps have a two-second step: without a jump, two quick writes agree by luck.
+        later = time.time() + 60
+        monkeypatch.setattr(time, "time", lambda: later)
         zip_b = write_package(viewer, data, dest_b, work_b)
 
         with zipfile.ZipFile(zip_a) as archive:
             assert archive.testzip() is None
+            assert {item.date_time for item in archive.infolist()} == {time.gmtime(1700000000)[:6]}
             event_chunks = [name for name in archive.namelist() if name.startswith("data/events.parquet.")]
             assert len(event_chunks) > 2
         unzip_bin = shutil.which("unzip")
