@@ -124,8 +124,8 @@
         function(hook) {
           hook.doneEach(async function() {
             // A browser breaks a line at the hyphens of an option name.
-            for (const code of document.querySelectorAll('td:first-child code')) {
-              code.classList.toggle('option', code.textContent.startsWith('-'));
+            for (const code of document.querySelectorAll(':not(pre) > code')) {
+              code.classList.toggle('option', code.textContent.startsWith('-') && code.textContent.length <= 40);
             }
             if (document.querySelector('.mermaid')) {
               await loadMermaid();
