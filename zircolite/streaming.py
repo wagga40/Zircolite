@@ -35,7 +35,14 @@ from typing import (
     Optional,
 )
 
-from ._json import JSONDecodeError, decode_lines, dumps, loads
+from ._json import (
+    JSONDecodeError,
+    JSONValidationError,
+    decode_evtx_filter,
+    decode_lines,
+    dumps,
+    loads,
+)
 from .config import ProcessingConfig
 from .console import literal
 from .evtx_slices import EvtxSlice, SliceReader
@@ -788,7 +795,9 @@ class StreamingEventProcessor:
         "_eventid_path_hint",
         "_events_filtered_count",
         "_events_time_filtered_count",
+        "_evtx_eventid_text_only",
         "_evtx_progress_path",
+        "_evtx_struct_filter_eligible",
         "_failed_splits",
         "_failed_transforms",
         "_filter_all_sources",
@@ -1154,6 +1163,14 @@ class StreamingEventProcessor:
         )
         self._channel_field_plan = _field_path_plan(self._channel_field_paths)
         self._eventid_field_plan = _field_path_plan(self._eventid_field_paths)
+        ev_ch = {p for p in self._channel_field_paths if p and p[0] == "Event"}
+        ev_eid = {p for p in self._eventid_field_paths if p and p[0] == "Event"}
+        self._evtx_struct_filter_eligible = (
+            ev_ch == {("Event", "System", "Channel")}
+            and bool(ev_eid)
+            and ev_eid <= {("Event", "System", "EventID"), ("Event", "System", "EventID", "#text")}
+        )
+        self._evtx_eventid_text_only = ev_eid == {("Event", "System", "EventID", "#text")}
 
         # Load timestamp detection config (defaults provided by load_field_mappings)
         timestamp = config.get("timestamp_detection", {})
@@ -1415,6 +1432,55 @@ class StreamingEventProcessor:
 
         return should_process
 
+    def _evtx_early_filter_allows(self, raw_data: str | bytes) -> bool | None:
+        """Early-filter an EVTX JSON record using a typed msgspec struct.
+
+        Returns ``True`` to keep, ``False`` to drop (incrementing
+        ``_events_filtered_count``), or ``None`` when the JSON shape must fall
+        back to full ``loads`` + ``_should_process_event``. Syntax errors raise
+        ``JSONDecodeError`` so the caller records skipped rows and honors
+        ``strict_evtx``.
+        """
+        if self.event_filter is None:
+            return True
+        try:
+            envelope = decode_evtx_filter(raw_data)
+        except JSONValidationError:
+            return None
+        if envelope.Event is None or envelope.Event.System is None:
+            return None
+        system = envelope.Event.System
+        raw_ch = system.Channel
+        if isinstance(raw_ch, dict):
+            raw_ch = raw_ch.get("#text")
+        channel = raw_ch if isinstance(raw_ch, str) and raw_ch else None
+
+        raw_eid = system.EventID
+        if raw_eid is None or raw_eid == "":
+            eventid: int | None = None
+        else:
+            if isinstance(raw_eid, dict):
+                raw_eid = raw_eid.get("#text")
+                if self._evtx_eventid_text_only and isinstance(raw_eid, dict):
+                    raw_eid = raw_eid.get("#text")
+            elif self._evtx_eventid_text_only:
+                raw_eid = None
+            if type(raw_eid) is int:
+                eventid = raw_eid
+            elif raw_eid is not None and raw_eid != "":
+                try:
+                    eventid = int(raw_eid)
+                except (ValueError, TypeError):
+                    eventid = None
+            else:
+                eventid = None
+
+        should_process = self.event_filter.should_process_event(channel, eventid)
+        if not should_process:
+            self._events_filtered_count += 1
+            return False
+        return True
+
     @property
     def events_filtered_count(self) -> int:
         """Return the number of events skipped by the event filter."""
@@ -1654,6 +1720,8 @@ class StreamingEventProcessor:
             flatten_impl = self._flatten_impl
             json_loads = loads
             filter_active = self._is_filter_active()
+            use_evtx_struct_filter = filter_active and self._evtx_struct_filter_eligible
+            evtx_early_filter = self._evtx_early_filter_allows
             should_process = self._should_process_event  # Local reference for speed
             # Row IDs past a slice's bound would repeat the next slice's.
             bound = None
@@ -1679,11 +1747,19 @@ class StreamingEventProcessor:
                     raw_data = record.get("data")
                     if raw_data is None:
                         raise ValueError("EVTX record contains no event data")
-                    event_dict = json_loads(raw_data)
+                    if use_evtx_struct_filter:
+                        allowed = evtx_early_filter(raw_data)
+                        if allowed is False:
+                            continue
+                        event_dict = json_loads(raw_data)
+                        if allowed is None and not should_process(event_dict):
+                            continue
+                    else:
+                        event_dict = json_loads(raw_data)
 
-                    # Early filter check before expensive flattening
-                    if filter_active and not should_process(event_dict):
-                        continue
+                        # Early filter check before expensive flattening
+                        if filter_active and not should_process(event_dict):
+                            continue
 
                     flattened = (
                         flatten_event(event_dict, filename)

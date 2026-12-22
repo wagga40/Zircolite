@@ -428,3 +428,195 @@ def test_stream_json_events_chunked_edge_cases_and_progress(tmp_path):
     assert proc._skipped_records == 0
     assert proc.ingest_degraded is False
     assert proc.read_progress() == (total, total)
+
+
+def test_evtx_struct_early_filter_skips_full_decode_and_matches_fail_open_semantics(monkeypatch, tmp_path):
+    import zircolite.streaming as zstream
+    from zircolite.config import ProcessingConfig
+    from zircolite.event_filter import EventFilter
+    from zircolite.streaming import StreamingEventProcessor
+
+    records = [
+        # 1. Filtered OUT (wrong Channel) -> full loads must NOT run
+        {"data": '{"Event":{"System":{"Channel":"Application","EventID":1},"EventData":{"Image":"skip.exe"}}}'},
+        # 2. Kept (int EventID)
+        {"data": '{"Event":{"System":{"Channel":"Microsoft-Windows-Sysmon/Operational","EventID":1},"EventData":{"Image":"keep1.exe"}}}'},
+        # 3. Kept (#text EventID dict)
+        {"data": '{"Event":{"System":{"Channel":"Microsoft-Windows-Sysmon/Operational","EventID":{"#text":"1","#attributes":{"Qualifiers":"0"}}},"EventData":{"Image":"keep2.exe"}}}'},
+        # 4. Unparsable EventID -> fail open (kept)
+        {"data": '{"Event":{"System":{"Channel":"Microsoft-Windows-Sysmon/Operational","EventID":"not-an-int"},"EventData":{"Image":"keep3.exe"}}}'},
+        # 5. Missing System -> fail open to full decode (kept)
+        {"data": '{"Channel":"Microsoft-Windows-Sysmon/Operational","EventID":1,"Image":"keep4.exe"}'},
+        # 6. Malformed JSON -> skipped record (non-strict)
+        {"data": "{malformed"},
+    ]
+
+    class FakeParser:
+        def __init__(self, *_a, **_kw):
+            pass
+        def records_json(self):
+            return iter(records)
+
+    full_loads_calls = []
+    real_loads = zstream.loads
+    def spy_loads(raw):
+        full_loads_calls.append(raw)
+        return real_loads(raw)
+
+    monkeypatch.setattr(zstream, "loads", spy_loads)
+    monkeypatch.setattr(zstream, "PyEvtxParser", FakeParser, raising=False)
+
+    ev_filter = EventFilter([{
+        "title": "Sysmon Process Create",
+        "channel": ["Microsoft-Windows-Sysmon/Operational"],
+        "rule": ["SELECT * FROM logs WHERE Channel = 'Microsoft-Windows-Sysmon/Operational' AND EventID = 1"],
+    }])
+    proc = StreamingEventProcessor(
+        config_file="config/config.yaml",
+        args_config=None,
+        processing_config=ProcessingConfig(),
+        event_filter=ev_filter,
+    )
+    assert proc._evtx_struct_filter_eligible is True
+    out = list(proc.stream_evtx_events(str(tmp_path / "fake.evtx")))
+    assert len(out) == 4
+    assert proc.events_filtered_count == 1
+    assert proc._skipped_records == 1
+    assert proc.ingest_degraded is True
+    # Record #1 was dropped before full decode; Record #6 failed in struct decode
+    assert len(full_loads_calls) == 4
+    assert not any("skip.exe" in call for call in full_loads_calls)
+
+
+def test_evtx_struct_early_filter_disabled_for_custom_event_path():
+    from zircolite.config import ProcessingConfig
+    from zircolite.event_filter import EventFilter
+    from zircolite.streaming import StreamingEventProcessor
+    from zircolite.utils import load_field_mappings
+
+    cfg = load_field_mappings("config/config.yaml")
+    cfg["event_filter"]["channel_fields"] = ["Event.System.Channel", "Event.EventData.Channel"]
+    ev_filter = EventFilter([{
+        "title": "Sysmon",
+        "channel": ["Microsoft-Windows-Sysmon/Operational"],
+        "rule": ["SELECT * FROM logs WHERE Channel = 'Microsoft-Windows-Sysmon/Operational' AND EventID = 1"],
+    }])
+    proc = StreamingEventProcessor(
+        config_file="config/config.yaml",
+        args_config=None,
+        processing_config=ProcessingConfig(),
+        event_filter=ev_filter,
+        _raw_config=cfg,
+    )
+    assert proc._evtx_struct_filter_eligible is False
+
+
+def test_evtx_struct_early_filter_respects_strict_evtx(monkeypatch, tmp_path):
+    import zircolite.streaming as zstream
+    from zircolite.config import ProcessingConfig
+    from zircolite.event_filter import EventFilter
+    from zircolite.streaming import StreamingEventProcessor, StrictParseError
+
+    class FakeParser:
+        def __init__(self, *_a, **_kw):
+            pass
+        def records_json(self):
+            return iter([{"data": "{malformed"}])
+
+    monkeypatch.setattr(zstream, "PyEvtxParser", FakeParser, raising=False)
+    ev_filter = EventFilter([{
+        "title": "Sysmon",
+        "channel": ["Microsoft-Windows-Sysmon/Operational"],
+        "rule": ["SELECT * FROM logs WHERE Channel = 'Microsoft-Windows-Sysmon/Operational' AND EventID = 1"],
+    }])
+    proc = StreamingEventProcessor(
+        config_file="config/config.yaml",
+        args_config=None,
+        processing_config=ProcessingConfig(strict_evtx=True),
+        event_filter=ev_filter,
+    )
+    with pytest.raises(StrictParseError):
+        list(proc.stream_evtx_events(str(tmp_path / "fake.evtx")))
+
+
+def test_evtx_struct_early_filter_validation_fallback_and_text_only_parity(monkeypatch, tmp_path):
+    import zircolite.streaming as zstream
+    from zircolite.config import ProcessingConfig
+    from zircolite.event_filter import EventFilter
+    from zircolite.streaming import StreamingEventProcessor
+    from zircolite.utils import load_field_mappings
+
+    ev_filter = EventFilter([{
+        "title": "Sysmon Process Create",
+        "channel": ["Microsoft-Windows-Sysmon/Operational"],
+        "rule": ["SELECT * FROM logs WHERE Channel = 'Microsoft-Windows-Sysmon/Operational' AND EventID = 1"],
+    }])
+
+    # Non-EVTX JSON shapes must fall back to full loads + should_process (not skipped as malformed)
+    fallback_records = [
+        {"data": '{"Event":"scalar"}'},
+        {"data": '{"Event":{"System":[]}}'},
+        {"data": '{"Channel":"Application","EventID":1,"Image":"skip-top.exe"}'},
+        # Wrong channel wrapped in #text dict -> dropped before full loads
+        {"data": '{"Event":{"System":{"Channel":{"#text":"Application"},"EventID":1},"EventData":{"Image":"skip-dict.exe"}}}'},
+        # Wrong int EventID on matching channel -> dropped before full loads
+        {"data": '{"Event":{"System":{"Channel":"Microsoft-Windows-Sysmon/Operational","EventID":2},"EventData":{"Image":"skip-eid.exe"}}}'},
+        # Empty EventID -> fail open (kept)
+        {"data": '{"Event":{"System":{"Channel":"Microsoft-Windows-Sysmon/Operational","EventID":""},"EventData":{"Image":"keep-empty.exe"}}}'},
+    ]
+
+    class FakeParser:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        def records_json(self):
+            return iter(fallback_records)
+
+    full_loads_calls = []
+    real_loads = zstream.loads
+
+    def spy_loads(raw):
+        full_loads_calls.append(raw)
+        return real_loads(raw)
+
+    monkeypatch.setattr(zstream, "loads", spy_loads)
+    monkeypatch.setattr(zstream, "PyEvtxParser", FakeParser, raising=False)
+
+    proc = StreamingEventProcessor(
+        config_file="config/config.yaml",
+        args_config=None,
+        processing_config=ProcessingConfig(strict_evtx=True),
+        event_filter=ev_filter,
+    )
+    out = list(proc.stream_evtx_events(str(tmp_path / "fake.evtx")))
+    # {"Event":"scalar"}, {"Event":{"System":[]}}, and empty EventID are kept;
+    # top-level Application is dropped after fallback full decode; #text Application and EventID=2 are dropped early.
+    assert len(out) == 3
+    assert proc.events_filtered_count == 3
+    assert proc._skipped_records == 0
+    assert len(full_loads_calls) == 4
+    assert not any("skip-dict.exe" in call or "skip-eid.exe" in call for call in full_loads_calls)
+    assert any("skip-top.exe" in call for call in full_loads_calls)
+
+    # EventID.#text-only config: raw int EventID yields None (fail open), #text dict is parsed
+    cfg = load_field_mappings("config/config.yaml")
+    cfg["event_filter"]["eventid_fields"] = ["Event.System.EventID.#text"]
+    proc_text = StreamingEventProcessor(
+        config_file="config/config.yaml",
+        args_config=None,
+        processing_config=ProcessingConfig(),
+        event_filter=ev_filter,
+        _raw_config=cfg,
+    )
+    assert proc_text._evtx_struct_filter_eligible is True
+    assert proc_text._evtx_eventid_text_only is True
+    assert proc_text._evtx_early_filter_allows(
+        '{"Event":{"System":{"Channel":"Microsoft-Windows-Sysmon/Operational","EventID":2}}}'
+    ) is True
+    assert proc_text._evtx_early_filter_allows(
+        '{"Event":{"System":{"Channel":"Microsoft-Windows-Sysmon/Operational","EventID":{"#text":"2"}}}}'
+    ) is False
+    assert proc_text._evtx_early_filter_allows(
+        '{"Event":{"System":{"Channel":"Microsoft-Windows-Sysmon/Operational","EventID":{"#text":"1"}}}}'
+    ) is True
+    assert proc_text.events_filtered_count == 1
