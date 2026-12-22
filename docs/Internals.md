@@ -859,6 +859,10 @@ SQLite ships no `REGEXP`; Zircolite registers one, with compiled patterns in an 
 
 - **Patterns are validated first** with Python's `re`; unsupported constructs such as
   `\p{L}` mark the rule as broken.
+- **Repeats at either end are not searched.** The function only answers whether a value
+  matches, so `\w+foo.*` is searched as `\wfoo`: the same values, without trying every length.
+  Patterns with top-level alternation, possessive repeats or flags other than `i`, `m` and `s`
+  run as written, and warnings always quote the rule's own pattern.
 - **Values are coerced with `str()`**, as `LIKE` converts numbers to text.
 - **Each match has a one-second budget** (`REGEX_TIMEOUT_SECONDS`). The logs choose the
   input to every rule regex, and a backtracking pattern such as

@@ -129,6 +129,47 @@ class _Unbounded(Exception):
     """The pattern uses syntax this reader does not model."""
 
 
+def _class_end(pattern, i, stop):
+    """Index past the character class opening at ``i``, or raise."""
+    j = i + 1
+    if j < stop and pattern[j] == "^":
+        j += 1
+    if j < stop and pattern[j] == "]":
+        j += 1
+    while j < stop and pattern[j] != "]":
+        if pattern[j] == "[":
+            raise _Unbounded("nested or POSIX class")
+        j += 2 if pattern[j] == "\\" else 1
+    if j >= stop:
+        raise _Unbounded("unterminated class")
+    return j + 1
+
+
+def _group_end(pattern, i, stop):
+    """Index past the group opening at ``i``, or raise."""
+    depth, j = 1, i + 1
+    while j < stop and depth:
+        if pattern[j] == "\\":
+            j += 2
+            continue
+        if pattern[j] == "[":
+            # A class may hold parentheses; skip it whole.
+            k = j + 1
+            if k < stop and pattern[k] == "^":
+                k += 1
+            if k < stop and pattern[k] == "]":
+                k += 1
+            while k < stop and pattern[k] != "]":
+                k += 2 if pattern[k] == "\\" else 1
+            j = k + 1
+            continue
+        depth += {"(": 1, ")": -1}.get(pattern[j], 0)
+        j += 1
+    if depth:
+        raise _Unbounded("unbalanced group")
+    return j
+
+
 def _regex_runs(pattern, start, stop):
     """Literal runs every match of ``pattern[start:stop]`` must contain, or raise."""
     runs, run = [], []
@@ -151,43 +192,12 @@ def _regex_runs(pattern, start, stop):
             run, last_literal = [], False
             continue
         if char == "[":
-            j = i + 1
-            if j < stop and pattern[j] == "^":
-                j += 1
-            if j < stop and pattern[j] == "]":
-                j += 1
-            while j < stop and pattern[j] != "]":
-                if pattern[j] == "[":
-                    raise _Unbounded("nested or POSIX class")
-                j += 2 if pattern[j] == "\\" else 1
-            if j >= stop:
-                raise _Unbounded("unterminated class")
-            i = j + 1
+            i = _class_end(pattern, i, stop)
             runs.append("".join(run))
             run, last_literal = [], False
             continue
         if char == "(":
-            depth, j = 1, i + 1
-            while j < stop and depth:
-                if pattern[j] == "\\":
-                    j += 2
-                    continue
-                if pattern[j] == "[":
-                    # A class may hold parentheses; skip it whole.
-                    k = j + 1
-                    if k < stop and pattern[k] == "^":
-                        k += 1
-                    if k < stop and pattern[k] == "]":
-                        k += 1
-                    while k < stop and pattern[k] != "]":
-                        k += 2 if pattern[k] == "\\" else 1
-                    j = k + 1
-                    continue
-                depth += {"(": 1, ")": -1}.get(pattern[j], 0)
-                j += 1
-            if depth:
-                raise _Unbounded("unbalanced group")
-            i = j
+            i = _group_end(pattern, i, stop)
             runs.append("".join(run))
             run, last_literal = [], False
             continue
@@ -279,6 +289,81 @@ def _regex_expression(column, pattern):
     except _Unbounded:
         return None
     return _combine("or", leaves)
+
+
+def _regex_atoms(pattern, start):
+    """Top-level atoms of ``pattern[start:]`` as ``(start, repeat, stop)`` spans, or raise.
+
+    ``repeat`` is where a plain ``*`` or ``+`` on a one-character atom begins,
+    and equals ``stop`` for every other atom.
+    """
+    atoms = []
+    i, stop = start, len(pattern)
+    while i < stop:
+        begin, char = i, pattern[i]
+        single = True
+        if char == "\\":
+            if i + 1 >= stop:
+                raise _Unbounded("trailing escape")
+            nxt = pattern[i + 1]
+            if not nxt.isascii() or (nxt.isalnum() and nxt not in _REGEX_CLASS_ESCAPES):
+                raise _Unbounded("escape")
+            single = nxt not in "bBAZ"
+            i += 2
+        elif char == "[":
+            i = _class_end(pattern, i, stop)
+        elif char == "(":
+            i, single = _group_end(pattern, i, stop), False
+        elif char in "*+?{)|":
+            raise _Unbounded("stray")
+        else:
+            i, single = i + 1, char not in "^$"
+        repeat = i
+        if i < stop and pattern[i] in "*+?{":
+            if pattern[i] == "{":
+                match = _QUANTIFIER_BRACE.match(pattern, i, stop)
+                if match is None:
+                    raise _Unbounded("brace")
+                i, single = match.end(), False
+            else:
+                single = single and pattern[i] != "?"
+                i += 1
+            if i < stop and pattern[i] in "?+":
+                # A possessive repeat gives nothing back to what follows it.
+                single = single and pattern[i] == "?"
+                i += 1
+            if i < stop and pattern[i] in "*+?{":
+                raise _Unbounded("repeated quantifier")
+        atoms.append((begin, repeat if single else i, i))
+    return atoms
+
+
+def search_form(pattern):
+    """A pattern found in exactly the same values as ``pattern``, cheaper to search for.
+
+    A search only asks whether a match exists. ``x+`` at either end of a match
+    can always give up all but one repetition, and ``x*`` all of them, but the
+    engine tries every length: on script blocks of 10 KB, ``\\w+`...`` cost five
+    times as much as ``\\w`...``. Unmodelled syntax leaves the pattern as it is.
+    """
+    # Verbs, search anchors and unusual flags can make a match depend on its length.
+    if len(pattern) > 4096 or any(token in pattern for token in ("(*", "\\G", "\\K")):
+        return pattern
+    if any(set(flags) - set("ims") for flags in re.findall(r"\(\?([a-zA-Z0-9-]+)[:)]", pattern)):
+        return pattern
+    flags = re.match(r"\(\?[ims]+\)", pattern)
+    head = flags.group() if flags else ""
+    try:
+        atoms = _regex_atoms(pattern, len(head))
+    except _Unbounded:
+        return pattern
+    texts = [(pattern[begin:repeat], pattern[repeat:stop]) for begin, repeat, stop in atoms]
+    for end in (0, -1):
+        while texts and texts[end][1].startswith("*"):
+            del texts[end]
+        if texts and texts[end][1]:
+            texts[end] = (texts[end][0], "")
+    return head + "".join(atom + repeat for atom, repeat in texts)
 
 
 def _posting_budget(rows):

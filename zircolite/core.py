@@ -55,7 +55,14 @@ from .fulltext import (
     source_values,
 )
 from .performance import FileMetrics, timed_stage
-from .prefilter import AUTO_MIN_QUERIES, AUTO_MIN_ROWS, NO_ROWS, prepare_rules, rule_queries
+from .prefilter import (
+    AUTO_MIN_QUERIES,
+    AUTO_MIN_ROWS,
+    NO_ROWS,
+    prepare_rules,
+    rule_queries,
+    search_form,
+)
 from .progress import BoardSlot, Reporter, Steps
 from .results import RowSpool, write_result_json
 from .rule_selection import title_filtered
@@ -111,8 +118,15 @@ _TIMEOUT_EXCERPT_CHARS = 80
 
 @lru_cache(maxsize=512)
 def _compile_regex(pattern: str) -> Any:
-    """Return a compiled ``regex`` pattern, cached for repeated use by the SQLite UDF."""
-    return regex_engine.compile(pattern)
+    """Return a compiled ``regex`` pattern, cached for repeated use by the SQLite UDF.
+
+    Good for telling whether a value matches, not what matched: the compiled
+    form drops repeats that cannot change the answer. The rule's own text is
+    compiled first, so an invalid pattern fails under its own error.
+    """
+    compiled = regex_engine.compile(pattern)
+    searched = search_form(pattern)
+    return compiled if searched == pattern else regex_engine.compile(searched)
 
 
 class _RegexTimeouts:
