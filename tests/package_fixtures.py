@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-import orjson
+from zircolite._json import loads
 
 _CHUNK = re.compile(rb'^__zircolite\.chunk\(("(?:[^"\\]|\\.)*"),(\d+),"([A-Za-z0-9+/=]*)"\);\n$', re.DOTALL)
 
@@ -55,7 +55,7 @@ def read_spool(paths: list[str]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for path in paths:
         with open_spool(path) as handle:
-            rows.extend(orjson.loads(line) for line in handle)
+            rows.extend(loads(line) for line in handle)
     return rows
 
 
@@ -64,14 +64,14 @@ def read_package(path: Path) -> tuple[dict[str, Any], dict[str, bytes]]:
     with zipfile.ZipFile(path) as archive:
         script = archive.read("data/manifest.js")
         assert script.startswith(b"__zircolite.manifest(") and script.endswith(b");\n")
-        manifest = orjson.loads(script[len(b"__zircolite.manifest("):-len(b");\n")])
+        manifest = loads(script[len(b"__zircolite.manifest("):-len(b");\n")])
         files: dict[str, bytes] = {}
         for entry in manifest["files"]:
             pieces = []
             for sequence, chunk in enumerate(entry["chunks"]):
                 match = _CHUNK.match(archive.read(chunk))
                 assert match is not None, chunk
-                assert orjson.loads(match.group(1)) == entry["name"]
+                assert loads(match.group(1)) == entry["name"]
                 assert int(match.group(2)) == sequence
                 pieces.append(base64.b64decode(match.group(3)))
             files[entry["name"]] = b"".join(pieces)

@@ -5,11 +5,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-import orjson
 import pytest
 
 from tests.package_fixtures import make_logs, read_spool
 from zircolite import package_spool
+from zircolite._json import dumps, loads
 from zircolite.core import ZircoliteCore
 from zircolite.package_spool import (
     PackageError,
@@ -55,7 +55,7 @@ class TestEvents:
         monkeypatch.setattr("shutil.disk_usage", lambda _: SimpleNamespace(free=1 << 40))
         files = package_spool._SpoolFiles(tmp_path / "part")
         for n in range(5):
-            files.add(orjson.dumps({"n": n, "pad": "é" * 4}))
+            files.add(dumps({"n": n, "pad": "é" * 4}))
         files.close()
 
         assert len(files.paths) > 1
@@ -69,7 +69,7 @@ class TestEvents:
         monkeypatch.setattr("shutil.disk_usage", lambda _: SimpleNamespace(free=free))
         files = package_spool._SpoolFiles(tmp_path / "part")
         for n in range(100):
-            files.add(orjson.dumps({"n": n}))
+            files.add(dumps({"n": n}))
         files.close()
 
         assert len(files.paths) > 1
@@ -90,7 +90,7 @@ class TestEvents:
         monkeypatch.setattr("shutil.disk_usage", lambda _: SimpleNamespace(free=next(free)))
         files = package_spool._SpoolFiles(tmp_path / "part")
         for n in range(3):
-            files.add(orjson.dumps({"n": n}))
+            files.add(dumps({"n": n}))
         files.close()
 
         assert [Path(p).suffix for p in files.paths] == [".ndjson", ".gz", ".ndjson"]
@@ -100,7 +100,7 @@ class TestEvents:
         monkeypatch.setattr(package_spool, "SPOOL_FILE_BYTES", 16, raising=False)
         monkeypatch.setattr("shutil.disk_usage", lambda _: SimpleNamespace(free=(6 << 30) + 16))
         files = package_spool._SpoolFiles(tmp_path / "part")
-        files.add(orjson.dumps({"n": "x" * 100}))
+        files.add(dumps({"n": "x" * 100}))
         files.add(b'{"n":1}')
         files.close()
 
@@ -201,7 +201,7 @@ class TestEvents:
 
         rows = read_spool(writer.record.event_files)
         assert "_zl_spelling" not in rows[0]
-        assert orjson.loads(rows[1]["_zl_spelling"]) == ["ProcessID"]
+        assert loads(rows[1]["_zl_spelling"]) == ["ProcessID"]
 
     def test_a_row_spelling_never_renames_the_time_field(self, spool):
         # The time column always prints under its --timefield name.
@@ -362,7 +362,7 @@ def hits_of(record):
 
 def alerts_of(record):
     with open(record.alerts_file, "rb") as handle:
-        return [orjson.loads(line) for line in handle]
+        return [loads(line) for line in handle]
 
 
 def result_of(rule):
@@ -498,7 +498,7 @@ class TestCorrelations:
         assert hits_of(record) == [(0, 2, 4), (0, 2, 9)]
         alert = alerts_of(record)[0]
         assert alert["rids"] == [4, 9]
-        assert orjson.loads(alert["group_keys"]) == {"Host": "h"}
+        assert loads(alert["group_keys"]) == {"Host": "h"}
         assert alert["occurrence_us"] == 1622700000000000
         assert record.rules[0]["alert_count"] == 1 and record.rules[0]["event_count"] == 2
 

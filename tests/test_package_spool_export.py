@@ -14,11 +14,11 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
-import orjson
 import pytest
 
 from tests.package_fixtures import make_logs, open_spool
 from zircolite import package_spool
+from zircolite._json import dumps
 from zircolite.package_spool import (
     FULLTEXT_FIELD,
     TYPE_BITS,
@@ -79,7 +79,7 @@ def reference(connection: sqlite3.Connection, time_field: str = "SystemTime",
                 record["_zl_spelling"] = spelling
         family = (_text(row[channel_at]) if channel_at else None, _text(row[eventid_at]) if eventid_at else None)
         families.setdefault(family, set()).update(present)
-        lines.append(orjson.dumps(record))
+        lines.append(dumps(record))
     return lines, {
         "events": len(lines),
         "longest_line": max(map(len, lines), default=0),

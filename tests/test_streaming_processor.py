@@ -2535,7 +2535,8 @@ class TestStreamingBugFixes:
         self, field_mappings_file, test_logger, default_args_config, tmp_path
     ):
         """Non-dict elements in JSON arrays should be skipped without TypeError."""
-        import orjson
+        from zircolite._json import dumps
+
         json_file = tmp_path / "mixed.json"
         data = [
             {"Event": {"System": {"EventID": 1}}},
@@ -2544,7 +2545,7 @@ class TestStreamingBugFixes:
             None,
             {"Event": {"System": {"EventID": 2}}},
         ]
-        json_file.write_bytes(orjson.dumps(data))
+        json_file.write_bytes(dumps(data))
 
         processor = StreamingEventProcessor(
             config_file=field_mappings_file,

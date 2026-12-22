@@ -30,7 +30,6 @@ from itertools import dropwhile
 from pathlib import Path
 
 import duckdb
-import orjson
 import psutil
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -38,6 +37,7 @@ sys.path.insert(0, str(ROOT))
 
 from tools.process_tree import descendants  # noqa: E402
 from zircolite import jsonstream  # noqa: E402
+from zircolite._json import dumps, dumps_sorted, loads  # noqa: E402
 from zircolite.streaming import select_flatten_kernel  # noqa: E402
 
 VARIANTS = {
@@ -68,7 +68,7 @@ def make_corpus(directory, scenario, events, files):
         from evtx import PyEvtxParser
 
         record = next(iter(PyEvtxParser(str(ROOT / "tests/fixtures/sample_bitsadmin.evtx")).records_json()))
-        sample = orjson.loads(record["data"])
+        sample = loads(record["data"])
     for index in range(files):
         count = events // files + (index < events % files)
         suffix = ".json" if array_mode else ".csv" if scenario == "csv" else ".jsonl"
@@ -113,7 +113,7 @@ def make_corpus(directory, scenario, events, files):
                 else:
                     if array_mode and n:
                         output.write(",")
-                    output.write(orjson.dumps(row).decode() + "\n")
+                    output.write(dumps(row).decode() + "\n")
             if array_mode:
                 output.write("]")
     rules = directory.parent / "rules.json"
@@ -121,7 +121,7 @@ def make_corpus(directory, scenario, events, files):
     if scenario != "noisy":
         needle = {"evtx-derived": "bitsadmin", "linux": "uname"}.get(scenario, "whoami")
         query += f" AND CommandLine LIKE '%{needle}%' ESCAPE '\\'"
-    rules.write_bytes(orjson.dumps([{"id": "benchmark", "title": "Benchmark rule", "level": "high", "rule": [query]}]))
+    rules.write_bytes(dumps([{"id": "benchmark", "title": "Benchmark rule", "level": "high", "rule": [query]}]))
     return rules
 
 
@@ -130,18 +130,18 @@ def fingerprint(path, *, strict=False):
     count, digest_sum = 0, 0
     # Verification runs in the harness after the measured CLI exits. A noisy
     # rule can hold far more than the ingestion parser's per-event size cap.
-    for result in orjson.loads(path.read_bytes()):
+    for result in loads(path.read_bytes()):
         if strict:
             # Parallel files finish in arbitrary order. Within a result the order,
             # row IDs, rule metadata and duplicate rows must all survive.
-            digest = hashlib.sha256(orjson.dumps(result, option=orjson.OPT_SORT_KEYS)).digest()
+            digest = hashlib.sha256(dumps_sorted(result)).digest()
             digest_sum = (digest_sum + int.from_bytes(digest, "big")) % (1 << 256)
             count += len(result.get("matches", []))
             continue
         for match in result.get("matches", []):
             canonical = [result.get("id"), result.get("title"),
                          {k: v for k, v in match.items() if k != "row_id"}]
-            digest = hashlib.sha256(orjson.dumps(canonical, option=orjson.OPT_SORT_KEYS)).digest()
+            digest = hashlib.sha256(dumps_sorted(canonical)).digest()
             digest_sum = (digest_sum + int.from_bytes(digest, "big")) % (1 << 256)
             count += 1
     return count, f"{digest_sum:064x}"
@@ -158,7 +158,7 @@ for name in sys.argv[1:]:
         libraries[name] = None
 print(json.dumps({"python": sys.version, "sqlite": sqlite3.sqlite_version, "libraries": libraries}))
 """
-    names = ("PyYAML", "pyahocorasick", "pyroaring", "evtx", "orjson", "duckdb", "pysigma", "pysigma-backend-sqlite")
+    names = ("PyYAML", "pyahocorasick", "pyroaring", "evtx", "msgspec", "duckdb", "pysigma", "pysigma-backend-sqlite")
     return json.loads(subprocess.check_output([python, "-c", describe, *names], cwd=cwd))  # noqa: S603 -- measured interpreter
 
 
@@ -178,7 +178,7 @@ def package_fingerprint(path, *, verified_tables=None):
         if archive.testzip() is not None:
             raise RuntimeError("Package ZIP checksum failure")
         raw = archive.read("data/manifest.js")
-        manifest = orjson.loads(raw[len(b"__zircolite.manifest("):-3])
+        manifest = loads(raw[len(b"__zircolite.manifest("):-3])
         tables = {}
         for item in manifest["files"]:
             decoded = Path(directory) / "payload"
@@ -187,7 +187,7 @@ def package_fingerprint(path, *, verified_tables=None):
             with decoded.open("wb") as handle:
                 for index, name in enumerate(item["chunks"]):
                     content = archive.read(name)
-                    args = orjson.loads(b"[" + content[len(b"__zircolite.chunk("):-3] + b"]")
+                    args = loads(b"[" + content[len(b"__zircolite.chunk("):-3] + b"]")
                     if args[:2] != [item["name"], index]:
                         raise RuntimeError(f"Package chunk identity failure: {name}")
                     block = base64.b64decode(args[2], validate=True)
@@ -211,7 +211,7 @@ def package_fingerprint(path, *, verified_tables=None):
             count, digest_sum = 0, 0
             while rows := cursor.fetchmany(512):
                 for row in rows:
-                    digest = hashlib.sha256(orjson.dumps(row)).digest()
+                    digest = hashlib.sha256(dumps(row)).digest()
                     digest_sum = (digest_sum + int.from_bytes(digest, "big")) % (1 << 256)
                     count += 1
             tables[item["name"]] = {"schema": schema, "rows": count, "digest": f"{digest_sum:064x}"}
@@ -223,7 +223,7 @@ def package_fingerprint(path, *, verified_tables=None):
                              if item["kind"] in ("data", "index") else item for item in manifest["files"]]
         canonical = {"manifest": manifest, "tables": tables}
         return manifest["totals"]["events"], hashlib.sha256(
-            orjson.dumps(canonical, option=orjson.OPT_SORT_KEYS)).hexdigest()
+            dumps_sorted(canonical)).hexdigest()
 
 
 def export_fingerprint(kind, path, *, detections_only=False):
@@ -243,17 +243,17 @@ def export_fingerprint(kind, path, *, detections_only=False):
                     for row in csv.DictReader(dropwhile(lambda line: not line.strip(), handle),
                                               delimiter=";" if kind == "csv" else ",")]
     elif kind == "navigator":
-        layer = orjson.loads(path.read_bytes())
+        layer = loads(path.read_bytes())
         layer["techniques"] = sorted(layer["techniques"],
-                                     key=lambda item: orjson.dumps(item, option=orjson.OPT_SORT_KEYS))
+                                     key=lambda item: dumps_sorted(item))
         rows = [layer]
     else:
-        rows = [orjson.loads(line) for line in path.read_bytes().splitlines() if line.strip()]
+        rows = [loads(line) for line in path.read_bytes().splitlines() if line.strip()]
     count, digest_sum = 0, 0
     ignored = {"row_id", "rule_count"} if kind == "csv" and detections_only else {"row_id"}
     for row in rows:
         canonical = {k: v for k, v in row.items() if k not in ignored}
-        digest = hashlib.sha256(orjson.dumps(canonical, option=orjson.OPT_SORT_KEYS)).digest()
+        digest = hashlib.sha256(dumps_sorted(canonical)).digest()
         digest_sum = (digest_sum + int.from_bytes(digest, "big")) % (1 << 256)
         count += 1
     return count, f"{digest_sum:064x}"
@@ -402,11 +402,11 @@ def main():
             files = max(32, args.files) if args.scenario == "many-small" else args.files
             rules = make_corpus(events, args.scenario, args.event_count, files)
             if args.rule_count > 1:
-                generated = orjson.loads(rules.read_bytes())
+                generated = loads(rules.read_bytes())
                 generated.extend({"id": f"negative-{i}", "title": f"Absent literal {i}", "level": "high",
                                   "rule": [f"SELECT * FROM logs WHERE CommandLine LIKE '%absent-needle-{i}%'"]}  # noqa: S608 -- generated integer identifiers
                                  for i in range(args.rule_count - 1))
-                rules.write_bytes(orjson.dumps(generated))
+                rules.write_bytes(dumps(generated))
             if args.ruleset:
                 rules = args.ruleset.resolve()
         combinations = [(variant, mode, export) for variant in args.variants

@@ -318,7 +318,7 @@ the shipped Summary CSV and ATT&CK Navigator templates need only rule summaries.
   entries with rule summaries from the completed run, and a single-part, single-consumer
   non-SARIF export to a new file (not append) moves the finished spool directly into place.
   A failed part fails the export (exit `1`) after the detections are written.
-- **How.** Rows are serialised once with orjson, keys sorted, with `<`, `>`, `&` and `'`
+- **How.** Rows are serialised once with msgspec, keys sorted, with `<`, `>`, `&` and `'`
   escaped as Jinja's `tojson` does. Non-ASCII text stays UTF-8, and key order and
   whitespace may differ from Jinja's output; a JSON reader decodes the same values.
 - **Writing.** A new destination is written to a sibling temporary file and renamed. An
@@ -446,7 +446,7 @@ flowchart LR
 ### Stage 1: the spool
 
 `package_spool.py` runs wherever a working database lives, process workers included, using
-only the standard library and orjson. Each working database is one **part**.
+only the standard library and msgspec. Each working database is one **part**.
 
 - **Events.** `PartWriter.export_events` copies `logs` right after ingestion (where
   `--dbfile` saves) and before the first rule, which adds columns, indexes and statistics
@@ -720,7 +720,7 @@ All the logic lives in the `zircolite/` package. `zircolite.py` is a shim that c
 
 | Package | Purpose |
 |---------|---------|
-| `orjson` | Fast JSON parsing |
+| `msgspec` | Fast JSON parsing |
 | `ijson` | Incremental JSON-array parsing |
 | `pyahocorasick`, `pyroaring` | Literal prefilter |
 | `regex` | Rule `REGEXP` matching with a per-value time limit |

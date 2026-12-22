@@ -5,10 +5,10 @@ import os
 from collections import Counter
 from pathlib import Path
 
-import orjson
 import pytest
 
 from zircolite import analysis_cache, prefilter, sqlscan
+from zircolite._json import dumps, loads
 
 RULESET = Path(__file__).resolve().parent.parent / "rules" / "rules_windows_merged.json"
 
@@ -38,9 +38,9 @@ def snapshot(queries):
 
 def write_checksummed_payload(path, payload):
     """Exercise the format checks independently of the byte-integrity check."""
-    header = orjson.loads(path.read_bytes().split(b"\n", 1)[0])
+    header = loads(path.read_bytes().split(b"\n", 1)[0])
     header["sha256"] = hashlib.sha256(payload).hexdigest()
-    path.write_bytes(orjson.dumps(header) + b"\n" + payload)
+    path.write_bytes(dumps(header) + b"\n" + payload)
 
 
 def test_cold_analysis_shares_tokens_and_preserves_independent_readers(cache_dir, monkeypatch):
@@ -73,7 +73,7 @@ def test_cold_analysis_shares_tokens_and_preserves_independent_readers(cache_dir
 
 
 def test_a_reloaded_ruleset_analysis_equals_a_fresh_one(cache_dir):
-    rules = orjson.loads(RULESET.read_bytes())
+    rules = loads(RULESET.read_bytes())
     queries = prefilter.rule_queries(rules)
     forget()
     assert analysis_cache.warm(rules) is False
@@ -141,9 +141,9 @@ def test_overlap_recomputes_incompatible_or_damaged_entries(cache_dir, monkeypat
     path = next(cache_dir.glob("analysis-*.json"))
     lines = path.read_bytes().split(b"\n")
     if damage == "index":
-        header = orjson.loads(lines[0])
+        header = loads(lines[0])
         header["queries"].reverse()
-        lines[0] = orjson.dumps(header)
+        lines[0] = dumps(header)
     elif damage == "entry":
         lines[1] = b"{}"
     else:
@@ -160,9 +160,9 @@ def test_changed_bounds_in_valid_json_cannot_seed_a_cache_hit(cache_dir, subset)
     analysis_cache.warm([{"rule": queries}])
     path = next(cache_dir.glob("analysis-*.json"))
     lines = path.read_bytes().split(b"\n")
-    meta = orjson.loads(lines[1])
+    meta = loads(lines[1])
     meta[1][1] = [9]
-    lines[1] = orjson.dumps(meta)
+    lines[1] = dumps(meta)
     path.write_bytes(b"\n".join(lines))
     forget()
     assert analysis_cache.warm([{"rule": queries[:1] if subset else queries}]) is False
@@ -227,7 +227,7 @@ def test_a_damaged_plan_is_recomputed_when_first_asked_for(cache_dir):
 
 
 def write_ruleset(path, statements):
-    path.write_bytes(orjson.dumps([{"title": f"r{i}", "rule": [sql]} for i, sql in enumerate(statements)]))
+    path.write_bytes(dumps([{"title": f"r{i}", "rule": [sql]} for i, sql in enumerate(statements)]))
     return path
 
 

@@ -498,13 +498,13 @@ class TestPerChannelEventIDBounds:
         """The shipped Windows ruleset must bound eventIDs on all but two channels."""
         from pathlib import Path
 
-        import orjson
+        from zircolite._json import loads
 
         ruleset_path = Path(__file__).parent.parent / "rules" / "rules_windows_merged.json"
         if not ruleset_path.exists():
             pytest.skip("shipped ruleset not available")
 
-        rules = orjson.loads(ruleset_path.read_bytes())
+        rules = loads(ruleset_path.read_bytes())
         non_correlation = [r for r in rules if not r.get("correlation")]
         event_filter = EventFilter(non_correlation)
         stats = event_filter.get_stats()

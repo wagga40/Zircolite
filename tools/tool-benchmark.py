@@ -24,7 +24,7 @@ import tempfile
 import time
 from pathlib import Path
 
-import orjson
+import msgspec
 import psutil
 import yaml
 
@@ -230,7 +230,7 @@ def count_zircolite(path):
     A merged ruleset ships one Sigma rule once per log source, under one id, so
     rules are counted by id to stay comparable with the other tools.
     """
-    results = orjson.loads(path.read_bytes())
+    results = msgspec.json.decode(path.read_bytes())
     detections = sum(len(result.get("matches", [])) for result in results)
     return detections, len({result.get("id") or result.get("title") for result in results})
 
@@ -241,7 +241,7 @@ def count_jsonl(path, rule_key, fallback_key):
     with path.open("rb") as handle:
         for line in handle:
             if line.strip():
-                record = orjson.loads(line)
+                record = msgspec.json.decode(line)
                 detections += 1
                 rules.add(record.get(rule_key) or record.get(fallback_key))
     return detections, len(rules)

@@ -990,8 +990,7 @@ class TestParallelKeepflatEndToEnd:
     """Parallel keepflat output must be valid JSONL (no interleaved writes)."""
 
     def test_parallel_keepflat_all_lines_parse(self, tmp_path, memory_tracker, monkeypatch):
-        import orjson
-
+        from zircolite._json import loads
         from zircolite.processing import process_parallel_streaming
 
         monkeypatch.chdir(tmp_path)
@@ -1028,7 +1027,7 @@ class TestParallelKeepflatEndToEnd:
         lines = keepflat_files[0].read_bytes().splitlines()
         assert len(lines) == 200
         for line in lines:
-            orjson.loads(line)  # every line must be a complete JSON object
+            loads(line)  # every line must be a complete JSON object
 
 
 class TestWorkerCoreReuse:
@@ -1737,15 +1736,14 @@ class TestTask2AProcessing:
     def test_csv_result_spool_adopt_file_reads_and_unlinks(self, tmp_path):
         from types import SimpleNamespace
 
-        import orjson
-
+        from zircolite._json import dumps
         from zircolite.performance import FileMetrics
         from zircolite.processing import _CsvResultSpool
 
         worker_spool = tmp_path / "worker.jsonl"
         worker_spool.write_bytes(
-            orjson.dumps({"rule_title": "R1", "rule_description": "", "rule_level": "low",
-                          "rule_count": "1", "User": "bob"}) + b"\n"
+            dumps({"rule_title": "R1", "rule_description": "", "rule_level": "low",
+                   "rule_count": "1", "User": "bob"}) + b"\n"
         )
         out = tmp_path / "final.csv"
         ctx = SimpleNamespace(outfile=str(out), delimiter=";", parent_metrics=FileMetrics())
@@ -1870,9 +1868,8 @@ class TestTask2AProcessing:
     def test_analysis_snapshot_handles_missing_normalized_scan_and_pending_plan_sql(
         self, tmp_path, test_logger, monkeypatch
     ):
-        import orjson
-
         from zircolite import prefilter, sqlscan
+        from zircolite._json import dumps
         from zircolite.processing import (
             _ANALYSIS_SNAPSHOT,
             _load_analysis_snapshot,
@@ -1915,7 +1912,7 @@ class TestTask2AProcessing:
             sqlscan._NORMALIZED[query] = norm
             sqlscan.scan_query(query)
             sqlscan.scan_query(norm)
-            plan_raw = orjson.dumps([plan_sql, plan_sql.index("WHERE") + 6, ["literal", ["foo"]], 3])
+            plan_raw = dumps([plan_sql, plan_sql.index("WHERE") + 6, ["literal", ["foo"]], 3])
             prefilter._PENDING_PLANS[norm] = plan_raw
             spool_two = tmp_path / "spool_two"
             spool_two.mkdir()

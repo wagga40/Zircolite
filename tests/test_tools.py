@@ -1241,7 +1241,7 @@ class TestThirdPartyLicences:
 
     def test_every_runtime_dependency_has_a_section(self, release, notices):
         titles = {title.split(" ")[0].lower() for title in self.titles(release, notices)}
-        for name in ["rich", "pysigma", "orjson", "lxml", "py7zr", "requests", "pyroaring", "duckdb"]:
+        for name in ["rich", "pysigma", "msgspec", "lxml", "py7zr", "requests", "pyroaring", "duckdb"]:
             assert name in titles, name
         # The project itself is under LICENSE, not in the third-party file.
         assert "zircolite" not in titles
