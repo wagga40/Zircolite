@@ -3,14 +3,12 @@
 ## Field transforms
 
 A transform runs a small Python function on a field as events are ingested, in a
-[RestrictedPython](https://restrictedpython.readthedocs.io/) sandbox. It can decode Base64
-or hex, extract IOCs, categorise values or flag attack techniques, and it usually writes to
-a **new** field, so the original stays as it was. Rules and SQL can then match the new field
-like any other.
+[RestrictedPython](https://restrictedpython.readthedocs.io/) sandbox. It can decode Base64 or hex,
+extract IOCs, categorise values or flag attack techniques. Most write to a **new** field, which
+rules and SQL match like any other.
 
-Zircolite ships 55 transforms in 11 categories, all off by default except the two Auditd
-ones. They are defined in `config/config.yaml`, with most of their code in
-`config/transforms/`.
+Zircolite ships 55 transforms in 11 categories, all off by default except the two Auditd ones.
+They are defined in `config/config.yaml`, with most of their code in `config/transforms/`.
 
 ![Catalogue transforms read CommandLine, Image and QueryName and add new fields beside them, such as Image_TyposquatDetect, which a rule then matches](pics/transforms.svg)
 
@@ -36,9 +34,9 @@ enabled_transforms:
   # - Image_LOLBinMatch
 ```
 
-`--transform-category` respects each transform's `source_condition`; `--all-transforms`
-ignores it, and the two cannot be combined. No shipped transform lists `xml_input` or
-`csv_input`, so on XML and CSV input only `--all-transforms` enables them.
+`--transform-category` respects each transform's `source_condition`; `--all-transforms` ignores
+it. On XML and CSV input only `--all-transforms` enables the shipped transforms, since none lists
+those inputs.
 
 ### Defining a transform
 
@@ -65,12 +63,11 @@ transforms:
 | `file` | A `.py` file, relative to `transforms_dir`, with `type: python_file` |
 | `alias` | `true` writes to a new field; `false` replaces the value |
 | `alias_name` | The new field's name, with `alias: true` |
-| `source_condition` | Input types it applies to: `evtx_input`, `json_input`, `json_array_input`, `xml_input`, `csv_input`, `sysmon_linux_input`, `auditd_input`, `evtxtract_input`. `db_input` is accepted and never applies: a saved database was transformed by the run that built it |
+| `source_condition` | Input types it applies to: `evtx_input`, `json_input`, `json_array_input`, `xml_input`, `csv_input`, `sysmon_linux_input`, `auditd_input`, `evtxtract_input`. Saved databases were transformed by the run that built them |
 | `enabled` | Whether it runs, when the file has no `enabled_transforms` list. The shipped one has a list, which decides alone |
 
-`transforms_dir` defaults to `transforms/` beside the config file: `config/transforms/` for
-the shipped one, `/opt/zircolite/transforms/` for `-c /opt/zircolite/my.yaml`. An absolute
-path works too. Transforms run before [splitting](Usage.md#field-splitting).
+`transforms_dir` defaults to `transforms/` beside the config file. An absolute path works too.
+Transforms run before [splitting](Usage.md#field-splitting).
 
 ### Writing transform functions
 
@@ -88,9 +85,10 @@ arrive as numbers; use `str(param)` when you expect text.
 
 ![A transform runs inside the RestrictedPython sandbox: a path goes in and the executable name comes out, while file access, imports, network calls and attribute writes are refused](pics/transform-sandbox.svg)
 
-RestrictedPython limits what transform code can do, but it is not a hard security boundary:
-only use transforms from sources you trust. Develop against the tester, which uses the same
-sandbox:
+> [!WARNING]
+> The sandbox is not a hard security boundary: only use transforms from sources you trust.
+
+Develop against the tester, which uses the same sandbox:
 
 ```shell
 python3 config/transform_tester.py config/transforms/image_exename.py "C:\Windows\cmd.exe"
@@ -98,16 +96,13 @@ python3 config/transform_tester.py my_transform.py --interactive
 python3 config/transform_tester.py --list-builtins
 ```
 
-Return an empty string when nothing matches (so `!= ''` filters), prefer `alias: true`, keep
-it fast (it runs on every event), and scope it with `source_condition`. A transform is not
-called for an empty value.
+Return an empty string when nothing matches (so `!= ''` filters), prefer `alias: true`, and keep
+it fast: it runs on every event with a value.
 
 ### The catalogue
 
-Transforms that find several things join them with `|`. Many keep only the first 2 to 4
-findings (20 for `ScriptBlockText_NetworkIOCs`); the extractors that can produce the most —
-`CommandLine_URLs`, `CommandLine_RegistryPaths`, `CommandLine_Extracted_Creds`,
-`CommandLine_HexStrings` and the four `*_b64decoded` — keep everything.
+Transforms that find several things join them with `|`. Many keep only the first few findings; the
+URL, registry path, credential, hex string and Base64 extractors keep everything.
 
 #### Auditd (`auditd`)
 
@@ -263,8 +258,8 @@ jq -r '[.[].matches[].Image_LOLBinMatch // empty] | unique | .[]' detected_event
 
 ### Memory usage
 
-Check **Sampled peak RSS** in the [summary](Usage.md#terminal). Sampling can miss
-short spikes. To reduce memory use, [filter the input](#filtering) or try these options.
+Check **Sampled peak RSS** in the [summary](Usage.md#terminal). To reduce memory use,
+[filter the input](#filtering) or try these options:
 
 | Option | Effect |
 |--------|--------|
@@ -281,18 +276,16 @@ timelines and packages.
 
 ### Automatic processing optimization
 
-Events go into SQLite databases, either one per input file (**per-file**) or one for all
-of them (**unified**). Per-file runs can process files in parallel and free each database
-when its file is done; a unified database lets [correlation rules](Usage.md#sigma-correlation-rules)
-span files.
+Events go into SQLite databases, either one per input file (**per-file**) or one for all of them
+(**unified**). Per-file runs can process files in parallel and free each database when its file is
+done; a unified database lets [correlation rules](Usage.md#sigma-correlation-rules) span files.
 
 ![Per-file: each file gets its own database, processed in parallel. Unified: every file goes into one database, where a correlation can link events from different files](pics/db-layouts.svg)
 
-Given several files, auto mode weighs them against free RAM and CPUs, then picks the layout
-and whether to run in parallel. In a container, free RAM and usable CPUs follow its cgroup v2
-limits ([memory budget](Internals.md#memory-budget)):
+Auto mode weighs the files against free RAM and CPUs ([or a container's limits](Internals.md#memory-budget)),
+then picks the layout and whether to run in parallel:
 
-```
+```text
 ╭─────────────────────────── Workload ──────────────────────────╮
 │ Files     4 (478.2 MB total, avg 119.6 MB)                    │
 │ System    33.3 GB RAM available, 10 CPUs                      │
@@ -302,91 +295,45 @@ limits ([memory budget](Internals.md#memory-budget)):
 ╰───────────────────────────────────────────────────────────────╯
 ```
 
-**Layout.** Auto mode uses a per-file database for one file. For several files,
-follow the decisions below.
+**Layout.** The first line that applies decides:
 
-```mermaid
-%%{init: {"flowchart": {"rankSpacing": 22, "nodeSpacing": 40}}}%%
-flowchart TD
-    A([Several files]) --> C{{"Correlation rules loaded?"}}
-    C -->|no| M{{"Under 2 GB free, or estimated<br/>footprint over 85% of free RAM?"}}
-    C -->|yes| U1[Unified]
-    M -->|no| S{{"10+ files averaging<br/>5 MB or less?"}}
-    M -->|yes| P1[Per-file]
-    S -->|no| L{{"Fewer than 5 files<br/>averaging 50 MB or more?"}}
-    S -->|yes| E{{"EVTX averaging more<br/>than 1,000 records?"}}
-    E -->|no| U2[Unified]
-    E -->|yes| P5[Per-file]
-    L -->|no| R{{"8 GB+ free and 3+ files?"}}
-    L -->|yes| P2[Per-file]
-    R -->|no| T{{"10+ files?"}}
-    R -->|yes| P3[Per-file]
-    T -->|no| P4[Per-file]
-    T -->|yes| U3[Unified]
+| Input | Layout |
+|-------|--------|
+| One file | Per-file |
+| Correlation rules are loaded | Unified |
+| Under 2 GB of free RAM, or databases estimated at over 85% of it | Per-file |
+| 10 files or more, averaging 5 MB or less | Unified, but per-file for EVTX averaging over 1,000 records |
+| Fewer than 5 files, averaging 50 MB or more | Per-file |
+| 3 files or more, with 8 GB of free RAM | Per-file |
+| 10 files or more | Unified |
+| Anything else | Per-file |
 
-    classDef unified fill:#e8f1fb,stroke:#3b82c4,color:#123
-    classDef perfile fill:#eef7ee,stroke:#3f9a4b,color:#123
-    class U1,U2,U3 unified
-    class P1,P2,P3,P4,P5 perfile
-```
+A database in memory is estimated at 3.5 to 5 times the size of its logs, or 2 to 2.5 times for
+EVTX files averaging 100 MB or more.
 
-- **Footprint.** An in-memory database counts as 3.5 to 5 times the size of its logs, and
-  as 2 to 2.5 times for uncompressed EVTX files averaging 100 MB or more, whose records are
-  bulkier than the rows they become.
-- **Small EVTX files.** Windows allocates a log ahead of its records, so record counts come
-  from the chunk headers, not the size. Small files holding many records go per-file, to
-  spread over the workers.
-- **Correlations** take precedence over `--executor process` and `--parallel-workers`
-  when auto mode chooses how to process the files.
+**Parallelism** applies to per-file runs. Several files, or one EVTX file in slices, run in
+parallel unless less than 1 GB is free, CPU and memory do not allow two workers, or the largest
+piece would take over 60% of the RAM a run may use.
 
-**Parallelism** applies to per-file runs only:
+**Slices.** Workers can share a large EVTX file, even when it is the only input. Each slice has its
+own database and ends at about 65,536 records or the slice size, whichever comes first. The
+detections still list each rule once per file.
+[Some rulesets and outputs](Internals.md#slices-of-large-evtx-files) need whole files, and
+`--no-parallel` reads every file whole.
 
-```mermaid
-flowchart LR
-    A([Per-file run of several files,<br/>or of one EVTX file in slices]) --> B{{"Under 1 GB free?"}}
-    B -->|no| W{{"2+ workers affordable?"}}
-    W -->|yes| L{{"Largest file's or slice's estimate<br/>over 60% of usable RAM?"}}
-    L -->|no| Y[Parallel]
-    B -->|yes| N[One file at a time]
-    W -->|no| N
-    L -->|yes| N
-
-    classDef yes fill:#eef7ee,stroke:#3f9a4b,color:#123
-    classDef no fill:#fbeaea,stroke:#c0443c,color:#321
-    class Y yes
-    class N no
-```
-
-**Slices.** Workers can share a large EVTX file, even when it is the only input. Each
-slice has its own database and ends at about 65,536 records or the chosen size, whichever
-comes first. More workers use [more memory](#memory-usage).
-
-- The detections still list each rule once per file. Row IDs stay unique and increasing,
-  but are no longer consecutive.
-- Slicing happens when the ruleset and outputs allow it
-  ([Internals → Slices](Internals.md#slices-of-large-evtx-files)), and `--no-parallel`
-  reads every file whole.
-- The checks above read what the workers are handed, slices included: with 3 GB free, a
-  2 GB log is too big for a worker whole, and its slices are not.
-
-**The slice size** follows the input and the machine. `--slice-size auto`, the default,
-cuts at 128 MiB and halves that, down to 16 MiB, when the EVTX input holds less than one
-slice per CPU core, or when the machine has under about 1 GiB of RAM per core. A Sysmon log
-of 157 MiB read on ten cores is cut into ten slices rather than three, and takes about a
-third less time for about twice the CPU time and memory. Give a number of MiB to set the size yourself:
+**Slice size.** `--slice-size auto`, the default, cuts at 128 MiB, and at less (down to 16 MiB)
+when the input holds under one slice per CPU core or the machine has under about 1 GiB of RAM per
+core. Smaller slices spread a small input over more cores: a 157 MiB Sysmon log cut into ten
+slices rather than three took a third less time, for about twice the CPU time and memory.
 
 ```shell
 python3 zircolite.py --events Security.evtx --slice-size 128   # the size of large inputs, on any machine
 python3 zircolite.py --events logs/ --slice-size 64            # smaller databases, less memory per worker
 ```
 
-Where the cut falls can change a row ID, and the type of a column that holds numbers in
-some events and text in others. To repeat a run exactly on another machine, pass the size
-it printed (`cut into 10 slices of up to 16 MiB`) or recorded in `--performance-json`
-(`settings.slice_size_mib`). When slicing applies, `--no-auto-mode` and `--executor thread`
-cut at 128 MiB unless `--slice-size` names another size (a single EVTX file under
-`--executor thread`, or `--no-auto-mode` without `--executor process`, is read whole), and
-`--parallel-workers` never moves the cut.
+Where the cut falls can change row IDs and the type of a column that mixes numbers and text. To
+repeat a run exactly on another machine, pass the size it printed (`cut into 10 slices of up to
+16 MiB`) or recorded in `--performance-json` (`settings.slice_size_mib`).
 
 **Overriding it:**
 
@@ -398,29 +345,21 @@ python3 zircolite.py --events logs/ --parallel-workers 8
 python3 zircolite.py --events logs/ --parallel-memory-limit 80
 ```
 
-`--parallel-workers` above 1 can enable parallelism in a per-file run. With
-`--no-auto-mode`, files stay separate unless you add `--unified-db` for
-[cross-file correlation](Usage.md#sigma-correlation-rules).
+With `--no-auto-mode`, files stay separate unless you add `--unified-db`, and slices are cut at
+128 MiB.
 
 ### Parallel processing
 
-`--executor auto` uses processes for at least two files or EVTX slices totalling 32 MiB
-or more when CPU and RAM allow two workers. Otherwise it uses threads, as does
-`--no-auto-mode`. Processes speed up large scans but each loads its own interpreter
-and ruleset. Budget 128 MB per process plus the estimated database size.
+`--executor auto` uses processes for at least two files or slices totalling 32 MiB or more when
+CPU and RAM allow two workers, and threads otherwise. Processes speed up large scans, but each
+loads its own interpreter and ruleset: budget 128 MB per process plus its database.
 
-`--executor process` requests per-file parallelism even when auto mode would combine
-files. Correlation rules in auto mode, `--no-parallel`, `--unified-db`, `--strict` and
-`--profile-rules` take precedence.
+`--executor process` requests per-file parallelism even when auto mode would combine files.
+Correlation rules in auto mode, `--no-parallel`, `--unified-db`, `--strict` and `--profile-rules`
+take precedence.
 
-The parallel path also:
-
-- **starts the largest files first**, so small ones fill the gaps at the end;
-- **waits when memory is tight**: above `--parallel-memory-limit` (85% by default), new files
-  wait until running ones finish;
-- **recalibrates** its memory estimate after the first file;
-- **writes results as each file completes**, except with `--csv`, whose header must cover
-  every file.
+The largest files start first, so small ones fill the gaps at the end. Above
+`--parallel-memory-limit` (85% by default), new files wait until running ones finish.
 
 ## Filtering
 
@@ -431,36 +370,30 @@ based on their **Channel** and **EventID**.
 
 ![The ruleset's channel and EventID pairs act as a sieve: matching events reach SQLite, the rest are dropped before insertion](pics/event-filter.svg)
 
-When rules load, each channel the ruleset names gets the set of EventIDs its rules can
-match. An event is dropped when no rule claims its channel, or when its EventID is outside
-that channel's set. An event with no usable Channel, or no usable EventID on a channel some
-rule claims, is **kept**. Zircolite reports the filter at load time and shows the counts in **Summary**:
+An event is dropped when no rule claims its channel, or when no rule on that channel can match its
+EventID. An event with no usable Channel or EventID is **kept**. Zircolite reports the filter at
+load time and its effect in the **Summary**:
 
-```
+```text
 Event filter enabled: 38 channels, 36 EventID-bounded (218 channel/eventID pairs)
 any EventID allowed on: Security, Windows PowerShell
 
 Log source   412,003 events filtered out (75.0% of events passed the filters)
 ```
 
-The second line names the channels where some rule accepts any EventID, so nothing is
-dropped there. The percentage is the share of events read that passed the event and time filters.
-
 The filter is off:
 
 - with `--no-event-filter`, `event_filter.enabled: false` (in `config/config.yaml`),
   `processing.event_filter_enabled: false` (in `--yaml-config`), `--package` or an all-events
-  timeline (the default scope of `--timeline`);
+  timeline;
 - for Sysmon for Linux and Auditd input, unless `event_filter.filter_all_sources` is set;
-- while a correlation plan is loaded (or a legacy correlation without a channel bound),
-  since absence conditions and observation windows need every event;
-- when a mapping, alias or active transform can rewrite Channel or EventID (the log says
-  which), because the filter reads the raw values before they run;
-- when the ruleset yields no usable Channel or EventID bound.
+- while a correlation rule is loaded, since it may need events no other rule claims;
+- when a mapping, alias or active transform can rewrite Channel or EventID (the log says which),
+  because the filter reads the raw values;
+- when the ruleset names no usable Channel or EventID.
 
-The filter reads Channel and EventID from the raw event through configurable paths, so
-pre-flattened and ECS logs work as well as EVTX. `config/config.yaml` ships seven channel
-paths and ten EventID paths:
+Configurable paths say where to read Channel and EventID, so pre-flattened and ECS logs work as
+well as EVTX:
 
 ```yaml
 event_filter:
@@ -507,13 +440,12 @@ When using both, `--after` must be earlier than `--before`.
 python3 zircolite.py --events logs/ -A 2021-06-02T22:40:00 -B 2021-06-02T23:00:00
 ```
 
-The filter reads the [timestamp column](Usage.md#timestamp-detection) chosen for the run.
-It accepts event times with a trailing `Z`, a UTC offset or a space instead of `T`, and
-Unix time in seconds or milliseconds.
+The filter reads the [timestamp column](Usage.md#timestamp-detection) chosen for the run: ISO 8601
+with a `Z`, a UTC offset or a space instead of `T`, or Unix time in seconds or milliseconds. If
+the column is missing, Zircolite can try another timestamp even when you set `--timefield`.
 
-If the column is missing, Zircolite can try another timestamp even when you set
-`--timefield`. **The time filter keeps events with no readable timestamp.**
-`--db-input` skips ingestion and ignores both bounds.
+> [!IMPORTANT]
+> Events with no readable timestamp are kept. `--db-input` ignores both bounds.
 
 ### Rule selection
 
@@ -536,27 +468,19 @@ python3 zircolite.py --events logs/ --rule-status stable test \
     --exclude-tag detection.threat-hunting --min-level high
 ```
 
-- Selection runs as the rules load. Rules with identical SQL run once, under the title of
-  the highest-level one, and selection applies before that merge: leaving one rule out
-  leaves the others with the same SQL running under their own titles. A rule left out does
-  not widen the [event filter](#early-event-filtering).
-- A correlation is selected on its own status, tags and level. Its plan carries the
-  conditions of the rules it refers to, so leaving those out does not change its alerts.
-- An all-events timeline can still list the source records when selection removes every
-  loaded rule. Other runs stop with exit code 1 and name the options used. A
-  tag that no loaded rule carries is reported, and an empty tag or `-R` filter is refused.
-- `--save-ruleset` writes every converted rule; status and tags stay in the file, so the
-  selection applies again when it is loaded. `--test-rules` runs only the selected rules.
+- Rules with identical SQL run once, under the title of the highest-level one. Selection applies
+  first, so leaving one out keeps the others.
+- A correlation is selected on its own status, tags and level. Leaving out the rules it refers to
+  does not change its alerts.
+- When selection removes every rule, the run stops with exit code `1`, unless it writes an
+  all-events timeline. A tag that no loaded rule carries is reported.
+- `--save-ruleset` writes every converted rule, selected or not. `--test-rules` runs only the
+  selected ones.
 
-`--limit N` is not selection: every rule runs, and the output of one matching more than N
-events (alerts, for a correlation) is dropped, counted per database: per file in per-file
-runs, corpus-wide in unified ones. A rule over the limit stops at match N + 1 (at unique
-match N + 1 for a rule of several statements, deduplicated by `row_id`); a correlation
-still builds its temporary tables and diagnostics over the full database, then stops
-reading alerts at N + 1. `--limit` also keeps large EVTX files
-[whole](#automatic-processing-optimization).
-[`--profile-rules`](Usage.md#rule-performance-profiling) shows which rules are slow on your
-data.
+`--limit N` is not selection: every rule runs, and the output of one matching more than N events
+(alerts, for a correlation) is dropped. It counts per database: per file in per-file runs, over all
+files in unified ones. It also keeps large EVTX files [whole](#automatic-processing-optimization).
+[`--profile-rules`](Usage.md#rule-performance-profiling) shows which rules are slow on your data.
 
 ## Templating and formatting
 
@@ -569,10 +493,9 @@ python3 zircolite.py --events sample.evtx --timesketch
 python3 zircolite.py --events sample.evtx --navigator-output
 ```
 
-Pair one `--templateOutput` with each `--template` to write several at once. The shortcuts
-write `timesketch-<RAND>.jsonl` and `navigator-<RAND>.json` (or the name given to
-`--navigator-output`), so repeated exports never overwrite each other. Like `-c` and `-r`, they prefer a template of that name
-in the working directory's `templates/`.
+Pair one `--templateOutput` with each `--template` to write several at once. The shortcuts write
+`timesketch-<RAND>.jsonl` and `navigator-<RAND>.json`, so repeated exports never overwrite each
+other.
 
 ### Importing a Zircolite timeline into Timesketch
 
@@ -589,16 +512,13 @@ python3 zircolite.py -e logs/ --timeline case.csv \
 | `case.csv` | Every ingested record and correlation alert. An event two rules matched is one row, with `MatchCount` 2 | In Timesketch's header mapping, choose `Timestamp` for `datetime`, `EventTitle` for `message`, and the constant `Event time` for `timestamp_desc` |
 | `detections.jsonl` | One row per rule match or correlation alert. An event two rules matched is two rows | Nothing to map: the template takes `message` from the rule title and `datetime` from the `--timefield` value, and sets `timestamp_desc` to `Event time` |
 
-- Timesketch needs an ISO 8601 event time. The timeline puts the rows whose time does not
-  parse last and reports their count: review them before importing. For the template, name
-  an ISO 8601 field with `--timefield`.
-- `--timeline-scope` and `--timezone` shape the timeline file only. Templates receive the
-  rule results and their matches.
-- The template keeps a source field that shares a name with Timesketch or rule metadata
-  under a `source_` prefix: `message` is the rule title and `source_message` the original
-  log message. A source `timestamp` is kept the same way.
-- To compare Windows records across runs, use the host, channel, record ID and time: a
-  template's `row_id` is local to its working database.
+- Timesketch needs an ISO 8601 event time. The timeline puts the rows whose time does not parse
+  last and reports their count: review them before importing. For the template, name an ISO 8601
+  field with `--timefield`.
+- `--timeline-scope` and `--timezone` shape the timeline file only.
+- The template keeps a source field that shares a name with Timesketch or rule metadata under a
+  `source_` prefix: `message` is the rule title and `source_message` the original log message.
+- To compare Windows records across runs, use the host, channel, record ID and time, not `row_id`.
 
 ### Available templates
 
@@ -649,30 +569,25 @@ value_maps:
 ```
 
 - **Layouts.** An event takes the first layout whose `when` fields all hold one of the values
-  listed, compared as text and ignoring case. `Details` then lists the layout's `show` fields
-  the event carries, in that order, and `ExtraFields` every other field, in name order. An
-  event no layout matches lists all its fields in `Details`. The shipped layouts cover Sysmon
-  on Windows and Linux, the common Security, System and PowerShell events, Defender
-  detections, BITS jobs, remote desktop sessions, and auditd's SYSCALL, EXECVE and account
-  records. Each shipped layout sets a `title`, which supplies `EventTitle` for an
-  [all-events timeline](Usage.md#all-events-timeline).
-- **Skip list.** Fields that describe the log rather than the activity, omitted from
-  `ExtraFields` and from `Details` when no layout matches (a field explicitly named in a
-  matching layout's `show` list still appears in `Details`). A field another column of the
-  profile shows is left out the same way, and any field whose value is empty is omitted
-  from both columns.
-- **Value maps.** After a mapped value, `Details` and `ExtraFields` add its meaning in
-  brackets: `LogonType: 3 (Network)`, `Status: 0xc000006a (wrong password)`. The value itself
-  never changes, and rules always see it as logged. Quote a value YAML would read otherwise:
-  `0x18` unquoted is the number 24, and `no` is `false`.
+  listed, compared as text and ignoring case. `Details` lists the layout's `show` fields the event
+  carries, in that order, and `ExtraFields` the others by name. Without a layout, `Details` lists
+  every field. `title` supplies `EventTitle` for an [all-events timeline](Usage.md#all-events-timeline).
+- **Shipped layouts** cover Sysmon on Windows and Linux, the common Security, System and PowerShell
+  events, Defender detections, BITS jobs, remote desktop sessions, and auditd's SYSCALL, EXECVE and
+  account records.
+- **Skip list.** Fields that describe the log rather than the activity. A layout's `show` list wins
+  over it. Empty fields, and those another column shows, are left out too.
+- **Value maps.** After a mapped value, both columns add its meaning in brackets:
+  `LogonType: 3 (Network)`. The value itself never changes, and rules always see it as logged.
+  Quote a value YAML would read otherwise: `0x18` unquoted is the number 24, and `no` is `false`.
+
 - **Errors.** A wrong key stops the run before any log is read, and the message names it, as
   in `details.layouts[3].show must be a non-empty list`.
 
 ## Other tools
 
-The repository's own scripts, for the SigmaHQ regression suite and the
-[benchmarks](Benchmark.md), are documented in
-[`tools/README.md`](https://github.com/wagga40/Zircolite/tree/master/tools).
+[`tools/README.md`](https://github.com/wagga40/Zircolite/tree/master/tools) documents the
+repository's own scripts, for the SigmaHQ regression suite and the [benchmarks](Benchmark.md).
 
 Zircolite also runs inside:
 
