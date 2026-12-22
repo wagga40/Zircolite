@@ -135,12 +135,14 @@ Python one without LibYAML) and passed to `SigmaCollection.from_dicts`, so every
 merges before filters and cross-file references resolve.
 
 **Analysis cache.** Normalising, scanning and planning the prefilter for each statement
-share one lexing pass. The command line keeps the results in the user's cache directory
+share one lexing pass. SQLite then compiles each plan once, against an empty table with every
+column it names, so that no worker has to. The command line keeps the results in the user's
+cache directory
 (`~/Library/Caches/Zircolite`, `%LOCALAPPDATA%\Zircolite\Cache` or
 `$XDG_CACHE_HOME/zircolite`):
-- one file per selection of statements, keyed by the statements, the Python version and a
-  SHA-256 of the analysing modules (`sqlscan.py`, `prefilter.py`, `analysis_cache.py`), with
-  a payload SHA-256 checksum. PyInstaller builds bake that source digest into
+- one file per selection of statements, keyed by the statements, the Python version, the
+  SQLite build (source ID and compile options) and a SHA-256 of the analysing modules
+  (`sqlscan.py`, `prefilter.py`, `analysis_cache.py`), with a payload SHA-256 checksum. PyInstaller builds bake that source digest into
   `_internal/analysis-fingerprint`, so frozen binaries produce the same portable key across
   install paths, timestamps and code signatures;
 - the eight newest files are kept in the user's cache directory, and a new selection reuses
@@ -257,8 +259,8 @@ detections are identical with the filter on or off.
 - A process keeps what a database taught it about the statements for the next one, since a
   worker meets the same rules on every file or slice:
   - the compile check of a statement, reused wherever the table has every column the
-    statement names and only `BINARY` or `NOCASE` collations. A check that failed is made
-    again;
+    statement names and only `BINARY` or `NOCASE` collations. The analysis cache supplies it
+    for the first database too. A check that failed is made again;
   - the bounds of the last database's plans, with the literals and fields they need, for each
     combination of text and non-text equality columns;
   - each field's automaton or matcher, for as long as the next database asks for the same

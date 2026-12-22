@@ -9,9 +9,9 @@ import re
 import sqlite3
 import sys
 from collections import Counter, OrderedDict, defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import closing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from typing import Any, NamedTuple
 
@@ -477,6 +477,9 @@ class LiteralPlan:
     expression: Any
     # SQLite rejects a LIKE pattern past SQLITE_LIMIT_LIKE_PATTERN_LENGTH.
     max_literal_bytes: int = 0
+    # SQLite compiled the statement for a table with every column it names.
+    # Known only from ``check_compiling``; False says nothing.
+    compiles: bool = field(default=False, compare=False)
 
 
 def _parse_literal_plan(sql, tokenize=None):
@@ -571,18 +574,73 @@ def _plan_for(sql, *, tokenize=None):
 def plan_to_json(plan: "LiteralPlan", text: str) -> list[Any]:
     """``plan`` as JSON, its SQL omitted when it is ``text`` itself."""
     return [None if plan.sql == text else plan.sql, plan.where_start,
-            _expression_to_json(plan.expression), plan.max_literal_bytes]
+            _expression_to_json(plan.expression), plan.max_literal_bytes, plan.compiles]
 
 
 def plan_from_json(data: Any, text: str) -> "LiteralPlan":
     """The inverse of ``plan_to_json``, refusing anything it would not write."""
-    sql, where_start, expression, longest = data
+    sql, where_start, expression, longest, compiles = data
     sql = text if sql is None else sql
     if not isinstance(sql, str) or type(where_start) is not int or type(longest) is not int:
         raise ValueError("bad plan")
+    if type(compiles) is not bool:
+        raise ValueError("bad compile check")
     if not 0 <= where_start <= len(sql):
         raise ValueError("bad plan offset")
-    return LiteralPlan(sql, where_start, _expression_from_json(expression), longest)
+    return LiteralPlan(sql, where_start, _expression_from_json(expression), longest, compiles)
+
+
+def _compile_check(plan: "LiteralPlan") -> str:
+    """The statement that compiles ``plan``'s WHERE clause and runs nothing."""
+    # Result columns cannot fail where the WHERE clause succeeds, and
+    # compiling SELECT * costs one opcode per column of a wide table.
+    return "EXPLAIN SELECT 1 FROM logs WHERE" + plan.sql[plan.where_start:]  # noqa: S608 -- the rule's own WHERE clause
+
+
+# Half of SQLite's default limit of 2,000 columns in a table.
+_CHECKED_COLUMNS = 1000
+
+
+def check_compiling(texts: Iterable[str]) -> None:
+    """Compile the plans of these normalized statements, and mark those SQLite accepts.
+
+    Each is compiled against a table holding every column it names, which is
+    what ``_runnable_plan`` asks of a database before trusting the answer.
+    Compiling thousands of statements takes a worker a tenth of a second, so
+    the answer is worth keeping with the plan.
+    """
+    batch: list[tuple[str, LiteralPlan]] = []
+    columns: set[str] = set()
+    for text in texts:
+        plan = _plan_for(text)
+        if plan is None or plan.compiles:
+            continue
+        named = _folded_columns(plan.sql)
+        if batch and len(columns | named) > _CHECKED_COLUMNS:
+            _mark_compiling(batch, columns)
+            batch, columns = [], set()
+        batch.append((text, plan))
+        columns |= named
+    if batch:
+        _mark_compiling(batch, columns)
+
+
+def _mark_compiling(batch: list[tuple[str, "LiteralPlan"]], columns: set[str]) -> None:
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as connection:
+        connection.create_function("regexp", 2, lambda pattern, value: 0)
+        names = [name.replace('"', '""') for name in sorted(columns - {"row_id"})]
+        declared = "".join(f', "{name}" TEXT COLLATE NOCASE' for name in names)
+        try:
+            connection.execute(f"CREATE TABLE logs(row_id INTEGER PRIMARY KEY{declared})")
+        except sqlite3.Error:
+            # The database that needs these answers will ask SQLite itself.
+            return
+        for text, plan in batch:
+            try:
+                connection.execute(_compile_check(plan)).close()
+            except sqlite3.Error:
+                continue
+            _PLANS[text] = replace(plan, compiles=True)
 
 
 def _expression_to_json(expression: Any) -> Any:
@@ -1288,11 +1346,12 @@ class LiteralPrefilter:
         deep to prepare is retried by the rule loop as ``rebalance_sql(text)``,
         so index that form: it is the SQL the loop will pass to rewrite().
 
-        ``comparable`` says a check passed on another database can stand for one
-        here. A check that failed is always made again.
+        ``comparable`` says a check passed on another database, or on the table
+        ``check_compiling`` makes, can stand for one here. A check that failed
+        is always made again.
         """
         if comparable:
-            if plan.sql in _COMPILED_AS_IS:
+            if plan.compiles or plan.sql in _COMPILED_AS_IS:
                 return plan
             if (compiled := _COMPILED.get(plan.sql)) is not None:
                 return compiled
@@ -1317,12 +1376,10 @@ class LiteralPrefilter:
         return runnable
 
     def _explain(self, plan):
-        # Result columns cannot fail where the WHERE clause succeeds, and
-        # compiling SELECT * costs one opcode per column of a wide table.
         # execute() has already prepared the statement, which is where every
         # error is raised. Reading the opcode listing would cost one GIL
         # round trip per row, and parallel workers convoy on that.
-        self.connection.execute("EXPLAIN SELECT 1 FROM logs WHERE" + plan.sql[plan.where_start:]).close()  # noqa: S608 -- the rule's own WHERE clause
+        self.connection.execute(_compile_check(plan)).close()
 
     def _rows_within_bounds(self, sql):
         """Rows the statement's Channel/EventID bounds select, per the census.

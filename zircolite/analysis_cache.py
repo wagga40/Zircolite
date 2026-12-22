@@ -2,10 +2,11 @@
 
 Normalising, planning and scanning thousands of rules costs seconds,
 which every process worker would pay again. All three are pure
-functions of the statement text and of this package's own analysis code, so a
-run reloads them from the user's cache directory instead. The file is JSON and
-is validated field by field: a damaged or foreign file is ignored and the
-analysis recomputed, never trusted in part.
+functions of the statement text and of this package's own analysis code, and
+whether SQLite compiles the result depends on its build alone. So a run reloads
+them from the user's cache directory instead. The file is JSON and is validated
+field by field: a damaged or foreign file is ignored and the analysis
+recomputed, never trusted in part.
 
 Only the command line enables the cache; a library caller computes everything
 in memory. Process workers inherit the directory through
@@ -16,9 +17,11 @@ import hashlib
 import json
 import logging
 import os
+import sqlite3
 import sys
 import tempfile
 from collections.abc import Iterable, Iterator
+from contextlib import closing
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -28,7 +31,7 @@ from ._json import JSONEncodeError, dumps, loads
 from .prefilter import rule_queries
 from .sqlscan import QueryScan
 
-FORMAT = 5
+FORMAT = 6
 ENV_DIRECTORY = "ZIRCOLITE_ANALYSIS_CACHE"
 FINGERPRINT_FILENAME = "analysis-fingerprint"
 _HEX_DIGITS = frozenset("0123456789abcdef")
@@ -87,6 +90,15 @@ def _bundled_source_digest() -> str | None:
     return None
 
 
+@cache
+def _sqlite_build() -> bytes:
+    """The SQLite this process runs, down to the limits it was compiled with."""
+    with closing(sqlite3.connect(":memory:")) as connection:
+        options = sorted(name for (name,) in connection.execute("PRAGMA compile_options"))
+        source = connection.execute("SELECT sqlite_source_id()").fetchone()[0]
+    return "\n".join((source, *options)).encode()
+
+
 def _code_fingerprint() -> bytes:
     """Changes whenever the code that produced a cached answer may have."""
     digest = hashlib.sha256()
@@ -101,6 +113,7 @@ def _code_fingerprint() -> bytes:
             stat = Path(sys.executable).stat()
             digest.update(f"{sys.executable}:{stat.st_size}:{stat.st_mtime_ns}".encode())
     digest.update(f"{sys.version_info[0]}.{sys.version_info[1]}".encode())
+    digest.update(_sqlite_build())
     return digest.digest()
 
 
@@ -305,6 +318,7 @@ def _analyse(queries: tuple[str, ...]) -> None:
         if plan is not None and plan.sql != text:
             sqlscan.scan_query(plan.sql, tokenize=spans)
         spans.cache_clear()
+    prefilter.check_compiling(sqlscan._NORMALIZED[query] for query in dict.fromkeys(queries))
 
 
 def _scan_entry(scan: QueryScan) -> list[Any]:
