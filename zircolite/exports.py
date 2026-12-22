@@ -147,14 +147,17 @@ def _sarif_result_prefix(result: dict[str, Any]) -> bytes:
 
 
 def export_sarif_results(result: dict[str, Any], *, presorted: bool = False) -> Iterator[bytes]:
-    """Newline-delimited SARIF ``results`` entries for one rule's matches."""
+    """Newline-delimited SARIF ``results`` entries for one rule's matches.
+
+    When ``presorted`` is true, the caller guarantees non-correlation match
+    dicts already have sorted keys and flat scalar values.
+    """
     prefix = None
     row_presorted = presorted and result.get("result_type") != "correlation"
     for match in result.get("matches", ()):
         if prefix is None:
             prefix = _sarif_result_prefix(result)
-        match_presorted = row_presorted and not any(isinstance(value, _NESTED) for value in match.values())
-        yield prefix + export_json(match, presorted=match_presorted) + b"}\n"
+        yield prefix + export_json(match, presorted=row_presorted) + b"}\n"
 
 
 def export_sarif(results: Iterable[dict[str, Any]]) -> Iterator[bytes]:
@@ -180,7 +183,11 @@ def export_rows(
     *,
     presorted: bool = False,
 ) -> Iterator[bytes]:
-    """The lines ``kind`` prints for ``results``, one per match."""
+    """The lines ``kind`` prints for ``results``, one per match.
+
+    When ``presorted`` is true, the caller guarantees non-correlation match
+    dicts already have sorted keys and flat scalar values.
+    """
     flatten = kind in _FLAT_EXPORTS
     for result in results:
         prefix = None
@@ -189,10 +196,9 @@ def export_rows(
             if prefix is None:
                 prefix = _metadata(kind, result)
             row = timesketch_event_fields(match) if kind == "timesketch" else match
-            has_nested = (flatten or row_presorted) and any(isinstance(value, _NESTED) for value in row.values())
-            if flatten and has_nested:
+            if flatten and not row_presorted and any(isinstance(value, _NESTED) for value in row.values()):
                 row = {key: flat_json(value) for key, value in row.items()}
-            match_presorted = row_presorted and not has_nested and row is match
+            match_presorted = row_presorted and row is match
             # Keep the original ordering of repeated keys in the other shipped templates.
             fields = b"," + export_json(row, presorted=match_presorted)[1:] if row else b"}"
             if kind == "zinc":
@@ -350,6 +356,11 @@ class ExportSpool:
     time_field: str
 
     def open_part(self, *, presorted: bool = False) -> "ExportPart":
+        """Open a part writer.
+
+        When ``presorted`` is true, the caller guarantees non-correlation match
+        dicts already have sorted keys and flat scalar values.
+        """
         return ExportPart(self, presorted=presorted)
 
 
@@ -405,18 +416,17 @@ class ExportPart:
                     for kind in kinds
                 }
             row_count += 1
-            has_nested = (needs_flat or row_presorted) and any(
+            has_nested = needs_flat and not row_presorted and any(
                 isinstance(value, _NESTED) for value in match.values()
             )
-            match_presorted = row_presorted and not has_nested
-            raw_bytes = export_json(match, presorted=match_presorted) if needs_raw else b""
+            raw_bytes = export_json(match, presorted=row_presorted) if needs_raw else b""
             flat_bytes = b""
             if needs_flat:
                 if has_nested:
                     flat_bytes = export_json({key: flat_json(value) for key, value in match.items()})
                 else:
                     if not needs_raw:
-                        raw_bytes = export_json(match, presorted=match_presorted)
+                        raw_bytes = export_json(match, presorted=row_presorted)
                     flat_bytes = raw_bytes
 
             raw_fields: bytes | None = None

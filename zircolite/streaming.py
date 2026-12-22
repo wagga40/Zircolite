@@ -103,6 +103,12 @@ _XML_WRAPPER_TAG = "ZircoliteXmlDocument"
 _XML_PROLOG_LIMIT = 1 << 20
 _XML_READ_SIZE = 64 * 1024
 _JSONL_CHUNK_BYTES = 128 * 1024
+# Probe window for adaptive EVTX struct early filtering: two-pass filtering
+# (typed struct decode + full decode on kept events) only beats single-pass
+# full decode once enough records are dropped; below ~35% drops we disable the
+# struct pre-filter for the rest of the file/slice.
+_EVTX_FILTER_PROBE_RECORDS = 256
+_EVTX_FILTER_MIN_DROPS = 90  # ~35% of _EVTX_FILTER_PROBE_RECORDS
 
 # Once libxml2's recovering parser has met one error, it stops expanding entity
 # references for the rest of the document, so a single malformed record would
@@ -1725,6 +1731,8 @@ class StreamingEventProcessor:
             use_evtx_struct_filter = filter_active and self._evtx_struct_filter_eligible
             evtx_early_filter = self._evtx_early_filter_allows
             should_process = self._should_process_event  # Local reference for speed
+            probe_remaining = _EVTX_FILTER_PROBE_RECORDS if use_evtx_struct_filter else 0
+            probe_dropped = 0
             # Row IDs past a slice's bound would repeat the next slice's.
             bound = None
             if isinstance(evtx_file, EvtxSlice):
@@ -1751,6 +1759,12 @@ class StreamingEventProcessor:
                         raise ValueError("EVTX record contains no event data")
                     if use_evtx_struct_filter:
                         allowed = evtx_early_filter(raw_data)
+                        if probe_remaining:
+                            probe_remaining -= 1
+                            if allowed is False:
+                                probe_dropped += 1
+                            if probe_remaining == 0 and probe_dropped < _EVTX_FILTER_MIN_DROPS:
+                                use_evtx_struct_filter = False
                         if allowed is False:
                             continue
                         event_dict = json_loads(raw_data)

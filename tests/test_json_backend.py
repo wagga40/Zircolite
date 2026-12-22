@@ -264,16 +264,12 @@ def test_export_presorted_matches_sorted_across_flat_correlation_and_timesketch(
         "title": "TS", "id": "id-ts", "description": "d", "rule_level": "medium",
         "matches": [{"Alpha": 1, "EventID": 4688, "SystemTime": "2026-01-01T00:00:00Z", "zeta": "ok"}],
     }
-    nested_non_corr = {
-        "title": "N", "id": "id-n", "description": "d", "rule_level": "low",
-        "matches": [{"a": 1, "nested": {"z": 1, "a": 2}, "z": [3, {"y": 1, "b": 2}]}],
-    }
     corr_result = {
         "title": "C", "id": "id-2", "description": "d", "rule_level": "high",
         "result_type": "correlation",
         "matches": [{"result_type": "correlation", "group_keys": {"z": 1, "a": 2}, "evidence": [{"z": 1, "a": 2}]}],
     }
-    dataset = (presorted_flat, presorted_ts_flat, nested_non_corr, corr_result)
+    dataset = (presorted_flat, presorted_ts_flat, corr_result)
     all_row_kinds = ("ndjson", "splunk", "splunk-id", "elk", "zinc", "timesketch")
     for kind in all_row_kinds:
         assert b"".join(
@@ -285,6 +281,15 @@ def test_export_presorted_matches_sorted_across_flat_correlation_and_timesketch(
         assert b"".join(export_sarif_results(res, presorted=True)) == b"".join(
             export_sarif_results(res, presorted=False)
         )
+
+    # Default presorted=False still flattens and sorts nested non-correlation rows
+    nested_non_corr = {
+        "title": "N", "id": "id-n", "description": "d", "rule_level": "low",
+        "matches": [{"a": 1, "nested": {"z": 1, "a": 2}, "z": [3, {"y": 1, "b": 2}]}],
+    }
+    assert b'"nested":{"a":2,"z":1}' in b"".join(export_rows("ndjson", [nested_non_corr], "SystemTime"))
+    assert b'"nested":"{\\"z\\":1,\\"a\\":2}"' in b"".join(export_rows("elk", [nested_non_corr], "SystemTime"))
+    assert b'"nested":{"a":2,"z":1}' in b"".join(export_sarif_results(nested_non_corr))
 
     # Multi-kind spool with presorted=True matches single-kind unsorted exports byte-for-byte
     multi_dir = tmp_path / "multi"
@@ -304,6 +309,58 @@ def test_export_presorted_matches_sorted_across_flat_correlation_and_timesketch(
             )
             if kind == "sarif"
             else b"".join(export_rows(kind, dataset, "SystemTime", presorted=False))
+        )
+        assert actual == expected
+
+
+def test_export_presorted_does_not_scan_values_for_non_correlation_rows(tmp_path):
+    from pathlib import Path
+
+    from zircolite.exports import ExportSpool, export_rows, export_sarif_results
+
+    class _NoValueScanDict(dict):
+        def values(self):
+            raise AssertionError("presorted=True must not scan row values on non-correlation rows")
+
+    flat_row = _NoValueScanDict([
+        ("Alpha", 1),
+        ("EventID", 4688),
+        ("SystemTime", "2026-01-01T00:00:00Z"),
+        ("zeta", "ok"),
+    ])
+    plain_row = dict(flat_row)
+    res_no_scan = {
+        "title": "R", "id": "id-1", "description": "d", "rule_level": "high",
+        "matches": [flat_row],
+    }
+    res_plain = {
+        "title": "R", "id": "id-1", "description": "d", "rule_level": "high",
+        "matches": [plain_row],
+    }
+    all_row_kinds = ("ndjson", "splunk", "splunk-id", "elk", "zinc", "timesketch")
+    for kind in all_row_kinds:
+        assert b"".join(
+            export_rows(kind, [res_no_scan], "SystemTime", presorted=True)
+        ) == b"".join(
+            export_rows(kind, [res_plain], "SystemTime", presorted=False)
+        )
+    assert b"".join(export_sarif_results(res_no_scan, presorted=True)) == b"".join(
+        export_sarif_results(res_plain, presorted=False)
+    )
+
+    multi_dir = tmp_path / "multi-noscan"
+    multi_dir.mkdir()
+    all_kinds = (*all_row_kinds, "sarif")
+    spool = ExportSpool(directory=str(multi_dir), kinds=all_kinds, time_field="SystemTime")
+    part = spool.open_part(presorted=True)
+    part.sink(res_no_scan)
+    rec = part.finish()
+    for kind in all_kinds:
+        actual = Path(rec.files[kind]).read_bytes()
+        expected = (
+            b"".join(export_sarif_results(res_plain, presorted=False))
+            if kind == "sarif"
+            else b"".join(export_rows(kind, [res_plain], "SystemTime", presorted=False))
         )
         assert actual == expected
 
@@ -645,3 +702,134 @@ def test_evtx_struct_early_filter_validation_fallback_and_text_only_parity(monke
         '{"Event":{"System":{"Channel":"Microsoft-Windows-Sysmon/Operational","EventID":{"#text":"1"}}}}'
     ) is True
     assert proc_text.events_filtered_count == 1
+
+
+def test_evtx_struct_early_filter_disables_after_probe_on_low_drop_rate(monkeypatch, tmp_path):
+    import zircolite.streaming as zstream
+    from zircolite.config import ProcessingConfig
+    from zircolite.event_filter import EventFilter
+    from zircolite.streaming import StreamingEventProcessor
+
+    probe = zstream._EVTX_FILTER_PROBE_RECORDS
+    keep_rec = '{"Event":{"System":{"Channel":"Microsoft-Windows-Sysmon/Operational","EventID":1},"EventData":{"Image":"keep.exe"}}}'
+    drop_rec = '{"Event":{"System":{"Channel":"Application","EventID":1},"EventData":{"Image":"drop.exe"}}}'
+    # 5% drop rate in probe window (well below cutoff) + dropped records after probe window
+    records = []
+    expected_dropped_in_probe = 0
+    expected_dropped_after = 0
+    for i in range(probe + 200):
+        if i % 20 == 0:
+            records.append({"data": drop_rec})
+            if i < probe:
+                expected_dropped_in_probe += 1
+            else:
+                expected_dropped_after += 1
+        else:
+            records.append({"data": keep_rec})
+
+    class FakeParser:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        def records_json(self):
+            return iter(records)
+
+    struct_calls = 0
+    loads_calls = 0
+    real_decode = zstream.decode_evtx_filter
+    real_loads = zstream.loads
+
+    def spy_decode(raw):
+        nonlocal struct_calls
+        struct_calls += 1
+        return real_decode(raw)
+
+    def spy_loads(raw):
+        nonlocal loads_calls
+        loads_calls += 1
+        return real_loads(raw)
+
+    monkeypatch.setattr(zstream, "decode_evtx_filter", spy_decode)
+    monkeypatch.setattr(zstream, "loads", spy_loads)
+    monkeypatch.setattr(zstream, "PyEvtxParser", FakeParser, raising=False)
+
+    ev_filter = EventFilter([{
+        "title": "Sysmon Process Create",
+        "channel": ["Microsoft-Windows-Sysmon/Operational"],
+        "rule": ["SELECT * FROM logs WHERE Channel = 'Microsoft-Windows-Sysmon/Operational' AND EventID = 1"],
+    }])
+    proc = StreamingEventProcessor(
+        config_file="config/config.yaml",
+        args_config=None,
+        processing_config=ProcessingConfig(),
+        event_filter=ev_filter,
+    )
+    out = list(proc.stream_evtx_events(str(tmp_path / "low_drop.evtx")))
+    total_dropped = expected_dropped_in_probe + expected_dropped_after
+    assert len(out) == len(records) - total_dropped
+    assert proc.events_filtered_count == total_dropped
+    # Struct pre-filter ran only during the probe window, then turned off for the rest of the file
+    assert struct_calls == probe
+    # Dropped records during probe skipped full loads; all post-probe records ran single-pass full loads
+    assert loads_calls == (probe - expected_dropped_in_probe) + 200
+
+
+def test_evtx_struct_early_filter_stays_active_on_high_drop_rate(monkeypatch, tmp_path):
+    import zircolite.streaming as zstream
+    from zircolite.config import ProcessingConfig
+    from zircolite.event_filter import EventFilter
+    from zircolite.streaming import StreamingEventProcessor
+
+    probe = zstream._EVTX_FILTER_PROBE_RECORDS
+    keep_rec = '{"Event":{"System":{"Channel":"Microsoft-Windows-Sysmon/Operational","EventID":1},"EventData":{"Image":"keep.exe"}}}'
+    drop_rec = '{"Event":{"System":{"Channel":"Application","EventID":1},"EventData":{"Image":"drop.exe"}}}'
+    # 80% drop rate throughout (well above cutoff)
+    records = [
+        {"data": keep_rec if i % 5 == 0 else drop_rec}
+        for i in range(probe + 200)
+    ]
+    expected_kept = sum(1 for i in range(probe + 200) if i % 5 == 0)
+    expected_dropped = len(records) - expected_kept
+
+    class FakeParser:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        def records_json(self):
+            return iter(records)
+
+    struct_calls = 0
+    loads_calls = 0
+    real_decode = zstream.decode_evtx_filter
+    real_loads = zstream.loads
+
+    def spy_decode(raw):
+        nonlocal struct_calls
+        struct_calls += 1
+        return real_decode(raw)
+
+    def spy_loads(raw):
+        nonlocal loads_calls
+        loads_calls += 1
+        return real_loads(raw)
+
+    monkeypatch.setattr(zstream, "decode_evtx_filter", spy_decode)
+    monkeypatch.setattr(zstream, "loads", spy_loads)
+    monkeypatch.setattr(zstream, "PyEvtxParser", FakeParser, raising=False)
+
+    ev_filter = EventFilter([{
+        "title": "Sysmon Process Create",
+        "channel": ["Microsoft-Windows-Sysmon/Operational"],
+        "rule": ["SELECT * FROM logs WHERE Channel = 'Microsoft-Windows-Sysmon/Operational' AND EventID = 1"],
+    }])
+    proc = StreamingEventProcessor(
+        config_file="config/config.yaml",
+        args_config=None,
+        processing_config=ProcessingConfig(),
+        event_filter=ev_filter,
+    )
+    out = list(proc.stream_evtx_events(str(tmp_path / "high_drop.evtx")))
+    assert len(out) == expected_kept
+    assert proc.events_filtered_count == expected_dropped
+    assert struct_calls == len(records)
+    assert loads_calls == expected_kept
