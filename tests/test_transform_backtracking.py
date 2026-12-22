@@ -13,6 +13,7 @@ must return exactly the same string.
 """
 
 import argparse
+import base64
 import random
 import re
 import time
@@ -143,6 +144,14 @@ CASES = {
     ),
 }
 
+B64_FILES = [f"{field}_b64decoded.py" for field in ("commandline", "payload", "scriptblocktext", "servicefilename")]
+CASES.update({name: (
+    ["powershell -enc ", "V3JpdGUtSG9zdCBoZWxsbyB3b3JsZA==", "Microsoft/Windows/CurrentVersion",
+     "AAAAAAAAAAAAAAAAAAAAAAAA", "SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQA", "="],
+    [_fill("A", FIELD_MAX), _fill("Microsoft/Windows/CurrentVersion ", FIELD_MAX),
+     _fill("V3JpdGUtSG9zdCBoZWxsbyB3b3Js", FIELD_MAX)],
+) for name in B64_FILES})
+
 _FILLER = [" ", " ", "\n", "\t", "'", '"', "\\", "-", ".", "a", "X", "1", "_", "é",
            "$", "{", "}", "(", ")", ":", "/", ","]
 
@@ -207,6 +216,22 @@ def _look_alikes(names, wrap, count, seed):
     return values
 
 
+def _base64_inputs(count, seed):
+    """Base64 of text in the encodings chardet tells apart, and of plain noise."""
+    rng = random.Random(seed)  # noqa: S311 -- reproducible test data
+    encodings = ["ascii", "utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be", "latin-1"]
+    values = []
+    for _ in range(count):
+        if rng.random() < 0.2:
+            data = rng.randbytes(rng.randint(15, 90))
+        else:
+            alphabet = "abcdef ABC-:/.0123" + rng.choice(["", "\u00e9\u00e0", "\u6f22\u5b57", "\n\t"])
+            text = "".join(rng.choice(alphabet) for _ in range(rng.randint(5, 60)))
+            data = text.encode(rng.choice(encodings), "ignore")
+        values.append(f"run {base64.b64encode(data).decode()} now")
+    return values
+
+
 def _protected_names(name):
     return re.findall(r"'([a-z0-9]{3,16})'", (NEW_DIR / name).read_text())
 
@@ -218,6 +243,7 @@ SHAPED_INPUTS = {
         lambda name: _look_alikes(_protected_names(name), "C:\\Windows\\{}.exe", 1500, seed=3),
     "queryname_typosquatdetect.py":
         lambda name: _look_alikes(_protected_names(name), "www.{}.com", 1500, seed=4),
+    **{name: lambda name: _base64_inputs(1500, seed=len(name)) for name in B64_FILES},
 }
 
 
@@ -231,6 +257,13 @@ REALISTIC = {
         ("rnicrosoft.co.uk", "TYPOSQUAT_TECH:microsoft(HOMOGLYPH,CHAR_MANIP)"),
         ("www.paypal.com", ""),
     ],
+    **{name: [
+        ("x " + base64.b64encode("Write-Host hello world".encode(encoding)).decode(), "Write-Host hello world")
+        for encoding in ("utf-8", "utf-16-le")
+    ] + [
+        ("HKLM/Microsoft/Windows/CurrentVersion", "b64_detected_cannot_decode"),
+        ("nothing encoded", ""),
+    ] for name in B64_FILES},
     "commandline_entropyscore.py": [
         ("cmd /c whoami", "MEDIUM:3.24"),
         ("a", "LOW:0.00"),
@@ -340,17 +373,26 @@ def test_case_folded_keywords_decide_as_before(processor, name):
     assert differ == [], f"{name}: first differences {differ[:3]}"
 
 
+def _cost(func, value):
+    """Least CPU time of three runs, which other processes disturb least."""
+    spent = []
+    for _ in range(3):
+        started = time.process_time()
+        func(value)
+        spent.append(time.process_time() - started)
+    return min(spent)
+
+
 def test_entropy_of_many_distinct_characters_costs_no_more(processor):
     """Counting each character with a search of its own is quadratic here."""
     value = "".join(map(chr, range(0x4E00, 0x4E00 + 20000)))
-
-    def cost(func):
-        spent = []
-        for _ in range(3):
-            started = time.process_time()
-            func(value)
-            spent.append(time.process_time() - started)
-        return min(spent)
-
     name = "commandline_entropyscore.py"
-    assert cost(_func(processor, NEW_DIR / name)) < 4 * cost(_func(processor, OLD_DIR / name))
+    assert _cost(_func(processor, NEW_DIR / name), value) < 4 * _cost(_func(processor, OLD_DIR / name), value)
+
+
+@pytest.mark.parametrize("name", B64_FILES)
+def test_runs_that_cannot_be_text_are_ruled_out_cheaply(processor, name):
+    """Paths and long identifiers look like Base64; chardet is slow to say no."""
+    rng = random.Random(11)  # noqa: S311 -- reproducible test data
+    value = " ".join(base64.b64encode(rng.randbytes(18)).decode() for _ in range(300))
+    assert _cost(_func(processor, NEW_DIR / name), value) < _cost(_func(processor, OLD_DIR / name), value) / 2
