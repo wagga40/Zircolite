@@ -956,3 +956,49 @@ class TestConfigValidationHardening:
         cfg = loader.parse_config({"input": {"format": ["evtx"]}})
         issues = loader.validate_config(cfg)
         assert any("Invalid input format" in i for i in issues)
+
+
+class TestValidateConfigRulesOnly:
+    """Tests for ConfigLoader.validate_config(..., rules_only=True)."""
+
+    def test_rules_only_skips_scan_paths_and_csv_multi_ruleset(self, tmp_path, test_logger):
+        r1 = tmp_path / "r1.json"
+        r2 = tmp_path / "r2.json"
+        r1.write_text("[]", encoding="utf-8")
+        r2.write_text("[]", encoding="utf-8")
+
+        loader = ConfigLoader(logger=test_logger)
+        cfg = loader.parse_config({
+            "input": {"path": str(tmp_path / "missing_logs")},
+            "rules": {"rulesets": [str(r1), str(r2)]},
+            "output": {
+                "format": "csv",
+                "templates": [{"template": str(tmp_path / "missing.tmpl"), "output": "out.txt"}],
+            },
+            "processing": {"working_db_dir": str(tmp_path / "missing_dir")},
+        })
+
+        full_issues = loader.validate_config(cfg)
+        assert any("Input path does not exist" in issue for issue in full_issues)
+        assert any("CSV output is not supported with multiple rulesets" in issue for issue in full_issues)
+        assert any("Template file not found" in issue for issue in full_issues)
+        assert any("working_db_dir" in issue for issue in full_issues)
+
+        assert loader.validate_config(cfg, rules_only=True) == []
+
+    def test_rules_only_still_rejects_bad_rules_unknown_keys_and_structure(self, tmp_path, test_logger):
+        loader = ConfigLoader(logger=test_logger)
+        cfg = ZircoliteConfig(
+            rules=RulesConfig(
+                rulesets=[str(tmp_path / "missing_rules.json")],
+                min_level="bogus",
+            ),
+            unknown_keys=["rules.typo"],
+            structure_errors=["rules must be a mapping"],
+        )
+
+        issues = loader.validate_config(cfg, rules_only=True)
+        assert any("Ruleset not found" in issue for issue in issues)
+        assert any("min_level" in issue for issue in issues)
+        assert any("Unknown configuration key: rules.typo" in issue for issue in issues)
+        assert any("rules must be a mapping" in issue for issue in issues)

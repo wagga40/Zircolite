@@ -456,6 +456,7 @@ class ConfigLoader:
         config: ZircoliteConfig,
         *,
         cli_overrides: frozenset[str] = frozenset(),
+        rules_only: bool = False,
     ) -> list[str]:
         """
         Validate configuration and return list of issues.
@@ -464,6 +465,9 @@ class ConfigLoader:
             config: Configuration to validate
             cli_overrides: Dotted YAML keys supplied on the CLI so stale
                 file values for those keys do not block the run.
+            rules_only: Skip scan-time filesystem/output checks (input path,
+                working_db_dir, template files, CSV multi-ruleset limit) while
+                keeping structure, unknown keys and rules validation.
 
         Returns:
             List of validation error messages (empty if valid)
@@ -477,7 +481,7 @@ class ConfigLoader:
         if "input.path" not in cli_overrides:
             if isinstance(config.input.path, list):
                 issues.append("input.path must be a single path string, not a list")
-            elif config.input.path and not Path(config.input.path).exists():
+            elif not rules_only and config.input.path and not Path(config.input.path).exists():
                 issues.append(f"Input path does not exist: {config.input.path}")
 
         if not isinstance(config.input.format, str) or not is_valid_yaml_format(config.input.format):
@@ -510,7 +514,8 @@ class ConfigLoader:
             issues.append(f"Invalid output format: {config.output.format}. Must be 'json' or 'csv'")
 
         if (
-            config.output.format == 'csv'
+            not rules_only
+            and config.output.format == 'csv'
             and "rules.rulesets" not in cli_overrides
             and len(config.rules.rulesets) > 1
         ):
@@ -545,7 +550,10 @@ class ConfigLoader:
                     issues.append("Template entries must be mappings with 'template' and 'output' keys")
                 elif 'template' not in tmpl or 'output' not in tmpl:
                     issues.append("Template entries must have 'template' and 'output' keys")
-                elif not isinstance(tmpl['template'], str) or not Path(resolve_shipped_template(tmpl['template'])).exists():
+                elif (
+                    not rules_only
+                    and (not isinstance(tmpl['template'], str) or not Path(resolve_shipped_template(tmpl['template'])).exists())
+                ):
                     issues.append(f"Template file not found: {tmpl['template']}")
 
         # Validate time filters
@@ -594,7 +602,7 @@ class ConfigLoader:
         if isinstance(cache, bool) or not isinstance(cache, int) or cache < 1:
             issues.append("sqlite_cache_mib must be a positive integer")
         directory = config.processing.working_db_dir
-        if directory is not None and (not isinstance(directory, str) or not Path(directory).is_dir()):
+        if not rules_only and directory is not None and (not isinstance(directory, str) or not Path(directory).is_dir()):
             issues.append("working_db_dir must name an existing directory")
         if config.parallel.executor not in ("auto", "thread", "process"):
             issues.append("executor must be auto, thread or process")
