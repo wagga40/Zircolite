@@ -407,12 +407,12 @@ async function phase4(page, state, steps, expectedStarts) {
     check(starts === expectedStarts, `the tree counts ${starts} process starts; the package holds ${expectedStarts}`);
     if (starts > 0) {
       await page.locator('[role="treeitem"]').first().click();
-      const heading = page.locator('aside[aria-label="Event details"] h2');
-      // The heading reads "Event" until the event itself has been read.
-      const title = await poll(page, async () => {
-        const text = ((await heading.textContent()) ?? '').trim();
-        return text === 'Event' ? null : text;
-      }, 'the event to open');
+      // Until the event itself has been read, the heading says "Event", or still names the event of a
+      // drawer that was sliding away: the busy mark around it tells, so both are read at once.
+      const title = await poll(page, () => page.evaluate(() => {
+        const heading = document.querySelector('aside[aria-label="Event details"] h2');
+        return heading?.closest('[aria-busy="false"]') ? heading.textContent.trim() : null;
+      }), 'the event to open');
       check(/^(Microsoft-Windows-Sysmon\/Operational|Linux-Sysmon\/Operational) 1$|^Security 4688$/i.test(title), `a process start opens as "${title}"`);
       await page.keyboard.press('Escape');
     }
