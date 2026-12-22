@@ -13,7 +13,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from typing import Any
+from typing import Any, NamedTuple
 
 import ahocorasick
 from pyroaring import BitMap64
@@ -604,16 +604,6 @@ def _expression_from_json(data: Any) -> Any:
     return (sys.intern(kind), tuple(_expression_from_json(node) for node in value))
 
 
-def _leaves(expression):
-    if expression[0] == "literal":
-        yield expression[1]
-    elif expression[0] == "any":
-        yield from expression[1][1]
-    else:
-        for node in expression[1]:
-            yield from _leaves(node)
-
-
 def _collect_patterns(expression: Any, patterns: dict[str, set[str]]) -> None:
     kind, value = expression
     if kind == "literal":
@@ -667,16 +657,26 @@ def _equality_columns(expression: Any) -> Iterator[str]:
             yield from _equality_columns(node)
 
 
+class _Bound(NamedTuple):
+    """A plan bound to one set of column types, and what indexing it needs."""
+
+    plan: LiteralPlan
+    # Case-folded names of every column the statement reads.
+    columns: frozenset[str]
+    # The columns the plan's literals are looked for in, each with its literals.
+    literals: tuple[tuple[str, tuple[str, ...]], ...]
+
+
 # A worker meets the same statements on every file or slice it is handed, so
 # what one database taught about a plan is kept for the next. Nothing here
 # holds rows: each entry depends on the SQL text and on the facts in its key.
 #
 # The columns a plan compares with ``=``; only their affinity changes its bounds.
 _EQUALITIES: dict[str, frozenset[str]] = {}
-# (plan SQL, its equality columns holding text) -> (bound plan, leaf columns),
+# (plan SQL, its equality columns holding text) -> what binding the plan gave,
 # for the plans of the last database indexed: a bound copy of every plan of a
 # large ruleset weighs some 13 MiB.
-_BINDINGS: dict[tuple[str, frozenset[str]], tuple[LiteralPlan, frozenset[str]] | None] = {}
+_BINDINGS: dict[tuple[str, frozenset[str]], _Bound | None] = {}
 # Plan SQL -> the plan SQLite compiled for it: itself is tracked in _COMPILED_AS_IS,
 # and only rebalanced plans occupy _COMPILED.
 _COMPILED: dict[str, LiteralPlan] = {}
@@ -685,20 +685,32 @@ _COMPILED_AS_IS: set[str] = set()
 # Files of one kind and slices of a file often ask for the same ones again.
 # Keeping automata across every kind of database would add to a worker's peak.
 _AUTOMATA: dict[str, tuple[frozenset[str], Any]] = {}
+# What bindings are made of, each value once: thousands of rules read the same
+# few hundred column sets, and most look for the same channel.
+_SHARED: dict[Any, Any] = {}
 
 
 def forget_databases() -> None:
     """Drop what earlier databases taught about the plans."""
     _EQUALITIES.clear()
     _BINDINGS.clear()
+    _SHARED.clear()
     _COMPILED.clear()
     _COMPILED_AS_IS.clear()
     _AUTOMATA.clear()
 
 
+def _shared(value: Any) -> Any:
+    return _SHARED.setdefault(value, value)
+
+
+def _folded_columns(sql: str) -> frozenset[str]:
+    return frozenset(name.translate(_ASCII_FOLD) for name in scan_query(sql).columns)
+
+
 def _binding(plan: LiteralPlan, text_columns: set[str],
-             used: set[tuple[str, frozenset[str]]]) -> tuple[LiteralPlan, frozenset[str]] | None:
-    """``plan`` bound to these affinities with its leaf columns, or None if nothing bounds it.
+             used: set[tuple[str, frozenset[str]]]) -> _Bound | None:
+    """``plan`` bound to these affinities, or None if nothing bounds it.
 
     ``used`` collects what a database asked for, which is all the next one finds kept.
     """
@@ -715,7 +727,10 @@ def _binding(plan: LiteralPlan, text_columns: set[str],
     bound = None
     if expression is not None:
         bound_plan = plan if expression is plan.expression else replace(plan, expression=expression)
-        bound = (bound_plan, frozenset(column for column, _ in _leaves(expression)))
+        patterns: dict[str, set[str]] = defaultdict(set)
+        _collect_patterns(expression, patterns)
+        literals = tuple(_shared((column, tuple(sorted(found)))) for column, found in patterns.items())
+        bound = _Bound(bound_plan, _shared(_folded_columns(plan.sql)), literals)
     _BINDINGS[key] = bound
     return bound
 
@@ -1027,9 +1042,6 @@ class LiteralPrefilter:
         queries = rule_queries(rules)
         normalized = (self.prepared or prepare_rules(queries)).normalized
         here = frozenset(known)
-        # A compile check made on another database holds on this one only if
-        # no column brings a collation SQLite may not know.
-        compiled_on = here if plain_collations else None
         bound_here: set[tuple[str, frozenset[str]]] = set()
         demands: dict[Any, set[str]] = defaultdict(set)
         for query in queries:
@@ -1043,21 +1055,27 @@ class LiteralPrefilter:
             # Binding is cheap and compiling the WHERE clause is not, so a plan
             # with nothing to bound it on this table never reaches SQLite.
             bound = _binding(plan, text_columns, bound_here)
-            if bound is None or not bound[1] <= here:
+            if bound is None:
                 continue
-            runnable = self._runnable_plan(plan, text, compiled_on)
+            complete = bound.columns <= here
+            if not complete and not all(column in here for column, _ in bound.literals):
+                continue
+            # A check that passed on another database stands for one here when
+            # every column the statement names exists: it compiles the same.
+            runnable = self._runnable_plan(plan, text, complete and plain_collations)
             if runnable is None:
                 continue
             if runnable is not plan:
                 bound = _binding(runnable, text_columns, bound_here)
-                if bound is None or not bound[1] <= here:
+                if bound is None or not all(column in here for column, _ in bound.literals):
                     continue
-            plan, leaf_columns = bound
+            plan = bound.plan
             self.plans[plan.sql] = plan
             self._statements[query] = plan.sql
+            for column, wanted in bound.literals:
+                patterns[column].update(wanted)
             if sources_by_shape and self.census and len(self.census) <= 128:
-                demands[census_bounds(plan.sql)].update(leaf_columns)
-            _collect_patterns(plan.expression, patterns)
+                demands[census_bounds(plan.sql)].update(column for column, _ in bound.literals)
         for stale in _BINDINGS.keys() - bound_here:
             # Thread workers share the memo; another may have dropped it.
             _BINDINGS.pop(stale, None)
@@ -1331,22 +1349,17 @@ class LiteralPrefilter:
                 for literal, bm in lit_map.items():
                     postings[(column, literal)] = bm
 
-    def _runnable_plan(self, plan, text, columns=None):
+    def _runnable_plan(self, plan: LiteralPlan, text: str, comparable: bool) -> LiteralPlan | None:
         """The plan SQLite will execute for this rule, or None if it cannot run.
 
         Broken rules must still take the ordinary repair/error path. A rule too
         deep to prepare is retried by the rule loop as ``rebalance_sql(text)``,
         so index that form: it is the SQL the loop will pass to rewrite().
 
-        ``columns`` are this table's, when a check passed on another database
-        can stand for one here: a statement compiles the same wherever every
-        column it names exists. A check that failed is always made again.
+        ``comparable`` says a check passed on another database can stand for one
+        here. A check that failed is always made again.
         """
-        checked = False
-        if columns is not None and all(
-            name.translate(_ASCII_FOLD) in columns for name in scan_query(plan.sql).columns
-        ):
-            checked = True
+        if comparable:
             if plan.sql in _COMPILED_AS_IS:
                 return plan
             if (compiled := _COMPILED.get(plan.sql)) is not None:
@@ -1364,7 +1377,7 @@ class LiteralPrefilter:
                 self._explain(runnable)
             except sqlite3.Error:
                 return None
-        if checked:
+        if comparable:
             if runnable is plan:
                 _COMPILED_AS_IS.add(plan.sql)
             else:

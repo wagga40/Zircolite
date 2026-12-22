@@ -1279,6 +1279,27 @@ def test_an_automaton_is_built_once_for_the_same_literals(monkeypatch):
     assert counts == [2, 0, 1]
 
 
+def test_a_statement_is_walked_once_for_the_same_column_types(monkeypatch):
+    from zircolite import prefilter as module
+
+    walked = []
+    collect, columns = module._collect_patterns, module._folded_columns
+    monkeypatch.setattr(module, "_collect_patterns", lambda *args: (walked.append("literals"), collect(*args)))
+    monkeypatch.setattr(module, "_folded_columns", lambda sql: (walked.append("columns"), columns(sql))[1])
+    query = "SELECT * FROM logs WHERE text = 'a needle' AND Other LIKE '%quiet%'"
+    counts, literals = [], []
+    for schema in ("text TEXT, other TEXT", "text TEXT, other TEXT", "text INTEGER, other TEXT", "text TEXT, other TEXT"):
+        with closing(_table(schema)) as conn:
+            walked.clear()
+            with closing(LiteralPrefilter(conn, [{"rule": [query]}])) as prefilter:
+                literals.append(sorted(prefilter.uncertain))
+                assert conn.execute(prefilter.rewrite(query)).fetchall() == conn.execute(query).fetchall()
+            counts.append(sorted(set(walked)))
+    # Only the last database's reading is kept, so the fourth starts over.
+    assert counts == [["columns", "literals"], [], ["columns", "literals"], ["columns", "literals"]]
+    assert literals == [["other", "text"], ["other", "text"], ["other"], ["other", "text"]]
+
+
 def test_an_injected_automaton_factory_is_never_shared():
     built = []
 
