@@ -1936,6 +1936,7 @@ class ZircoliteCore:
             # Cache frequently accessed attributes and methods
             if self.rule_prefilter != "off" and self.db_connection is not None:
                 from .prefilter import LiteralPrefilter
+                from .streaming import select_flatten_kernel
 
                 with self.metrics.stage("prefilter"):
                     if report is not None:
@@ -1947,6 +1948,7 @@ class ZircoliteCore:
                         automatic=self.rule_prefilter == "auto", prepared=self._prepared, census=census,
                         sources_by_shape=sources_by_shape,
                         progress=None if report is None else lambda done, total: report("prefilter", done, total),
+                        kernel=select_flatten_kernel(self.flatten_backend),
                     )
                     if sources_by_shape is not None:
                         # Index creation and schema preflight can change the schema cookie,

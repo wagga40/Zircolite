@@ -1372,6 +1372,59 @@ def test_a_statement_is_walked_once_for_the_same_column_types(monkeypatch):
     assert literals == [["other", "text"], ["other", "text"], ["other"], ["other", "text"]]
 
 
+def _scan_table():
+    """Values that reach every branch of the scan: repeats, long and huge text, other types, no text at all."""
+    rng = random.Random(4104)  # noqa: S311 -- reproducible test data
+    words = ["alpha", "BETA", "gamma\u00e9", "\u212a", "needle", "delta-7", "x" * 40, "powershell -enc", "\U0001f986"]
+    digests = [f"{rng.getrandbits(128):032x}" for _ in range(40)]
+    phrases = [" ".join(rng.choice(words) for _ in range(rng.randint(1, 6))) for _ in range(700)]
+    long_texts = [" ".join(rng.choice(words) for _ in range(size)) for size in (200, 260, 900, 2600) for _ in range(5)]
+    rows = []
+    for _ in range(3000):
+        text = rng.choice(phrases) if rng.random() < 0.9 else rng.choice(long_texts)
+        rows.append((
+            None if rng.random() < 0.1 else rng.choice([7, 2.5, b"alpha", ""]) if rng.random() < 0.05 else text,
+            rows[-1][1] if rows and rng.random() < 0.6 else rng.choice(phrases),
+            f"MD5={rng.choice(digests).upper()},IMPHASH={rng.choice(digests)}" if rng.random() < 0.7 else None,
+        ))
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    conn.execute("CREATE TABLE logs(row_id INTEGER PRIMARY KEY, text, few TEXT COLLATE NOCASE, Hashes TEXT)")
+    conn.executemany("INSERT INTO logs(text, few, Hashes) VALUES (?,?,?)", rows)
+    literals = ["alpha", "beta", "gamma\u00e9", "\u212a", "needle", "delta-7", "xxxx", "shell -e", "\U0001f986", "absent", "a beta"]
+    queries = [f"SELECT * FROM logs WHERE text LIKE '%{literal}%'" for literal in literals]
+    queries += ["SELECT * FROM logs WHERE few LIKE '%needle%'", "SELECT * FROM logs WHERE few LIKE '%gamma\u00e9 al%'"]
+    queries += [f"SELECT * FROM logs WHERE Hashes LIKE '%{digest}%'" for digest in [*digests[:30], "f" * 32]]
+    return conn, [{"rule": [query]} for query in queries]
+
+
+@pytest.mark.parametrize("limits", [
+    {}, {"max_cache_bytes": 0}, {"max_cache_bytes": 3000}, {"max_cache_bytes": 60_000}, {"max_postings": 0},
+    {"max_postings": 700}, {"max_postings": 5000},
+], ids=lambda limits: "-".join(f"{key}={value}" for key, value in limits.items()) or "defaults")
+def test_both_backends_index_the_same_rows(limits):
+    native("zircolite._flatten_native")
+    conn, rules = _scan_table()
+    outcomes = []
+    with closing(conn):
+        for backend in ("python", "cython"):
+            with closing(LiteralPrefilter(conn, rules, kernel=select_flatten_kernel(backend), **limits)) as prefilter:
+                outcomes.append((
+                    {key: list(rows) for key, rows in prefilter.postings.items()},
+                    {column: list(rows) for column, rows in prefilter.uncertain.items()},
+                    prefilter.skipped_columns, sorted(prefilter.plans), prefilter.stats(),
+                ))
+        assert outcomes[0] == outcomes[1]
+        postings, uncertain, skipped, *_ = outcomes[0]
+        assert bool(skipped) == ("max_postings" in limits)
+        for (column, literal), rows in postings.items():
+            values = conn.execute(f"SELECT row_id, {column} FROM logs")
+            assert rows == [row_id for row_id, value in values
+                            if isinstance(value, str) and literal in _fold_ascii(value)], (column, literal)
+        if not limits:
+            assert {literal for _, literal in postings} >= {"alpha", "needle", "gamma\u00e9", "\U0001f986"}
+            assert ("text", "absent") not in postings and uncertain["text"]
+
+
 def test_an_injected_automaton_factory_is_never_shared():
     built = []
 

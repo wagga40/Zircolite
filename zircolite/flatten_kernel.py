@@ -8,6 +8,7 @@ Only containers this package makes carry one; whatever comes from an event is
 ``Any``, or a reader's OrderedDict would fail in one build and not the other.
 """
 
+import sys
 from typing import Any
 
 from .utils import (
@@ -564,3 +565,75 @@ def _filter_value(event_dict: Any, field_plan: dict, hint: Any, eventid: bool) -
                 found = value
                 winner = path
     return found, winner
+
+
+def index_values(scan: Any, row_ids: tuple, values: tuple) -> int:
+    """Add the literals in one batch of a column's values to the prefilter's index.
+
+    ``scan`` is the column's ``prefilter._ColumnScan``. Returns how many rows
+    were added to its bitmaps, one per literal found. A value that is not text
+    can match a rule through SQLite's conversions, so its row stays uncertain.
+    """
+    cache = scan.cache
+    matches = cache.matches
+    recent = cache.values
+    touch = recent.move_to_end
+    short_values: dict = scan.short_values
+    long_values = scan.long_values
+    evicted: list = scan.evicted
+    resolve = scan.resolve
+    uncertain = scan.uncertain.add
+    near_bytes = scan.near_bytes
+    long_max_bytes = scan.long_max_bytes
+    added = 0
+    previous: Any = None
+    adders: tuple = ()
+    for i, value in enumerate(values):
+        if value is None:
+            continue
+        if type(value) is not str:
+            uncertain(row_ids[i])
+            added += 1
+            continue
+        if previous is None or value != previous:
+            size = len(value)
+            kept = False
+            if size <= 1024:
+                found = short_values.get(value)
+                if found is not None:
+                    adders = found
+                    kept = True
+                    if len(recent) >= 384 or cache.bytes >= near_bytes:
+                        touch(value)
+                else:
+                    adders = resolve(matches(value, _evicted=evicted))
+                    if evicted:
+                        for old in evicted:
+                            short_values.pop(old, None)
+                        evicted.clear()
+                    if value in recent:
+                        short_values[value] = adders
+                        kept = True
+            elif size <= 16384 and long_max_bytes > 0:
+                found = long_values.get(value)
+                if found is not None:
+                    long_values.move_to_end(value)
+                    adders = found[0]
+                    kept = True
+                else:
+                    adders = resolve(matches(value))
+                    cost = sys.getsizeof(value) + sys.getsizeof(adders) + 256
+                    if cost <= long_max_bytes:
+                        while long_values and (len(long_values) >= 8 or scan.long_bytes + cost > long_max_bytes):
+                            _, (_, freed) = long_values.popitem(last=False)
+                            scan.long_bytes -= freed
+                        long_values[value] = (adders, cost)
+                        scan.long_bytes += cost
+                        kept = True
+            else:
+                adders = resolve(matches(value))
+            previous = value if kept else None
+        for add in adders:
+            add(row_ids[i])
+        added += len(adders)
+    return added

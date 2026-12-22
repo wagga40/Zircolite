@@ -821,6 +821,42 @@ class _ValueMatches:
         return matched
 
 
+class _ColumnScan:
+    """What the scan of one column carries from a batch of rows to the next."""
+
+    __slots__ = ("adders", "bitmap_factory", "cache", "evicted", "long_bytes", "long_max_bytes",
+                 "long_values", "near_bytes", "postings", "short_values", "uncertain")
+
+    def __init__(self, cache: _ValueMatches, uncertain: Any, bitmap_factory: Any) -> None:
+        self.cache = cache
+        # Above this, ``cache`` may evict: values met again have to be marked as recent.
+        self.near_bytes = cache.max_bytes * 3 // 4
+        self.uncertain = uncertain
+        self.bitmap_factory = bitmap_factory
+        self.postings: dict[str, Any] = {}
+        # Literal -> the ``add`` of its bitmap.
+        self.adders: dict[str, Any] = {}
+        # Value -> the ``add`` of each literal in it, for the values ``cache`` holds.
+        self.short_values: dict[str, tuple[Any, ...]] = {}
+        # Filled by ``cache`` with the values it dropped.
+        self.evicted: list[str] = []
+        # The same for the few last values too long for ``cache``, with their size.
+        self.long_values: OrderedDict[str, tuple[tuple[Any, ...], int]] = OrderedDict()
+        self.long_bytes = 0
+        self.long_max_bytes = min(cache.max_bytes // 4, 64 * 1024)
+
+    def resolve(self, matched: tuple[str, ...]) -> tuple[Any, ...]:
+        """The ``add`` of each literal's bitmap, created on its first hit."""
+        found = []
+        for literal in matched:
+            add = self.adders.get(literal)
+            if add is None:
+                rows = self.postings[literal] = self.bitmap_factory()
+                add = self.adders[literal] = rows.add
+            found.append(add)
+        return tuple(found)
+
+
 def _evaluate(expression, postings, uncertain, *, constant_channel=None, empty=None):
     """Rows that can satisfy ``expression``, or None for every row.
 
@@ -915,8 +951,11 @@ class LiteralPrefilter:
 
     def __init__(self, connection, rules, *, automatic=False, automaton_factory=None, bitmap_factory=None,
                  max_postings=None, max_pattern_chars=1_000_000, prepared=None, census=None,
-                 max_cache_bytes=8 * 1024 * 1024, progress=None, sources_by_shape=None):
+                 max_cache_bytes=8 * 1024 * 1024, progress=None, sources_by_shape=None, kernel=None):
         self.connection = connection
+        if kernel is None:
+            from . import flatten_kernel as kernel
+        self._index_values = kernel.index_values
         # Called with (rows scanned, rows) as the index is built.
         self.progress = progress
         self.plans: dict[str, LiteralPlan] = {}
@@ -1121,14 +1160,7 @@ class LiteralPrefilter:
                 _AUTOMATA.pop(column, None)
         selected = tuple(automata)
         col_cache_bytes = max_cache_bytes // len(selected) if selected else 0
-        col_long_max_bytes = min(col_cache_bytes // 4, 64 * 1024)
-        col_near_bytes = col_cache_bytes * 3 // 4
-        caches: dict[str, _ValueMatches] = {}
-        col_postings: dict[str, dict[str, Any]] = {}
-        col_adders: dict[str, dict[str, Any]] = {}
-        col_value_adders: dict[str, dict[str, tuple[Any, ...]]] = {}
-        col_long_caches: dict[str, OrderedDict[str, tuple[tuple[Any, ...], int]]] = {}
-        col_long_bytes: dict[str, int] = {}
+        scans: dict[str, _ColumnScan] = {}
         for column, automaton in automata.items():
             verify_hashes = column == "hashes" and self._shared_automata
             small_literals: tuple[tuple[str, bytes], ...] | None = None
@@ -1137,47 +1169,20 @@ class LiteralPrefilter:
                     (lit, lit.encode("utf-8", "surrogatepass"))
                     for lit in sorted(patterns[column])
                 )
-            caches[column] = _ValueMatches(
-                automaton, col_cache_bytes,
-                verify_hashes=verify_hashes,
-                small_literals=small_literals,
+            scans[column] = _ColumnScan(
+                _ValueMatches(automaton, col_cache_bytes, verify_hashes=verify_hashes, small_literals=small_literals),
+                self.uncertain[column], self.bitmap_factory,
             )
-            col_postings[column] = {}
-            col_adders[column] = {}
-            col_value_adders[column] = {}
-            col_long_caches[column] = OrderedDict()
-            col_long_bytes[column] = 0
-        bitmap_factory = self.bitmap_factory
-        evicted: list[str] = []
-
-        def resolve_adders(column: str, matched: tuple[str, ...]) -> tuple[Any, ...]:
-            lit_postings = col_postings[column]
-            lit_adders = col_adders[column]
-            out = []
-            for literal in matched:
-                add_fn = lit_adders.get(literal)
-                if add_fn is None:
-                    bm = bitmap_factory()
-                    lit_postings[literal] = bm
-                    add_fn = bm.add
-                    lit_adders[literal] = add_fn
-                out.append(add_fn)
-            return tuple(out)
-
         def drop_column(column: str) -> None:
             nonlocal count
             self.skipped_columns[column] = "literal posting budget exceeded"
             del automata[column]
-            del caches[column]
+            del scans[column]
             del self.uncertain[column]
-            del col_postings[column]
-            del col_adders[column]
-            del col_value_adders[column]
-            del col_long_caches[column]
-            del col_long_bytes[column]
             count -= column_counts.pop(column)
 
         progress = self.progress
+        index_values = self._index_values
         scanned = 0
         for scan_columns, pair in self._scan_groups(selected, sources_by_shape, demands):
             if not automata:
@@ -1189,23 +1194,13 @@ class LiteralPrefilter:
                 continue
             ch_bms: tuple[Any, ...] = ()
             read_columns = scan_columns
-            if pair and "channel" in scan_columns and "channel" in caches:
+            if pair and "channel" in scan_columns and "channel" in scans:
                 read_columns = tuple(col for col in scan_columns if col != "channel")
-                ch_value = pair[0]
-                if isinstance(ch_value, str):
-                    ch_matched = caches["channel"].matches(ch_value)
-                    if ch_matched:
-                        lit_postings = col_postings["channel"]
-                        lit_adders = col_adders["channel"]
-                        bms = []
-                        for literal in ch_matched:
-                            bm = lit_postings.get(literal)
-                            if bm is None:
-                                bm = bitmap_factory()
-                                lit_postings[literal] = bm
-                                lit_adders[literal] = bm.add
-                            bms.append(bm)
-                        ch_bms = tuple(bms)
+                if isinstance(pair[0], str):
+                    scan = scans["channel"]
+                    matched = scan.cache.matches(pair[0])
+                    scan.resolve(matched)
+                    ch_bms = tuple(scan.postings[literal] for literal in matched)
             if read_columns:
                 quoted = ', '.join('"' + known[col].replace('"', '""') + '"' for col in read_columns)
                 query = f"SELECT row_id, {quoted} FROM logs"  # noqa: S608 -- quoted schema names
@@ -1240,90 +1235,9 @@ class LiteralPrefilter:
                             drop_column("channel")
                             ch_bms = ()
                     for column, values in zip(read_columns, column_values, strict=True):
-                        cache = caches.get(column)
-                        if cache is None:
+                        if column not in scans:
                             continue
-                        values_dict = cache.values
-                        touch = values_dict.move_to_end
-                        adder_cache = col_value_adders[column]
-                        adder_lookup = adder_cache.get
-                        long_cache = col_long_caches[column]
-                        long_bytes = col_long_bytes[column]
-                        uncertain = self.uncertain[column].add
-                        added = 0
-                        prev_val: str | None = None
-                        prev_adders: tuple[Any, ...] = ()
-                        prev_adder: Any = None
-                        prev_n = 0
-                        for row_id, value in zip(row_ids, values, strict=True):
-                            if value is None:
-                                continue
-                            if not isinstance(value, str):
-                                uncertain(row_id)
-                                added += 1
-                                continue
-                            if value == prev_val:
-                                if prev_n == 1:
-                                    prev_adder(row_id)
-                                    added += 1
-                                elif prev_n:
-                                    for add_fn in prev_adders:
-                                        add_fn(row_id)
-                                    added += prev_n
-                                continue
-                            val_len = len(value)
-                            is_cached = False
-                            if val_len <= 1024:
-                                adders = adder_lookup(value)
-                                if adders is not None:
-                                    is_cached = True
-                                    if len(values_dict) >= 384 or cache.bytes >= col_near_bytes:
-                                        touch(value)
-                                else:
-                                    matched = cache.matches(value, _evicted=evicted)
-                                    if evicted:
-                                        for old_key in evicted:
-                                            adder_cache.pop(old_key, None)
-                                        evicted.clear()
-                                    adders = resolve_adders(column, matched) if matched else ()
-                                    if value in values_dict:
-                                        adder_cache[value] = adders
-                                        is_cached = True
-                            elif val_len <= 16384 and col_long_max_bytes > 0:
-                                long_hit = long_cache.get(value)
-                                if long_hit is not None:
-                                    long_cache.move_to_end(value)
-                                    adders = long_hit[0]
-                                    is_cached = True
-                                else:
-                                    matched = cache.matches(value)
-                                    adders = resolve_adders(column, matched) if matched else ()
-                                    size = sys.getsizeof(value) + sys.getsizeof(adders) + 256
-                                    if size <= col_long_max_bytes:
-                                        while long_cache and (len(long_cache) >= 8 or long_bytes + size > col_long_max_bytes):
-                                            _, (_, removed) = long_cache.popitem(last=False)
-                                            long_bytes -= removed
-                                        long_cache[value] = (adders, size)
-                                        long_bytes += size
-                                        is_cached = True
-                            else:
-                                matched = cache.matches(value)
-                                adders = resolve_adders(column, matched) if matched else ()
-                            prev_val = value if is_cached else None
-                            prev_adders = adders
-                            prev_n = len(adders)
-                            if prev_n == 1:
-                                prev_adder = adders[0]
-                                prev_adder(row_id)
-                                added += 1
-                            elif prev_n:
-                                prev_adder = None
-                                for add_fn in adders:
-                                    add_fn(row_id)
-                                added += prev_n
-                            else:
-                                prev_adder = None
-                        col_long_bytes[column] = long_bytes
+                        added = index_values(scans[column], row_ids, values)
                         count += added
                         column_counts[column] += added
                         if count > max_postings:
@@ -1345,9 +1259,9 @@ class LiteralPrefilter:
             self.uncertain.clear()
         else:
             postings = self.postings
-            for column, lit_map in col_postings.items():
-                for literal, bm in lit_map.items():
-                    postings[(column, literal)] = bm
+            for column, scan in scans.items():
+                for literal, rows in scan.postings.items():
+                    postings[(column, literal)] = rows
 
     def _runnable_plan(self, plan: LiteralPlan, text: str, comparable: bool) -> LiteralPlan | None:
         """The plan SQLite will execute for this rule, or None if it cannot run.
