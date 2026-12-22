@@ -6409,6 +6409,79 @@ class TestBuildRuleCacheOption:
         assert exc.value.code == 0
         assert log_file.is_file()
 
+    def test_explicit_ruleset_reseed_skips_sql_scanning_and_event_filter(self, tmp_path, monkeypatch):
+        from zircolite import prefilter, sqlscan
+
+        ruleset = self._write_ruleset(
+            tmp_path / "custom.json",
+            [{"title": "svc", "level": "high", "rule": [
+                "SELECT * FROM logs WHERE Channel='Security' AND EventID=7045 AND Image LIKE '%svc.exe'"
+            ]}],
+        )
+        cache_dir = tmp_path / "cache"
+        log_file = tmp_path / "reseed.log"
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("ZIRCOLITE_NO_CACHE", raising=False)
+        monkeypatch.delenv("ZIRCOLITE_ANALYSIS_CACHE", raising=False)
+        monkeypatch.setenv("ZIRCOLITE_CACHE_DIR", str(cache_dir))
+
+        with patch("sys.argv", ["zircolite.py", "--build-rule-cache", "-r", str(ruleset)]):
+            with pytest.raises(SystemExit) as exc:
+                zircolite_script.main()
+        assert exc.value.code == 0
+
+        sqlscan.clear_scan_cache()
+        prefilter.clear_prepared_rules()
+        monkeypatch.setattr(
+            sqlscan, "iter_tokens",
+            lambda sql: (_ for _ in ()).throw(AssertionError(f"lexed SQL on warm cache: {sql}")),
+        )
+
+        with patch("sys.argv", ["zircolite.py", "--build-rule-cache", "-r", str(ruleset), "-l", str(log_file)]):
+            with pytest.raises(SystemExit) as exc:
+                zircolite_script.main()
+
+        assert exc.value.code == 0
+        assert "Event filter enabled" not in log_file.read_text(encoding="utf-8")
+
+    def test_partial_load_failure_writes_no_cache_even_with_env_directory_set(self, tmp_path, monkeypatch):
+        valid = self._write_ruleset(
+            tmp_path / "valid.json",
+            [{"title": "t", "level": "high", "rule": ["SELECT * FROM logs WHERE EventID=1"]}],
+        )
+        cache_dir = tmp_path / "cache"
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("ZIRCOLITE_NO_CACHE", raising=False)
+        monkeypatch.setenv("ZIRCOLITE_CACHE_DIR", str(cache_dir))
+        monkeypatch.setenv("ZIRCOLITE_ANALYSIS_CACHE", str(cache_dir))
+
+        with patch("sys.argv", ["zircolite.py", "--build-rule-cache", "-r", str(valid), str(tmp_path / "missing.json")]):
+            with pytest.raises(SystemExit) as exc:
+                zircolite_script.main()
+
+        assert exc.value.code == 1
+        assert not cache_dir.exists() or not list(cache_dir.glob("analysis-*.json"))
+
+    def test_local_rules_dir_shadowing_shipped_rules_warns(self, tmp_path, monkeypatch):
+        case_dir = tmp_path / "case"
+        self._write_ruleset(
+            case_dir / "rules" / "rules_local.json",
+            [{"title": "local", "level": "high", "rule": ["SELECT * FROM logs WHERE EventID=1"]}],
+        )
+        cache_dir = tmp_path / "cache"
+        log_file = tmp_path / "shadow.log"
+        monkeypatch.chdir(case_dir)
+        monkeypatch.delenv("ZIRCOLITE_NO_CACHE", raising=False)
+        monkeypatch.delenv("ZIRCOLITE_ANALYSIS_CACHE", raising=False)
+        monkeypatch.setenv("ZIRCOLITE_CACHE_DIR", str(cache_dir))
+
+        with patch("sys.argv", ["zircolite.py", "--build-rule-cache", "-l", str(log_file)]):
+            with pytest.raises(SystemExit) as exc:
+                zircolite_script.main()
+
+        assert exc.value.code == 0
+        assert "from the working directory instead of the shipped" in log_file.read_text(encoding="utf-8")
+
 
 class TestUpdateRulesAutoSeed:
     """Tests for automatic rule-cache seeding after -U / --update-rules."""

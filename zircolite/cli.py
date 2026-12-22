@@ -1984,7 +1984,9 @@ def _run_build_rule_cache(args: argparse.Namespace, logger: logging.Logger) -> i
                 if not is_quiet() else nullcontext()
             )
             with status:
-                rulesets_manager = RulesetHandler(ruleset_config, logger=logger)
+                rulesets_manager = RulesetHandler(
+                    ruleset_config, logger=logger, prepare_execution=False,
+                )
                 if rulesets_manager.ruleset_load_failed or not rulesets_manager.rulesets:
                     logger.error(
                         "[red]    [-] Cannot build rule analysis cache: "
@@ -2013,6 +2015,8 @@ def _run_build_rule_cache(args: argparse.Namespace, logger: logging.Logger) -> i
     if not rulesets:
         logger.error(f"[red]    [-] No rules_*.json rulesets found in {literal(rules_dir)}[/]")
         return 1
+    if rules_dir == Path("rules"):
+        _announce_local_default("rules", ("rules",), "pass -r", logger)
     try:
         status = (
             console.status("[bold cyan]Building rule analysis cache...", spinner="dots")

@@ -514,6 +514,7 @@ class RulesetHandler:
         logger: logging.Logger | None = None,
         list_pipelines_only: bool = False,
         allow_empty_selection: bool = False,
+        prepare_execution: bool = True,
     ):
         """
         Initialize RulesetHandler.
@@ -523,6 +524,7 @@ class RulesetHandler:
             logger: Logger instance (creates default if None)
             list_pipelines_only: If True, only list available pipelines and return
             allow_empty_selection: Permit explicit selection to exclude all loaded rules
+            prepare_execution: Warm the analysis cache and build the EventFilter
         """
         cfg = ruleset_config or RulesetConfig()
 
@@ -608,6 +610,9 @@ class RulesetHandler:
             count = len(self.rulesets)
             self.logger.info(f"[+] {count} {'rule' if count == 1 else 'rules'} loaded")
             self._report_unrunnable_plans()
+
+            if not prepare_execution:
+                return
 
             analysis_cache.warm(self.rulesets)
             self.event_filter = EventFilter(self.rulesets, logger=self.logger)
