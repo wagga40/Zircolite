@@ -204,7 +204,7 @@ apart from builds and test runs.
 ## tool-benchmark.py
 
 Times Zircolite, [Hayabusa](https://github.com/Yamato-Security/hayabusa),
-[Chainsaw](https://github.com/WithSecureLabs/chainsaw) and
+[Chainsaw](https://github.com/WithSecureOpenSource/chainsaw) and
 [RSigma](https://github.com/timescale/rsigma) on the same logs. Each tool uses
 its own rules. See [the benchmark](../docs/Benchmark.md) for results and caveats.
 
@@ -225,7 +225,9 @@ pdm run python tools/tool-benchmark.py --events /path/to/evtx --only rsigma \
 ```
 
 To compare all four tools in a single session, omit `--only` and supply
-the paths for each tool.
+the paths for each tool. `--baseline-root`, `--hayabusa-previous`,
+`--chainsaw-previous` and `--rsigma-release` add a second version of a tool to
+the same session.
 
 ```sh
 pdm run python tools/tool-benchmark.py --events /path/to/evtx \
@@ -240,17 +242,28 @@ pdm run python tools/tool-benchmark.py --events /path/to/evtx \
     --rsigma-sigma /opt/sigma/rules \
     --rsigma-sigma /opt/sigma/rules-emerging-threats \
     --rsigma-sigma /opt/sigma/rules-threat-hunting \
+    --hayabusa-previous /opt/hayabusa-4.5.2/hayabusa \
+    --chainsaw-previous /opt/chainsaw-2.18.1/chainsaw \
+    --chainsaw-previous-mapping /opt/chainsaw-2.18.1/mappings/sigma-event-logs-all.yml \
+    --rsigma-release /opt/rsigma-0.31.0/rsigma \
+    --baseline-root /opt/zircolite-4.11.0 \
+    --baseline-python /opt/zircolite-4.11.0/.venv/bin/python \
     --idle-cores 1
 ```
 
 - Zircolite runs from this checkout under the current interpreter, with
   `rules/rules_windows_merged.json`. `--zircolite` names an executable instead (a
   standalone build), and `--zircolite-ruleset` another ruleset.
+- `--baseline-root` names a checkout of another Zircolite version, reported as
+  `zircolite-baseline`. It runs with the same ruleset, under `--baseline-python` when given,
+  so each version can keep the libraries its own lock file pins.
 - Hayabusa runs `dfir-timeline -w` from its own directory, so the `rules/` and `config/`
   beside the binary are the ones it loads. Update them yourself beforehand if you want
-  current rules; the script never does.
+  current rules; the script never does. `--hayabusa-previous` works the same way: give both
+  versions the same `rules/` to compare the engines alone.
 - Chainsaw needs a mapping file and at least one of `--chainsaw-sigma` (repeatable) and
-  `--chainsaw-rules`.
+  `--chainsaw-rules`. `--chainsaw-previous` gets the same rules, with
+  `--chainsaw-previous-mapping` when its release shipped another mapping file.
 - RSigma needs an EVTX build with flat fields and repeated `--event` support
   (Git `main` at `5727894` or later) and at least one `--rsigma-sigma` directory. Each pass
   runs `engine eval` once for all visible EVTX files. Before timing, the script
@@ -260,12 +273,19 @@ pdm run python tools/tool-benchmark.py --events /path/to/evtx \
   IDs for exact lookups and reads classic PowerShell data from `Data.#text`
   or `Data`. The report lists the original rule count, extra variants,
   skipped rules by reason and records processed.
+- `--rsigma-release` takes an RSigma release up to 0.31.0, reported as `rsigma-release`. Those
+  read one EVTX file per run and only in the nested shape of its XML, so a pass runs
+  `engine eval` once per file, one after another, with the same rules and pipeline and a jq
+  filter that lifts the fields. Its time adds up over the files, and its peak memory is that
+  of the largest run.
 - `--runs` (default 3) timed passes follow `--warmup`
   (default 1) unrecorded ones. The tools are interleaved and their order rotates every
   pass.
 - `--idle-cores N` makes each run wait until the machine has used fewer than N cores for
   three seconds in a row, for a machine shared with other work. An idle Mac keeps about half
   a core busy with its own services, so 1 is a workable value there.
+- A Mac left alone goes to sleep in the middle of a long session, and the timers stop with it.
+  Start the script with `caffeinate -i` there.
 
 Each pass records wall time, the peak RSS of the process tree, sampled every 20 ms by
 the same code as `throughput-benchmark.py`, and the CPU time of the process tree (user
