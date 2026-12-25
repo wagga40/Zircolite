@@ -126,11 +126,12 @@ SQL, offline. A package holds everything the logs do, so share it with the same 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/pics/benchmark-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/pics/benchmark-light.svg">
-  <img alt="Median wall time in seconds on a 10-core M1 Max. On one channel, Zircolite took 2.4, RSigma 5.0, Hayabusa 20.3 and Chainsaw 47.4. On eleven channels, Zircolite took 12.7, RSigma 31.3, Hayabusa 101.1 and Chainsaw 178.1." src="docs/pics/benchmark-light.svg">
+  <img alt="Median wall time in seconds on an 18-core M5 Pro, on one and eleven channels: Zircolite 1.4 and 5.2, its 4.11.0 release 1.5 and 6.5, RSigma main 2.8 and 15.6, its release 24.7 and 164.1, Hayabusa 4.6.0 9.6 and 33.4, 4.5.2 10.5 and 50.3, Chainsaw 2.18.3 19.0 and 79.0, 2.18.1 20.7 and 77.9." src="docs/pics/benchmark-light.svg">
 </picture>
 
-Zircolite finished both scans fastest; [RSigma](docs/Benchmark.md#rsigma-on-main) came second and
-used the least memory. [CPU time, memory, detections and method](docs/Benchmark.md).
+Zircolite finished both scans fastest and used the most memory; RSigma on `main` came second, and
+[its release](docs/Benchmark.md#two-versions-of-rsigma) used the least memory.
+[CPU time, memory, detections and method](docs/Benchmark.md).
 
 ## Tutorials, references and related projects
 
