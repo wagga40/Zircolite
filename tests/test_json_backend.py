@@ -92,15 +92,16 @@ def test_write_performance_report_handles_non_str_keys_and_paths(tmp_path):
     from zircolite.performance import write_performance_report
 
     out = tmp_path / "perf.json"
+    path = Path("logs") / "example"
     report = {
-        "path": Path("/tmp/example"),  # noqa: S108
+        "path": path,
         "nested": {1: "int-key", None: "none-key", ("a", 2): "tuple-key"},
     }
     write_performance_report(out, report)
     text = out.read_text(encoding="utf-8")
     assert text.endswith("\n")
     parsed = loads(text)
-    assert parsed["path"] == "/tmp/example"  # noqa: S108
+    assert parsed["path"] == str(path)
     assert parsed["nested"]["1"] == "int-key"
     assert parsed["nested"]["null"] == "none-key"
     assert parsed["nested"]["('a', 2)"] == "tuple-key"

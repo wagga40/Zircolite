@@ -6113,7 +6113,7 @@ class TestTask4CliUxEnhancements:
         ro_dir.mkdir()
         ro_dir.chmod(0o555)
         try:
-            if os.geteuid() == 0:
+            if hasattr(os, "geteuid") and os.geteuid() == 0:
                 pytest.skip("root ignores directory write permissions")
             result = subprocess.run(
                 [sys.executable, str(ROOT / "zircolite.py"), *flag],
