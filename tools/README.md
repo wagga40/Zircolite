@@ -210,7 +210,7 @@ its own rules. See [the benchmark](../docs/Benchmark.md) for results and caveats
 
 By default the script runs Zircolite and any other tools you specify. Use
 `--only` to run a single tool and skip all other version checks and scans.
-To reproduce the [RSigma `main` runs](../docs/Benchmark.md#two-versions-of-rsigma),
+To reproduce the [RSigma runs](../docs/Benchmark.md#rsigma-on-main),
 use RSigma `2359437` in `/opt/rsigma` and SigmaHQ `f76bd01` in `/opt/sigma`.
 Build once, then run the benchmark on each input directory.
 
@@ -224,10 +224,9 @@ pdm run python tools/tool-benchmark.py --events /path/to/evtx --only rsigma \
     --idle-cores 1
 ```
 
-To compare all four tools in a single session, omit `--only` and supply
-the paths for each tool. `--baseline-root`, `--hayabusa-previous`,
-`--chainsaw-previous` and `--rsigma-release` add a second version of a tool to
-the same session.
+To compare all four tools, omit `--only` and supply the paths for each tool.
+`--baseline-root`, `--hayabusa-previous` and `--chainsaw-previous` add a second
+version of a tool to the comparison.
 
 ```sh
 pdm run python tools/tool-benchmark.py --events /path/to/evtx \
@@ -245,7 +244,6 @@ pdm run python tools/tool-benchmark.py --events /path/to/evtx \
     --hayabusa-previous /opt/hayabusa-4.5.2/hayabusa \
     --chainsaw-previous /opt/chainsaw-2.18.1/chainsaw \
     --chainsaw-previous-mapping /opt/chainsaw-2.18.1/mappings/sigma-event-logs-all.yml \
-    --rsigma-release /opt/rsigma-0.31.0/rsigma \
     --baseline-root /opt/zircolite-4.11.0 \
     --baseline-python /opt/zircolite-4.11.0/.venv/bin/python \
     --idle-cores 1
@@ -273,18 +271,13 @@ pdm run python tools/tool-benchmark.py --events /path/to/evtx \
   IDs for exact lookups and reads classic PowerShell data from `Data.#text`
   or `Data`. The report lists the original rule count, extra variants,
   skipped rules by reason and records processed.
-- `--rsigma-release` takes an RSigma release up to 0.31.0, reported as `rsigma-release`. Those
-  read one EVTX file per run and only in the nested shape of its XML, so a pass runs
-  `engine eval` once per file, one after another, with the same rules and pipeline and a jq
-  filter that lifts the fields. Its time adds up over the files, and its peak memory is that
-  of the largest run.
 - `--runs` (default 3) timed passes follow `--warmup`
   (default 1) unrecorded ones. The tools are interleaved and their order rotates every
   pass.
 - `--idle-cores N` makes each run wait until the machine has used fewer than N cores for
   three seconds in a row, for a machine shared with other work. An idle Mac keeps about half
   a core busy with its own services, so 1 is a workable value there.
-- A Mac left alone goes to sleep in the middle of a long session, and the timers stop with it.
+- A Mac left alone goes to sleep in the middle of a long benchmark, and the timers stop with it.
   Start the script with `caffeinate -i` there.
 
 Each pass records wall time, the peak RSS of the process tree, sampled every 20 ms by
