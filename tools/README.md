@@ -210,7 +210,7 @@ its own rules. See [the benchmark](../docs/Benchmark.md) for results and caveats
 
 By default the script runs Zircolite and any other tools you specify. Use
 `--only` to run a single tool and skip all other version checks and scans.
-To reproduce the [December RSigma runs](../docs/Benchmark.md#rsigma-on-main),
+To reproduce the [RSigma `main` runs](../docs/Benchmark.md#two-versions-of-rsigma),
 use RSigma `2359437` in `/opt/rsigma` and SigmaHQ `f76bd01` in `/opt/sigma`.
 Build once, then run the benchmark on each input directory.
 
