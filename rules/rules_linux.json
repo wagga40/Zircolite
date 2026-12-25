@@ -6987,7 +6987,7 @@
   {
     "author": "Nasreddine Bencherchali (Nextron Systems)",
     "channel": [],
-    "description": "Detects attempts to exploit an apache spark server via CVE-2014-6287 from a commandline perspective",
+    "description": "Detects attempts to exploit an apache spark server via CVE-2022-33891 from a commandline perspective",
     "eventid": [],
     "falsepositives": [
       "Unlikely"
@@ -7002,11 +7002,11 @@
     },
     "required_fields": [
       "CommandLine",
-      "ParentImage"
+      "Image"
     ],
     "result_type": "event",
     "rule": [
-      "SELECT * FROM logs WHERE ParentImage LIKE '%\\\\bash' ESCAPE '\\' AND (CommandLine LIKE '%id -Gn `%' ESCAPE '\\' OR CommandLine LIKE '%id -Gn ''%' ESCAPE '\\')"
+      "SELECT * FROM logs WHERE Image LIKE '%/bash' ESCAPE '\\' AND (CommandLine LIKE '%id -Gn `%' ESCAPE '\\' OR CommandLine LIKE '%id -Gn ''%' ESCAPE '\\')"
     ],
     "schema_version": 2,
     "source": "sigmahq",

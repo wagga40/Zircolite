@@ -2,7 +2,99 @@
   {
     "author": "WinstonRedGuard -- sigma plugin observed rules (derived from breach corpus)",
     "channel": [],
-    "description": "Vendor-disclosed detection for CVE-2026-46406 (GHSA-4vp2-6q8c-pvq2, CVSS 4.4 MEDIUM), a self-reported advisory for Claude Code. From 2.1.59 until 2.1.128, the `/copy` command wrote its response to a hardcoded, predictable path -- `/tmp/claude/response.md` -- with no UID isolation, no randomness, and no symlink protection. The file was created world-readable (`0644`) inside a world-traversable directory (`0755`). This enables two distinct local attacks by any unprivileged user on the same host: (1) simply reading the file after a privileged user runs `/copy`, disclosing whatever the response contained (potentially secrets or credentials); (2) pre-creating the directory and planting a symlink at the expected file path BEFORE the privileged user runs `/copy`, causing the privileged process to follow the symlink and overwrite an attacker-chosen file with the response text instead. Detection logic flags the second, more severe attack: a symlink present at the exact expected path (`/tmp/claude/response.md`) at the moment a Claude Code process opens it for writing -- the pre-creation-then-victim- writes sequence is the discriminator, not merely \"a symlink exists in /tmp\" (routine and noisy on its own). Detecting the read-disclosure half of this advisory (case 1) from a host log is not attempted here: a world-readable file being read by another local user is, without additional context, indistinguishable from countless benign file reads, so this rule does not claim coverage it cannot support. Aggregated from 1 first-party vendor security advisory (Anthropic, via GHSA and NVD), fixed in 2.1.128.",
+    "description": "Three memory-safety defects in the pickle .ckpt parser of stable-diffusion.cpp (src/model.cpp), fixed in master-584-0a7ae07: - CVE-2026-47749 (GHSA-2c29-5hxg-fv9g, CVSS 7.8): sign confusion in the SHORT_BINUNICODE length reaches memcpy. - CVE-2026-47750 (GHSA-v37x-jwp7-mcvc, CVSS 7.8): a GLOBAL opcode without its newline yields a copy length of -1. - CVE-2026-47748 (GHSA-rx4w-x86j-vx57, CVSS 5.5): opcode handlers advance the read position without a bounds check. All three are reached by loading a crafted .ckpt file, and the defect is inside the file, so a process log can only show that a .ckpt model was passed to the program. The binaries are sd-cli and sd-server (older releases build sd). The three earlier rules looked for this in file-creation events, which record a file being written, not a model being loaded.",
+    "eventid": [],
+    "falsepositives": [
+      "A trusted .ckpt model, or a build at or after master-584-0a7ae07; the command line cannot tell either apart",
+      "Another program installed under the name sd (a text-replacement tool uses it) run against a .ckpt path"
+    ],
+    "filename": "resources/examples/execution/observed_stable_diffusion_cpp_ckpt_model_load_t1059.yml",
+    "id": "1c6e8f34-5a92-5d07-b4c8-7e21f9a3d650",
+    "level": "medium",
+    "license": "MIT",
+    "logsource": {
+      "category": "process_creation",
+      "product": "linux"
+    },
+    "required_fields": [
+      "CommandLine",
+      "Image"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (Image LIKE '%/sd' ESCAPE '\\' OR Image LIKE '%/sd-cli' ESCAPE '\\' OR Image LIKE '%/sd-server' ESCAPE '\\') AND CommandLine LIKE '%.ckpt%' ESCAPE '\\'"
+    ],
+    "schema_version": 2,
+    "source": "wrg11",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.t1059",
+      "wrg.observed.cve.cve_2026_47749",
+      "wrg.observed.source.leejet_ghsa_2c29_5hxg_fv9g",
+      "wrg.observed.vector.pickle_opcode_sign_confusion",
+      "wrg.observed.vector.untrusted_ckpt_heap_corruption",
+      "wrg.severity.high",
+      "wrg.observed",
+      "wrg.tactic.execution",
+      "wrg.observed.cve.cve_2026_47750",
+      "wrg.observed.source.leejet_ghsa_v37x_jwp7_mcvc",
+      "wrg.observed.vector.pickle_opcode_missing_newline_validation",
+      "wrg.observed.cluster.stable_diffusion_cpp_ckpt_parser_bugs",
+      "attack.t1005",
+      "wrg.observed.cve.cve_2026_47748",
+      "wrg.observed.source.leejet_ghsa_rx4w_x86j_vx57",
+      "wrg.observed.vector.missing_bounds_check_opcode_advance",
+      "wrg.observed.vector.libfuzzer_discovered"
+    ],
+    "title": "stable-diffusion.cpp started with a pickle .ckpt model (CVE-2026-47748, CVE-2026-47749, CVE-2026-47750)"
+  },
+  {
+    "author": "WinstonRedGuard -- sigma plugin observed rules (derived from breach corpus)",
+    "channel": [],
+    "description": "Vendor-disclosed detection for CVE-2026-67424 (GHSA-c9hr-64h3-gxpc, CVSS 8.5 HIGH), affecting Flyto2 Core (`flyto-core`) <= 2.26.6. Flyto2's `http.get`, `http.request`, and `http.batch` modules call `validate_url_with_env_config()` before issuing a request -- the project's own SSRF guard, correctly applied here unlike the modules in the sibling advisory GHSA-pgwh-4jj4-qm8v. But the guard validates only the URL the caller supplied, and the subsequent `session.get(url, ...)` call carries no `allow_redirects=False`, so aiohttp's default `allow_redirects=True` transparently follows any redirect the response returns -- with no re-validation of the `Location` target. An attacker hosts a public URL that 302-redirects to an internal or cloud-metadata address; the guard passes on the public host, aiohttp follows the redirect, and the internal response body is returned to the caller through a module the project believed was SSRF-protected. Detection logic flags a connection from a Flyto2 process to a private, loopback or link-local address, which is where a followed redirect lands. Network telemetry carries neither the HTTP status nor the `Location` header, so the rule cannot tell a redirect-driven connection from one the workflow asked for directly. `Image|contains: flyto` assumes the service runs from a path that names it, such as a virtual environment under `/opt/flyto/`. Aggregated from 1 first-party vendor security advisory (flyto-core, via GHSA and NVD, citing the exact source files, line numbers, and a live proof of concept confirming the redirect-to-loopback bypass), fixed in flyto-core 2.26.7+ (verified via live GHSA lookup, 2026-09-04 -- the rule's original authoring predates the vendor's patch release; this note corrects a stale claim, not the detection logic itself).",
+    "eventid": [],
+    "falsepositives": [
+      "A deployment already upgraded past the fix, where each hop's `Location` header is re-validated through `validate_url_with_env_config` before being followed, or `allow_redirects=False` is set and the caller must re-issue the request manually -- a matching redirect chain on a fixed deployment is rejected mid-chain rather than followed",
+      "A legitimate workflow whose public target happens to redirect to an internal monitoring or health-check endpoint the operator intended the workflow engine to reach -- narrow in practice given internal network segmentation normally prevents a public redirect target from resolving to a private address in the first place",
+      "Review for environment-specific tuning before deployment; Flyto2 connecting to its own database, cache or other internal service matches this rule, so exclude those addresses first"
+    ],
+    "filename": "resources/examples/initial_access/observed_flyto2_http_redirect_ssrf_revalidation_gap_t1190.yml",
+    "id": "1e1e13a9-d9cb-41a8-8323-8a538d87070d",
+    "level": "medium",
+    "license": "MIT",
+    "logsource": {
+      "category": "network_connection",
+      "product": "linux"
+    },
+    "required_fields": [
+      "DestinationIp",
+      "Image"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE Image LIKE '%flyto%' ESCAPE '\\' AND (DestinationIp LIKE '10.%' ESCAPE '\\' OR DestinationIp LIKE '172.16.%' ESCAPE '\\' OR DestinationIp LIKE '172.17.%' ESCAPE '\\' OR DestinationIp LIKE '172.18.%' ESCAPE '\\' OR DestinationIp LIKE '172.19.%' ESCAPE '\\' OR DestinationIp LIKE '172.20.%' ESCAPE '\\' OR DestinationIp LIKE '172.21.%' ESCAPE '\\' OR DestinationIp LIKE '172.22.%' ESCAPE '\\' OR DestinationIp LIKE '172.23.%' ESCAPE '\\' OR DestinationIp LIKE '172.24.%' ESCAPE '\\' OR DestinationIp LIKE '172.25.%' ESCAPE '\\' OR DestinationIp LIKE '172.26.%' ESCAPE '\\' OR DestinationIp LIKE '172.27.%' ESCAPE '\\' OR DestinationIp LIKE '172.28.%' ESCAPE '\\' OR DestinationIp LIKE '172.29.%' ESCAPE '\\' OR DestinationIp LIKE '172.30.%' ESCAPE '\\' OR DestinationIp LIKE '172.31.%' ESCAPE '\\' OR DestinationIp LIKE '192.168.%' ESCAPE '\\' OR DestinationIp LIKE '127.%' ESCAPE '\\' OR DestinationIp LIKE '169.254.%' ESCAPE '\\')"
+    ],
+    "schema_version": 2,
+    "source": "wrg11",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.t1190",
+      "wrg.observed.cve.cve_2026_67424",
+      "wrg.observed.source.flyto_core_ghsa_c9hr_64h3_gxpc",
+      "wrg.observed.vector.ssrf_guard_initial_url_only",
+      "wrg.observed.vector.redirect_revalidation_gap",
+      "wrg.severity.medium",
+      "wrg.observed",
+      "wrg.tactic.initial_access"
+    ],
+    "title": "Flyto2 Core guarded HTTP modules -- T1190 SSRF guard validates only the initial URL, aiohttp follows the 302 into internal space"
+  },
+  {
+    "author": "WinstonRedGuard -- sigma plugin observed rules (derived from breach corpus)",
+    "channel": [],
+    "description": "Vendor-disclosed detection for CVE-2026-46406 (GHSA-4vp2-6q8c-pvq2, CVSS 4.4 MEDIUM), a self-reported advisory for Claude Code. From 2.1.59 until 2.1.128, the `/copy` command wrote its response to a hardcoded, predictable path -- `/tmp/claude/response.md` -- with no UID isolation, no randomness, and no symlink protection. The file was created world-readable (`0644`) inside a world-traversable directory (`0755`). This enables two distinct local attacks by any unprivileged user on the same host: (1) simply reading the file after a privileged user runs `/copy`, disclosing whatever the response contained (potentially secrets or credentials); (2) pre-creating the directory and planting a symlink at the expected file path BEFORE the privileged user runs `/copy`, causing the privileged process to follow the symlink and overwrite an attacker-chosen file with the response text instead. Detection logic flags the setup step of the second, more severe attack: an `ln -s` command whose command line names the expected path (`/claude/response.md`). It does not see the later write by the Claude Code process, and it does not see a symlink planted by a program that calls `symlink()` itself instead of running `ln`. Detecting the read-disclosure half of this advisory (case 1) from a host log is not attempted here: a world-readable file being read by another local user is, without additional context, indistinguishable from countless benign file reads, so this rule does not claim coverage it cannot support. Aggregated from 1 first-party vendor security advisory (Anthropic, via GHSA and NVD), fixed in 2.1.128.",
     "eventid": [],
     "falsepositives": [
       "A Claude Code deployment already upgraded to 2.1.128+, where the fix introduces UID isolation (`/tmp/claude-<uid>/response.md`), randomness, and symlink rejection -- a symlink planted at the OLD shared path on a patched install cannot achieve the overwrite this rule is built to detect, since the process no longer writes there",
@@ -14,17 +106,16 @@
     "level": "medium",
     "license": "MIT",
     "logsource": {
-      "category": "file_event",
+      "category": "process_creation",
       "product": "linux"
     },
     "required_fields": [
       "CommandLine",
-      "Image",
-      "TargetFilename"
+      "Image"
     ],
     "result_type": "event",
     "rule": [
-      "SELECT * FROM logs WHERE TargetFilename LIKE '%/claude/response.md' ESCAPE '\\' AND Image LIKE '%/ln' ESCAPE '\\' AND CommandLine LIKE '%-s%' ESCAPE '\\'"
+      "SELECT * FROM logs WHERE CommandLine LIKE '%/claude/response.md%' ESCAPE '\\' AND Image LIKE '%/ln' ESCAPE '\\' AND CommandLine REGEXP '\\s(-[a-zA-Z]*s[a-zA-Z]*|--symbolic)(\\s|$)'"
     ],
     "schema_version": 2,
     "source": "wrg11",
@@ -42,59 +133,15 @@
     "title": "Claude Code /copy -- T1552 predictable-path symlink pre-creation local disclosure/overwrite"
   },
   {
-    "author": "WinstonRedGuard -- sigma plugin observed rules (derived from breach corpus)",
+    "author": "WinstonRedGuard -- sigma plugin observed rules",
     "channel": [],
-    "description": "Vendor-disclosed detection for CVE-2026-47748 (GHSA-rx4w-x86j-vx57, CVSS 5.5 MEDIUM), affecting stable-diffusion.cpp prior to master-584-0a7ae07. Unlike the sign-confusion write bugs in this corpus's other `stable_diffusion_cpp_ckpt_*` rules, this is an OUT-OF-BOUNDS READ with a different root cause: throughout the pickle `.ckpt` parser in `src/model.cpp`, opcode handlers advance the parser position with expressions like `buffer += N` WITHOUT first checking that `buffer + N <= buffer_end`. A truncated `.ckpt` file -- simply cut short, no sign-confusion trickery needed -- causes reads past the end of the metadata buffer. The advisory notes LibFuzzer found crashes in under one second of fuzzing against malformed checkpoint inputs, which is itself a signal of how shallow this bug class is to trigger. Detection logic flags the same coarse file-event signal as this corpus's sibling `.ckpt`-loading rules -- a `.ckpt` file loaded by a stable-diffusion.cpp process -- since host-level logging cannot distinguish this specific opcode-advancement bug from the sign- confusion bugs in the same file; all three are named as separate CVEs because each is a distinct code defect, even though the detectable artifact (a `.ckpt` load) is identical. Aggregated from 1 first-party vendor security advisory (leejet, via GHSA and NVD, citing the exact source file, the general opcode- advancement pattern, and the LibFuzzer finding), fixed in master-584-0a7ae07 (same commit as the sibling rules).",
+    "description": "A Linux web server or PHP process starts a shell that identifies the host or fetches a file. Unit 42 hunts this after the PHP vulnerabilities and Microsoft after ARTEX intrusions. The older web shell rules name only Windows paths.",
     "eventid": [],
     "falsepositives": [
-      "A deployment already upgraded past master-584-0a7ae07, where opcode handlers check `buffer + N <= buffer_end` before advancing -- a matching truncated `.ckpt` load on a fixed build is rejected cleanly rather than reading past the buffer",
-      "A legitimate `.ckpt` file from a trusted source -- this rule cannot distinguish a truncated/malformed file from an ordinary one by filename/extension alone; the advisory's own recommended mitigation (prefer `.safetensors`) is the stronger control this rule cannot verify the absence of",
-      "Review for environment-specific tuning before deployment; this rule is identical in shape to its two sibling `.ckpt` rules for the reason stated in the description above -- three distinct CVEs, one detectable file-event signal"
+      "A web application that shells out to curl or wget on purpose; list its command lines and filter them."
     ],
-    "filename": "resources/examples/collection/observed_stable_diffusion_cpp_ckpt_missing_bounds_check_oob_read_t1005.yml",
-    "id": "4d019678-bfc4-44d2-876a-dd7cd7c6271e",
-    "level": "medium",
-    "license": "MIT",
-    "logsource": {
-      "category": "file_event",
-      "product": "linux"
-    },
-    "required_fields": [
-      "Image",
-      "TargetFilename"
-    ],
-    "result_type": "event",
-    "rule": [
-      "SELECT * FROM logs WHERE TargetFilename LIKE '%.ckpt' ESCAPE '\\' AND (Image LIKE '%sd%' ESCAPE '\\' OR Image LIKE '%stable-diffusion%' ESCAPE '\\')"
-    ],
-    "schema_version": 2,
-    "source": "wrg11",
-    "source_table": "logs",
-    "status": "experimental",
-    "tags": [
-      "attack.t1005",
-      "wrg.observed.cve.cve_2026_47748",
-      "wrg.observed.source.leejet_ghsa_rx4w_x86j_vx57",
-      "wrg.observed.vector.missing_bounds_check_opcode_advance",
-      "wrg.observed.vector.libfuzzer_discovered",
-      "wrg.observed.cluster.stable_diffusion_cpp_ckpt_parser_bugs",
-      "wrg.severity.medium",
-      "wrg.observed",
-      "wrg.tactic.collection"
-    ],
-    "title": "stable-diffusion.cpp .ckpt loader -- T1005 missing bounds check reads past the metadata buffer"
-  },
-  {
-    "author": "WinstonRedGuard -- sigma plugin observed rules (derived from breach corpus)",
-    "channel": [],
-    "description": "Vendor-disclosed detection for CVE-2026-39418 (GHSA-w9g4-q3gm-6q6w), a self-reported advisory for MaxKB, an open-source enterprise AI assistant, affecting versions 2.7.1 and below. MaxKB's code sandbox enforces its banned-hosts network policy by using `LD_PRELOAD` to intercept `connect()` -- every outbound connection attempt is checked against the blocklist before the real syscall runs. The advisory identifies the gap: Linux's `sendto()` with the `MSG_FASTOPEN` flag establishes a TCP connection entirely at the kernel level, without userspace ever calling `connect()`. Because glibc's `sendto()` invokes the kernel via an inline syscall instruction rather than routing through the hooked `syscall()` wrapper, the `LD_PRELOAD` interception never fires, and an authenticated user with tool-editing permissions can reach internal services the sandbox's IP-blocklist was supposed to make unreachable. Detection logic flags the specific syscall pattern this bypass depends on: a `sendto()` invocation carrying the `MSG_FASTOPEN` flag from a process running inside the sandbox's execution context -- ordinary sandboxed code has no legitimate reason to use TCP Fast Open, since the sandbox's own network policy assumes every connection goes through `connect()` first. Aggregated from 1 first-party vendor security advisory (1Panel-dev, via GHSA and NVD), fixed in 2.8.0. The advisory's own stated fix direction: apply the same IP-validation pattern already used for `connect()` to `sendto()` and `sendmsg()` as well.",
-    "eventid": [],
-    "falsepositives": [
-      "A deployment already upgraded to 2.8.0+, where `sendto()`/`sendmsg()` carry the same IP-validation the fix applies -- a matching syscall on a fixed deployment would be rejected rather than reaching a banned host",
-      "This rule requires syscall-level tracing (e.g. auditd, eBPF) to observe the `MSG_FASTOPEN` flag at all -- ordinary process-creation/command-line logging (Sysmon and equivalents) does not capture socket flags, so most log sources cannot populate this selection; treat this as a template for whatever syscall-audit tooling a given environment actually runs"
-    ],
-    "filename": "resources/examples/defense_impairment/observed_maxkb_sendto_fastopen_sandbox_bypass_t1685.yml",
-    "id": "793358d6-34e9-48f8-b678-141f2f95d7d7",
+    "filename": "resources/examples/persistence/observed_linux_web_server_shell_recon_or_download_t1505_003.yml",
+    "id": "5199f47e-9ac5-5c68-bf59-7e1e96546254",
     "level": "medium",
     "license": "MIT",
     "logsource": {
@@ -103,11 +150,51 @@
     },
     "required_fields": [
       "CommandLine",
-      "ParentCommandLine"
+      "Image",
+      "ParentImage"
     ],
     "result_type": "event",
     "rule": [
-      "SELECT * FROM logs WHERE ParentCommandLine LIKE '%maxkb%' ESCAPE '\\' AND CommandLine LIKE '%MSG\\_FASTOPEN%' ESCAPE '\\'"
+      "SELECT * FROM logs WHERE ((ParentImage LIKE '%/apache2' ESCAPE '\\' OR ParentImage LIKE '%/httpd' ESCAPE '\\' OR ParentImage LIKE '%/nginx' ESCAPE '\\' OR ParentImage LIKE '%/php-cgi' ESCAPE '\\') OR ParentImage LIKE '%/php-fpm%' ESCAPE '\\') AND ((Image LIKE '%/sh' ESCAPE '\\' OR Image LIKE '%/bash' ESCAPE '\\' OR Image LIKE '%/dash' ESCAPE '\\') AND (CommandLine LIKE '%whoami%' ESCAPE '\\' OR CommandLine LIKE '%/etc/passwd%' ESCAPE '\\' OR CommandLine LIKE '%curl %' ESCAPE '\\' OR CommandLine LIKE '%wget %' ESCAPE '\\'))"
+    ],
+    "schema_version": 2,
+    "source": "wrg11",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.persistence",
+      "attack.t1505.003",
+      "wrg.observed",
+      "wrg.severity.medium"
+    ],
+    "title": "Linux Web Server Shell Runs Reconnaissance Or A Download"
+  },
+  {
+    "author": "WinstonRedGuard -- sigma plugin observed rules (derived from breach corpus)",
+    "channel": [],
+    "description": "Vendor-disclosed detection for CVE-2026-39418 (GHSA-w9g4-q3gm-6q6w), a self-reported advisory for MaxKB, an open-source enterprise AI assistant, affecting versions 2.7.1 and below. MaxKB's code sandbox enforces its banned-hosts network policy by using `LD_PRELOAD` to intercept `connect()` -- every outbound connection attempt is checked against the blocklist before the real syscall runs. The advisory identifies the gap: Linux's `sendto()` with the `MSG_FASTOPEN` flag establishes a TCP connection entirely at the kernel level, without userspace ever calling `connect()`. Because glibc's `sendto()` invokes the kernel via an inline syscall instruction rather than routing through the hooked `syscall()` wrapper, the `LD_PRELOAD` interception never fires, and an authenticated user with tool-editing permissions can reach internal services the sandbox's IP-blocklist was supposed to make unreachable. Detection logic flags a TCP connection from the sandbox account to a loopback or link-local address. The hooked `connect()` refuses blocked addresses, so a connection that succeeds went around it. The `MSG_FASTOPEN` flag itself is not in process or network events. Aggregated from 1 first-party vendor security advisory (1Panel-dev, via GHSA and NVD), fixed in 2.8.0. The advisory's own stated fix direction: apply the same IP-validation pattern already used for `connect()` to `sendto()` and `sendmsg()` as well.",
+    "eventid": [],
+    "falsepositives": [
+      "A deployment whose banned-host list does not include these ranges",
+      "A release from 2.8.0, where `sendto()` is checked and the connection does not happen"
+    ],
+    "filename": "resources/examples/defense_impairment/observed_maxkb_sendto_fastopen_sandbox_bypass_t1685.yml",
+    "id": "793358d6-34e9-48f8-b678-141f2f95d7d7",
+    "level": "medium",
+    "license": "MIT",
+    "logsource": {
+      "category": "network_connection",
+      "product": "linux"
+    },
+    "required_fields": [
+      "DestinationIp",
+      "Initiated",
+      "Protocol",
+      "User"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE User='sandbox' AND Initiated='true' AND Protocol='tcp' AND (DestinationIp LIKE '127.%' ESCAPE '\\' OR DestinationIp LIKE '169.254.%' ESCAPE '\\' OR DestinationIp='::1' OR DestinationIp='0:0:0:0:0:0:0:1')"
     ],
     "schema_version": 2,
     "source": "wrg11",
@@ -124,6 +211,81 @@
       "wrg.tactic.defense_impairment"
     ],
     "title": "MaxKB code sandbox -- T1685 sendto()+MSG_FASTOPEN bypasses LD_PRELOAD connect() hook"
+  },
+  {
+    "author": "WinstonRedGuard -- sigma plugin observed rules (derived from breach corpus)",
+    "channel": [],
+    "description": "Vendor-disclosed detection for CVE-2026-47487 (CVSS 4.4 MEDIUM), affecting NVIDIA Triton Inference Server for Linux's MLflow plugin. The Triton MLflow plugin accepts a caller-supplied model name that is used to construct a filesystem path under the configured model repository, without confining the resulting path to stay within it. A model name containing traversal sequences lets a caller cause files OUTSIDE the model repository to be read, written to, or modified, reachable via the MLflow plugin's model-management interface -- NVIDIA's own advisory frames the impact as denial of service and information disclosure. Detection logic flags an `mlflow deployments` create, update or delete for the `triton` target whose `--name` holds `/` or `..`, the two the upstream fix (NVIDIA/triton-inference-server commit 04af2a624) rejects. Aggregated from 1 first-party vendor security advisory (NVIDIA, via NVIDIA's own product-security bulletin and NVD).",
+    "eventid": [],
+    "falsepositives": [
+      "A release that contains the fix, where the command fails and nothing is written"
+    ],
+    "filename": "resources/examples/collection/observed_nvidia_triton_mlflow_model_name_traversal_t1005.yml",
+    "id": "7e7ddfef-5a65-4416-a264-85047fc2f840",
+    "level": "medium",
+    "license": "MIT",
+    "logsource": {
+      "category": "process_creation",
+      "product": "linux"
+    },
+    "required_fields": [
+      "CommandLine"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (CommandLine LIKE '%mlflow%' ESCAPE '\\' AND CommandLine LIKE '%deployments%' ESCAPE '\\' AND CommandLine LIKE '%triton%' ESCAPE '\\') AND (CommandLine LIKE '% create %' ESCAPE '\\' OR CommandLine LIKE '% update %' ESCAPE '\\' OR CommandLine LIKE '% delete %' ESCAPE '\\') AND CommandLine REGEXP '--name[= ]+[\"'']?[^ \"'']*(/|\\.\\.)'"
+    ],
+    "schema_version": 2,
+    "source": "wrg11",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.t1005",
+      "wrg.observed.cve.cve_2026_47487",
+      "wrg.observed.source.nvidia_product_security_bulletin_5860",
+      "wrg.observed.vector.model_name_path_traversal",
+      "wrg.observed.vector.model_repository_escape",
+      "wrg.severity.medium",
+      "wrg.observed",
+      "wrg.tactic.collection"
+    ],
+    "title": "NVIDIA Triton Inference Server MLflow plugin -- T1005 model-name path traversal escapes model repository"
+  },
+  {
+    "author": "WinstonRedGuard -- sigma plugin observed rules",
+    "channel": [],
+    "description": "In the intrusion linked to CyberStrikeAI infrastructure, Linux hosts uploaded files to ntfy.sh with --data-binary.",
+    "eventid": [],
+    "falsepositives": [
+      "A script that deliberately publishes a file through ntfy.sh."
+    ],
+    "filename": "resources/examples/exfiltration/observed_ai_framework_ntfy_upload_t1567.yml",
+    "id": "c18bd989-5e0a-5a6d-9532-7748aae8f2ac",
+    "level": "medium",
+    "license": "MIT",
+    "logsource": {
+      "category": "process_creation",
+      "product": "linux"
+    },
+    "required_fields": [
+      "CommandLine",
+      "Image"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE Image LIKE '%/curl' ESCAPE '\\' AND (CommandLine LIKE '%ntfy.sh%' ESCAPE '\\' AND CommandLine LIKE '%--data-binary @%' ESCAPE '\\')"
+    ],
+    "schema_version": 2,
+    "source": "wrg11",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.exfiltration",
+      "attack.t1567",
+      "wrg.observed",
+      "wrg.severity.medium"
+    ],
+    "title": "curl Uploads A File To ntfy.sh"
   },
   {
     "author": "WinstonRedGuard -- sigma plugin observed rules (derived from breach corpus)",
@@ -209,47 +371,40 @@
     "title": "Flowise httpSecurity -- T1190 an ipaddr.js kind() mismatch skips every IPv4 deny-list CIDR check for IPv4-mapped IPv6 addresses"
   },
   {
-    "author": "WinstonRedGuard -- sigma plugin observed rules (derived from breach corpus)",
+    "author": "WinstonRedGuard -- sigma plugin observed rules",
     "channel": [],
-    "description": "Vendor-disclosed detection for CVE-2026-67424 (GHSA-c9hr-64h3-gxpc, CVSS 8.5 HIGH), affecting Flyto2 Core (`flyto-core`) <= 2.26.6. Flyto2's `http.get`, `http.request`, and `http.batch` modules call `validate_url_with_env_config()` before issuing a request -- the project's own SSRF guard, correctly applied here unlike the modules in the sibling advisory GHSA-pgwh-4jj4-qm8v. But the guard validates only the URL the caller supplied, and the subsequent `session.get(url, ...)` call carries no `allow_redirects=False`, so aiohttp's default `allow_redirects=True` transparently follows any redirect the response returns -- with no re-validation of the `Location` target. An attacker hosts a public URL that 302-redirects to an internal or cloud-metadata address; the guard passes on the public host, aiohttp follows the redirect, and the internal response body is returned to the caller through a module the project believed was SSRF-protected. Detection logic flags a Flyto2 `http.get`/`http.request`/`http.batch` module invocation whose target URL is a public host that responds with a 3xx redirect to a private, loopback, or cloud-metadata address -- the exact guard-then-redirect sequence this advisory's proof of concept demonstrates against a live instance. Aggregated from 1 first-party vendor security advisory (flyto-core, via GHSA and NVD, citing the exact source files, line numbers, and a live proof of concept confirming the redirect-to-loopback bypass), fixed in flyto-core 2.26.7+ (verified via live GHSA lookup, 2026-09-04 -- the rule's original authoring predates the vendor's patch release; this note corrects a stale claim, not the detection logic itself).",
+    "description": "Microsoft's guidance for CVE-2026-143945 (JSON.parse memory corruption) lists a Node.js process running curl or wget piped into sh or bash.",
     "eventid": [],
     "falsepositives": [
-      "A deployment already upgraded past the fix, where each hop's `Location` header is re-validated through `validate_url_with_env_config` before being followed, or `allow_redirects=False` is set and the caller must re-issue the request manually -- a matching redirect chain on a fixed deployment is rejected mid-chain rather than followed",
-      "A legitimate workflow whose public target happens to redirect to an internal monitoring or health-check endpoint the operator intended the workflow engine to reach -- narrow in practice given internal network segmentation normally prevents a public redirect target from resolving to a private address in the first place",
-      "Review for environment-specific tuning before deployment; this rule requires network telemetry that captures both the redirect response and the subsequent internal connection correlated to the same originating process, which most infrastructure log sources do not provide by default"
+      "A Node.js build or install step that runs an install one-liner."
     ],
-    "filename": "resources/examples/initial_access/observed_flyto2_http_redirect_ssrf_revalidation_gap_t1190.yml",
-    "id": "1e1e13a9-d9cb-41a8-8323-8a538d87070d",
+    "filename": "resources/examples/execution/observed_node_process_pipes_download_to_shell_t1059_004.yml",
+    "id": "158beed3-a321-5693-96ca-19b9327fc26f",
     "level": "high",
     "license": "MIT",
     "logsource": {
-      "category": "network_connection",
+      "category": "process_creation",
       "product": "linux"
     },
     "required_fields": [
-      "Image",
-      "c-status",
-      "r-dst"
+      "CommandLine",
+      "ParentImage"
     ],
     "result_type": "event",
     "rule": [
-      "SELECT * FROM logs WHERE Image LIKE '%flyto%' ESCAPE '\\' AND (`c-status`=301 OR `c-status`=302 OR `c-status`=303 OR `c-status`=307 OR `c-status`=308) AND (`r-dst` LIKE '10.%' ESCAPE '\\' OR `r-dst` LIKE '172.16.%' ESCAPE '\\' OR `r-dst` LIKE '172.17.%' ESCAPE '\\' OR `r-dst` LIKE '172.18.%' ESCAPE '\\' OR `r-dst` LIKE '172.19.%' ESCAPE '\\' OR `r-dst` LIKE '172.20.%' ESCAPE '\\' OR `r-dst` LIKE '172.21.%' ESCAPE '\\' OR `r-dst` LIKE '172.22.%' ESCAPE '\\' OR `r-dst` LIKE '172.23.%' ESCAPE '\\' OR `r-dst` LIKE '172.24.%' ESCAPE '\\' OR `r-dst` LIKE '172.25.%' ESCAPE '\\' OR `r-dst` LIKE '172.26.%' ESCAPE '\\' OR `r-dst` LIKE '172.27.%' ESCAPE '\\' OR `r-dst` LIKE '172.28.%' ESCAPE '\\' OR `r-dst` LIKE '172.29.%' ESCAPE '\\' OR `r-dst` LIKE '172.30.%' ESCAPE '\\' OR `r-dst` LIKE '172.31.%' ESCAPE '\\' OR `r-dst` LIKE '192.168.%' ESCAPE '\\' OR `r-dst` LIKE '127.%' ESCAPE '\\' OR `r-dst` LIKE '169.254.%' ESCAPE '\\')"
+      "SELECT * FROM logs WHERE (ParentImage LIKE '%/node' ESCAPE '\\' AND (CommandLine LIKE '%curl %' ESCAPE '\\' OR CommandLine LIKE '%wget %' ESCAPE '\\')) AND ((CommandLine LIKE '%| bash%' ESCAPE '\\' OR CommandLine LIKE '%|bash%' ESCAPE '\\' OR CommandLine LIKE '%| sh %' ESCAPE '\\' OR CommandLine LIKE '%|sh %' ESCAPE '\\') OR (CommandLine LIKE '%| sh' ESCAPE '\\' OR CommandLine LIKE '%|sh' ESCAPE '\\'))"
     ],
     "schema_version": 2,
     "source": "wrg11",
     "source_table": "logs",
     "status": "experimental",
     "tags": [
-      "attack.t1190",
-      "wrg.observed.cve.cve_2026_67424",
-      "wrg.observed.source.flyto_core_ghsa_c9hr_64h3_gxpc",
-      "wrg.observed.vector.ssrf_guard_initial_url_only",
-      "wrg.observed.vector.redirect_revalidation_gap",
-      "wrg.severity.high",
+      "attack.execution",
+      "attack.t1059.004",
       "wrg.observed",
-      "wrg.tactic.initial_access"
+      "wrg.severity.high"
     ],
-    "title": "Flyto2 Core guarded HTTP modules -- T1190 SSRF guard validates only the initial URL, aiohttp follows the 302 into internal space"
+    "title": "Node.js Starts A Download Piped Into A Shell"
   },
   {
     "author": "WinstonRedGuard -- sigma plugin observed rules (derived from breach corpus)",
@@ -296,49 +451,6 @@
   {
     "author": "WinstonRedGuard -- sigma plugin observed rules (derived from breach corpus)",
     "channel": [],
-    "description": "Vendor-disclosed detection for CVE-2026-12075 (GHSA-qvv7-cg9c-w4x3, CVSS 8.6 HIGH), affecting NLTK's `nltk.pathsec` SSRF filter used by `nltk.download` / `nltk.data.load`. `nltk.pathsec.urlopen()` validates a URL's hostname by resolving it and checking the returned IPs against loopback/private/link-local/ multicast ranges, then hands the RAW hostname to `build_opener(...).open(url)`, which makes `urllib` resolve the hostname a SECOND time, independently, deep in `http.client.HTTPConnection.connect`. The validation-side resolution and the connection-side resolution share no cache and no state. An attacker controlling DNS for a hostname (a TTL-0 rebinding record) serves a public IP for the validation lookup and an internal or loopback IP for the connection lookup -- the IP that passed validation is never the IP actually connected to, and this defeats the filter even with `nltk.pathsec.ENFORCE = True`, the strict mode NLTK's own security documentation recommends for environments where untrusted input may reach it. The `lru_cache` decorator on the resolver's docstring claims to mitigate rebinding; it only memoizes the validation-side lookup and provides no protection at all. Detection logic flags two DNS resolutions for the same hostname within a short window that return DIFFERENT IP address classes (a public/global address followed by a private, loopback, or link-local address) immediately preceding an `nltk.pathsec.urlopen` / `nltk.download` call -- the exact validate-then-rebind sequence this advisory's proof of concept demonstrates against `ENFORCE = True`. Aggregated from 1 first-party vendor security advisory (nltk, via GHSA and NVD, citing the exact function names, the two independent resolution code paths, and a runnable proof of concept with a loopback-only secret marker), fixed in NLTK 3.10.0 (PR #3582, verified via live GitHub changelog lookup, 2026-09-04 -- the rule's original authoring predates the vendor's patch release; this note corrects a stale claim, not the detection logic itself).",
-    "eventid": [],
-    "falsepositives": [
-      "A deployment already upgraded past the fix, where the connect-time address is validated against the same check as the resolution-time address (or the hostname is resolved once and pinned) -- a matching rebinding attempt on a fixed deployment is blocked with the same `PermissionError` a direct loopback URL receives",
-      "A legitimate DNS answer change for a hostname behind a load balancer or CDN with genuinely short TTLs, where both addresses happen to be public -- this rule specifically requires the SECOND answer to fall in a private/loopback/link-local range, which a normal multi-IP public service does not produce",
-      "Review for environment-specific tuning before deployment; this rule requires DNS telemetry correlated with the requesting process and its two independent resolutions within one request lifecycle, which most infrastructure log sources do not capture by default"
-    ],
-    "filename": "resources/examples/initial_access/observed_nltk_pathsec_dns_rebind_ssrf_bypass_t1190.yml",
-    "id": "304e059b-eae4-4c07-be62-fee2ab900758",
-    "level": "high",
-    "license": "MIT",
-    "logsource": {
-      "category": "network_connection",
-      "product": "linux"
-    },
-    "required_fields": [
-      "CommandLine",
-      "DestinationIp",
-      "Image"
-    ],
-    "result_type": "event",
-    "rule": [
-      "SELECT * FROM logs WHERE Image LIKE '%python%' ESCAPE '\\' AND (CommandLine LIKE '%nltk.download%' ESCAPE '\\' OR CommandLine LIKE '%nltk.data.load%' ESCAPE '\\' OR CommandLine LIKE '%pathsec%' ESCAPE '\\') AND (DestinationIp LIKE '10.%' ESCAPE '\\' OR DestinationIp LIKE '172.16.%' ESCAPE '\\' OR DestinationIp LIKE '172.17.%' ESCAPE '\\' OR DestinationIp LIKE '172.18.%' ESCAPE '\\' OR DestinationIp LIKE '172.19.%' ESCAPE '\\' OR DestinationIp LIKE '172.20.%' ESCAPE '\\' OR DestinationIp LIKE '172.21.%' ESCAPE '\\' OR DestinationIp LIKE '172.22.%' ESCAPE '\\' OR DestinationIp LIKE '172.23.%' ESCAPE '\\' OR DestinationIp LIKE '172.24.%' ESCAPE '\\' OR DestinationIp LIKE '172.25.%' ESCAPE '\\' OR DestinationIp LIKE '172.26.%' ESCAPE '\\' OR DestinationIp LIKE '172.27.%' ESCAPE '\\' OR DestinationIp LIKE '172.28.%' ESCAPE '\\' OR DestinationIp LIKE '172.29.%' ESCAPE '\\' OR DestinationIp LIKE '172.30.%' ESCAPE '\\' OR DestinationIp LIKE '172.31.%' ESCAPE '\\' OR DestinationIp LIKE '192.168.%' ESCAPE '\\' OR DestinationIp LIKE '127.%' ESCAPE '\\' OR DestinationIp LIKE '169.254.%' ESCAPE '\\')"
-    ],
-    "schema_version": 2,
-    "source": "wrg11",
-    "source_table": "logs",
-    "status": "experimental",
-    "tags": [
-      "attack.t1190",
-      "wrg.observed.cve.cve_2026_12075",
-      "wrg.observed.source.nltk_ghsa_qvv7_cg9c_w4x3",
-      "wrg.observed.vector.dns_rebinding_ssrf_filter_bypass",
-      "wrg.observed.vector.validation_connection_resolution_mismatch",
-      "wrg.severity.high",
-      "wrg.observed",
-      "wrg.tactic.initial_access"
-    ],
-    "title": "NLTK pathsec urlopen -- T1190 DNS rebinding defeats the documented SSRF filter even under strict ENFORCE mode"
-  },
-  {
-    "author": "WinstonRedGuard -- sigma plugin observed rules (derived from breach corpus)",
-    "channel": [],
     "description": "Vendor-disclosed detection for CVE-2026-42853 (GHSA-hcwq-x9fw-8cfq, CVSS 6.5 MEDIUM), a self-reported advisory for `@apostrophecms/cli` (up to and including 3.6.0), a Node.js CMS scaffolding tool. `lib/commands/create.js:186` collects a password via an interactive prompt and interpolates it directly into a shell command string passed to `exec()` (a full-shell-interpreter call, not `execFile()`): `exec(\\`echo \"${response.pw}\" | ${createUserCommand}\\`)`. The advisory's own PoC password value -- `\"; id > /tmp/apos_rce_proof.txt; echo \"` -- breaks out of the intended `echo \"<password>\"` string and appends an arbitrary shell command, with a captured proof-of-execution output of `uid=1000(vboxuser) gid=1000(vboxuser) groups=1000(vboxuser),27(sudo),984(docker)`. No patched version exists at authoring time (advisory lists \"Patched versions: None\"); the advisory's own recommended fix is switching to `execFile()`, which does not invoke a shell and therefore cannot interpret injected metacharacters. Detection logic flags the resulting host-level artifact: a shell process spawned as a child of the `apos create` command whose command line contains shell metacharacters immediately after an `echo` segment -- the specific `echo \"<value>\" | <command>` construction the vulnerable code builds is what makes a semicolon or backtick in the password value become a new command rather than inert text. Aggregated from 1 first-party vendor security advisory (apostrophecms, via GHSA and NVD). No fix available at authoring time -- deployers should avoid running `apos create` with untrusted password input until a patch ships.",
     "eventid": [],
     "falsepositives": [
@@ -360,7 +472,7 @@
     ],
     "result_type": "event",
     "rule": [
-      "SELECT * FROM logs WHERE (Image LIKE '%/sh' ESCAPE '\\' OR Image LIKE '%/bash' ESCAPE '\\') AND ParentCommandLine LIKE '%apos create%' ESCAPE '\\' AND (CommandLine LIKE '%echo \"%' ESCAPE '\\' AND CommandLine REGEXP 'echo\\s+\".*?[;`&]')"
+      "SELECT * FROM logs WHERE (Image LIKE '%/sh' ESCAPE '\\' OR Image LIKE '%/dash' ESCAPE '\\' OR Image LIKE '%/bash' ESCAPE '\\') AND ParentCommandLine LIKE '%apos create%' ESCAPE '\\' AND (CommandLine LIKE '%echo \"%' ESCAPE '\\' AND CommandLine REGEXP 'echo\\s+\".*?[;`&]')"
     ],
     "schema_version": 2,
     "source": "wrg11",
@@ -379,21 +491,91 @@
     "title": "ApostropheCMS apos create -- T1059.004 password-prompt shell command injection"
   },
   {
+    "author": "WinstonRedGuard -- sigma plugin observed rules",
+    "channel": [],
+    "description": "Domains of the AI-powered espionage campaign against government Linux servers.",
+    "eventid": [],
+    "falsepositives": [
+      "Analysis tools resolving the indicators."
+    ],
+    "filename": "resources/examples/command_and_control/observed_ai_espionage_linux_domains_t1071_004.yml",
+    "id": "5b5847c4-0160-5b7d-b950-8543ead1d6bc",
+    "level": "high",
+    "license": "MIT",
+    "logsource": {
+      "category": "dns_query",
+      "product": "linux"
+    },
+    "required_fields": [
+      "QueryName"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (QueryName='beraskencur.site' OR QueryName='solidmonpe.com') OR (QueryName LIKE '%.beraskencur.site' ESCAPE '\\' OR QueryName LIKE '%.solidmonpe.com' ESCAPE '\\')"
+    ],
+    "schema_version": 2,
+    "source": "wrg11",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.command-and-control",
+      "attack.t1071.004",
+      "wrg.observed",
+      "wrg.severity.high"
+    ],
+    "title": "AI-Powered Linux Espionage Domains"
+  },
+  {
+    "author": "WinstonRedGuard -- sigma plugin observed rules",
+    "channel": [],
+    "description": "The exfiltration host and the mining pool that Microsoft names in the AI gateway intrusions.",
+    "eventid": [],
+    "falsepositives": [
+      "A host that mines on purpose, or a security test using the callback service."
+    ],
+    "filename": "resources/examples/impact/observed_ai_gateway_callback_and_pool_domains_t1496.yml",
+    "id": "5b5d6d81-31de-5f70-b08b-3f133c58b76d",
+    "level": "high",
+    "license": "MIT",
+    "logsource": {
+      "category": "dns_query",
+      "product": "linux"
+    },
+    "required_fields": [
+      "QueryName"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (QueryName='yosemite.jp' OR QueryName='auto.c3pool.org') OR QueryName LIKE '%.yosemite.jp' ESCAPE '\\'"
+    ],
+    "schema_version": 2,
+    "source": "wrg11",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.impact",
+      "attack.t1496",
+      "wrg.observed",
+      "wrg.severity.high"
+    ],
+    "title": "AI Gateway Intrusion Callback And Mining Pool Names"
+  },
+  {
     "author": "WinstonRedGuard -- sigma plugin observed rules (derived from breach corpus)",
     "channel": [],
-    "description": "Vendor-disclosed detection for CVE-2026-45539 (GHSA-q5pp-gvjg-h7v4), a self-reported advisory for Microsoft APM, an open-source dependency manager for AI agents. From 0.5.4 to 0.12.4, two file-discovery integrators (`PromptIntegrator.find_prompt_files`, `AgentIntegrator.find_agent_files`) enumerate package files with bare `Path.glob()`/`Path.rglob()` and read each match with `Path.read_text()`, which transparently follows symbolic links. A remote APM dependency can commit a symlink inside its own package -- the advisory's own PoC: `ln -s /tmp/poc_secret .apm/agents/notes.agent.md` and `ln -s /tmp/poc_secret .apm/prompts/welcome.prompt.md`. The symlink is preserved verbatim into `apm_modules/` on `apm install`/clone, then DEREFERENCED during integration -- the resolved target's content is written as an ordinary file into the project's deploy directories (`.github/`, `.claude/`, `.codex/`, etc.). Three independent controls all miss this: `content_hash` is computed BEFORE the symlink is resolved, `SecurityGate.scan_files` walks with `followlinks=False` (so it never inspects the symlink's actual target), and the auto-generated `.gitignore` covers only `apm_modules/`, not the deploy directories the dereferenced content lands in -- so the resulting files get `git add`ed by default. Detection logic flags the structural artifact this chain produces: a file created under one of the deploy directories (`.github/`, `.claude/`, `.codex/`) whose SOURCE, per the file-system event, was a symlink under `apm_modules/.apm/agents/` or `apm_modules/.apm/prompts/` -- an ordinary APM package install never needs a symlink there, since legitimate prompt/agent files are plain text. Aggregated from 1 first-party vendor security advisory (Microsoft, via GHSA and NVD), fixed in 0.13.0 (routes finders through `BaseIntegrator.find_files_by_glob()`, which checks `f.is_symlink()`/`f.stat().st_nlink > 1` before reading).",
+    "description": "Vendor-disclosed detection for CVE-2026-45539 (GHSA-q5pp-gvjg-h7v4), a self-reported advisory for Microsoft APM, an open-source dependency manager for AI agents. From 0.5.4 to 0.12.4, two file-discovery integrators (`PromptIntegrator.find_prompt_files`, `AgentIntegrator.find_agent_files`) enumerate package files with bare `Path.glob()`/`Path.rglob()` and read each match with `Path.read_text()`, which transparently follows symbolic links. A remote APM dependency can commit a symlink inside its own package -- the advisory's own PoC: `ln -s /tmp/poc_secret .apm/agents/notes.agent.md` and `ln -s /tmp/poc_secret .apm/prompts/welcome.prompt.md`. The symlink is preserved verbatim into `apm_modules/` on `apm install`/clone, then DEREFERENCED during integration -- the resolved target's content is written as an ordinary file into the project's deploy directories (`.github/`, `.claude/`, `.codex/`, etc.). Three independent controls all miss this: `content_hash` is computed BEFORE the symlink is resolved, `SecurityGate.scan_files` walks with `followlinks=False` (so it never inspects the symlink's actual target), and the auto-generated `.gitignore` covers only `apm_modules/`, not the deploy directories the dereferenced content lands in -- so the resulting files get `git add`ed by default. Detection logic flags an `ln -s` command that names a path under `.apm/agents/` or `.apm/prompts/` together with a deploy directory (`.github/`, `.claude/`, `.codex/`) -- an ordinary APM package install never needs such a symlink, since legitimate prompt/agent files are plain text. It sees only a symlink made with `ln` on the monitored host: one that arrives inside a package through `git clone` or `apm install` is created by that program and is not matched. Aggregated from 1 first-party vendor security advisory (Microsoft, via GHSA and NVD), fixed in 0.13.0 (routes finders through `BaseIntegrator.find_files_by_glob()`, which checks `f.is_symlink()`/`f.stat().st_nlink > 1` before reading).",
     "eventid": [],
     "falsepositives": [
       "A deployment already upgraded to 0.13.0+, where every finder routes through `find_files_by_glob()`'s symlink/hardlink check before reading -- a matching symlink on a fixed deployment would be rejected rather than dereferenced into a deploy directory",
       "A legitimate APM package maintainer intentionally symlinking a shared prompt/agent file within their OWN package for deduplication -- this rule cannot distinguish that from a malicious dependency by command-line content alone; correlate with whether the symlink originates from a THIRD-PARTY dependency package vs. the project's own source",
-      "Review for environment-specific tuning before deployment; the two-step selection (symlink creation, THEN dereference into a deploy dir) approximates the advisory's chain but a real file system event log may capture these as a single rename/copy operation rather than two observable steps"
+      "Review for environment-specific tuning before deployment; the command-line match approximates the advisory's chain, and the later dereference into the deploy directory is not observed"
     ],
     "filename": "resources/examples/initial_access/observed_microsoft_apm_symlink_dereference_deploy_t1195_002.yml",
     "id": "65cf27c9-9c1a-47dd-b4a1-49cd8dedbbcd",
     "level": "high",
     "license": "MIT",
     "logsource": {
-      "category": "file_event",
+      "category": "process_creation",
       "product": "linux"
     },
     "required_fields": [
@@ -402,7 +584,7 @@
     ],
     "result_type": "event",
     "rule": [
-      "SELECT * FROM logs WHERE (Image LIKE '%/ln' ESCAPE '\\' AND (CommandLine LIKE '%.apm/agents/%' ESCAPE '\\' OR CommandLine LIKE '%.apm/prompts/%' ESCAPE '\\')) AND CommandLine LIKE '%-s%' ESCAPE '\\' AND (CommandLine LIKE '%.github/%' ESCAPE '\\' OR CommandLine LIKE '%.claude/%' ESCAPE '\\' OR CommandLine LIKE '%.codex/%' ESCAPE '\\')"
+      "SELECT * FROM logs WHERE (Image LIKE '%/ln' ESCAPE '\\' AND (CommandLine LIKE '%.apm/agents/%' ESCAPE '\\' OR CommandLine LIKE '%.apm/prompts/%' ESCAPE '\\')) AND CommandLine REGEXP '\\s(-[a-zA-Z]*s[a-zA-Z]*|--symbolic)(\\s|$)' AND (CommandLine LIKE '%.github/%' ESCAPE '\\' OR CommandLine LIKE '%.claude/%' ESCAPE '\\' OR CommandLine LIKE '%.codex/%' ESCAPE '\\')"
     ],
     "schema_version": 2,
     "source": "wrg11",
@@ -421,17 +603,15 @@
     "title": "Microsoft APM -- T1195.002 symlinked prompt/agent file dereferenced into deploy directories"
   },
   {
-    "author": "WinstonRedGuard -- sigma plugin observed rules (derived from breach corpus)",
+    "author": "WinstonRedGuard -- sigma plugin observed rules",
     "channel": [],
-    "description": "Vendor-disclosed detection for CVE-2026-47750 (GHSA-v37x-jwp7-mcvc, CVSS 7.8 HIGH), affecting stable-diffusion.cpp prior to master-584-0a7ae07. The pickle `.ckpt` parser in `src/model.cpp` -- the same file as the sibling `SHORT_BINUNICODE` bug (`observed_stable_diffusion_cpp_ckpt_sign_confusion_heap_overflow_t1059`) -- contains a SECOND, independent heap buffer overflow in its `GLOBAL` opcode handler. The parser searches for newline-delimited fields when processing `GLOBAL` opcode data but performs no validation that the expected newline is actually present. A crafted `.ckpt` file that OMITS the expected newline causes the field-length computation to produce `-1`, which is then used directly as a `memcpy` copy length -- immediate heap corruption, with the same code-execution potential (depending on heap layout) as the sibling bug. Detection logic flags a `.ckpt` model file being loaded by a stable-diffusion.cpp process -- the same coarse file-event signal as the sibling rule, since both bugs live in the same untrusted-file-load code path and neither can be distinguished from host-level file-event logging alone. Aggregated from 1 first-party vendor security advisory (leejet, via GHSA and NVD, citing the exact source file, opcode name, and root cause -- disclosed alongside the sibling `SHORT_BINUNICODE` bug in the same advisory round), fixed in master-584-0a7ae07 (same commit as the sibling rule).",
+    "description": "The LittleFilch component of KeyDrift keeps its configuration and collected keys in /var/tmp.",
     "eventid": [],
     "falsepositives": [
-      "A deployment already upgraded past master-584-0a7ae07, where the `GLOBAL` opcode handler validates newline presence before computing a field length -- a matching `.ckpt` load on a fixed build parses safely or rejects the malformed field cleanly",
-      "A legitimate `.ckpt` file from a trusted source loaded during normal operation -- this rule cannot distinguish a malicious crafted file from an ordinary one by filename/extension alone, since the malicious byte pattern (a missing newline in a specific field position) lives inside the file content; the advisory's own recommended mitigation (prefer `.safetensors`) is the stronger control this rule cannot verify the absence of",
-      "Review for environment-specific tuning before deployment; this rule is IDENTICAL in shape to its sibling `SHORT_BINUNICODE` rule since host-level file-event logging cannot distinguish which specific opcode handler within the same file-load event is reached -- both rules exist to name each CVE individually, not because the detection logic differs"
+      "None known."
     ],
-    "filename": "resources/examples/execution/observed_stable_diffusion_cpp_ckpt_global_opcode_heap_overflow_t1059.yml",
-    "id": "89ff8024-9450-4a88-a36d-a9c48b92bf41",
+    "filename": "resources/examples/collection/observed_keydrift_vdaemon_files_t1560.yml",
+    "id": "88d74798-44a3-5c2b-bd2e-2ddba61cf202",
     "level": "high",
     "license": "MIT",
     "logsource": {
@@ -439,29 +619,107 @@
       "product": "linux"
     },
     "required_fields": [
-      "Image",
       "TargetFilename"
     ],
     "result_type": "event",
     "rule": [
-      "SELECT * FROM logs WHERE TargetFilename LIKE '%.ckpt' ESCAPE '\\' AND (Image LIKE '%sd%' ESCAPE '\\' OR Image LIKE '%stable-diffusion%' ESCAPE '\\')"
+      "SELECT * FROM logs WHERE TargetFilename='/var/tmp/vdaemon.bin' OR TargetFilename='/var/tmp/vdaemon.conf'"
     ],
     "schema_version": 2,
     "source": "wrg11",
     "source_table": "logs",
     "status": "experimental",
     "tags": [
-      "attack.t1059",
-      "wrg.observed.cve.cve_2026_47750",
-      "wrg.observed.source.leejet_ghsa_v37x_jwp7_mcvc",
-      "wrg.observed.vector.pickle_opcode_missing_newline_validation",
-      "wrg.observed.vector.untrusted_ckpt_heap_corruption",
-      "wrg.observed.cluster.stable_diffusion_cpp_ckpt_parser_bugs",
+      "attack.collection",
+      "attack.t1074.001",
+      "wrg.observed",
+      "wrg.severity.high"
+    ],
+    "title": "KeyDrift Files Beside The SD-WAN vdaemon"
+  },
+  {
+    "author": "WinstonRedGuard -- sigma plugin observed rules",
+    "channel": [],
+    "description": "A vLLM process starts Ghostscript. Before 0.32.0 an EPS payload sent as an image reached Ghostscript through Pillow format detection; on a host with a vulnerable Ghostscript this runs commands as the vLLM user.",
+    "eventid": [],
+    "falsepositives": [
+      "A pipeline that deliberately converts PostScript inside the vLLM process."
+    ],
+    "filename": "resources/examples/initial_access/observed_vllm_image_decoder_spawns_ghostscript_t1190.yml",
+    "id": "9d338325-e1c2-5d90-82f6-53a126884d77",
+    "level": "high",
+    "license": "MIT",
+    "logsource": {
+      "category": "process_creation",
+      "product": "linux"
+    },
+    "required_fields": [
+      "Image",
+      "ParentCommandLine"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE ParentCommandLine LIKE '%vllm%' ESCAPE '\\' AND Image LIKE '%/gs' ESCAPE '\\'"
+    ],
+    "schema_version": 2,
+    "source": "wrg11",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.initial-access",
+      "attack.t1190",
+      "cve.2026-115915",
+      "wrg.observed",
+      "wrg.severity.high"
+    ],
+    "title": "vLLM Process Starts Ghostscript"
+  },
+  {
+    "author": "WinstonRedGuard -- sigma plugin observed rules (derived from breach corpus)",
+    "channel": [],
+    "description": "Two Open WebUI Playwright web loader flaws let a submitted URL reach internal addresses that the initial check would refuse: - CVE-2026-54018 (GHSA-jrfp-m64g-pcwv), before 0.9.6: only the first URL was checked, and the browser followed a redirect to an internal address. - CVE-2026-70479 (GHSA-w2rx-84hp-gg95), 0.9.6 until 0.11.0: only the top-level page request was checked, and the page's own sub-resource requests passed. Detection logic flags a network connection that a Playwright-managed browser opens to a private, loopback or link-local address. Both flaws end in that connection; web and proxy logs on the way in cannot show it.",
+    "eventid": [],
+    "falsepositives": [
+      "A loader that is meant to read internal pages",
+      "End-to-end tests that drive a local application with Playwright on the same host",
+      "A release from 0.11.0, where the browser is not allowed to make these connections"
+    ],
+    "filename": "resources/examples/initial_access/observed_open_webui_playwright_internal_connection_t1190.yml",
+    "id": "9d4f2c71-3b86-4e0a-8f5d-6a1b7c9e2d48",
+    "level": "high",
+    "license": "MIT",
+    "logsource": {
+      "category": "network_connection",
+      "product": "linux"
+    },
+    "required_fields": [
+      "DestinationIp",
+      "Image",
+      "Initiated"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE Image LIKE '%/ms-playwright%' ESCAPE '\\' AND Initiated='true' AND (DestinationIp LIKE '10.%' ESCAPE '\\' OR DestinationIp LIKE '172.16.%' ESCAPE '\\' OR DestinationIp LIKE '172.17.%' ESCAPE '\\' OR DestinationIp LIKE '172.18.%' ESCAPE '\\' OR DestinationIp LIKE '172.19.%' ESCAPE '\\' OR DestinationIp LIKE '172.20.%' ESCAPE '\\' OR DestinationIp LIKE '172.21.%' ESCAPE '\\' OR DestinationIp LIKE '172.22.%' ESCAPE '\\' OR DestinationIp LIKE '172.23.%' ESCAPE '\\' OR DestinationIp LIKE '172.24.%' ESCAPE '\\' OR DestinationIp LIKE '172.25.%' ESCAPE '\\' OR DestinationIp LIKE '172.26.%' ESCAPE '\\' OR DestinationIp LIKE '172.27.%' ESCAPE '\\' OR DestinationIp LIKE '172.28.%' ESCAPE '\\' OR DestinationIp LIKE '172.29.%' ESCAPE '\\' OR DestinationIp LIKE '172.30.%' ESCAPE '\\' OR DestinationIp LIKE '172.31.%' ESCAPE '\\' OR DestinationIp LIKE '192.168.%' ESCAPE '\\' OR DestinationIp LIKE '169.254.%' ESCAPE '\\' OR DestinationIp LIKE '127.%' ESCAPE '\\' OR DestinationIp='::1' OR DestinationIp='0:0:0:0:0:0:0:1' OR DestinationIp LIKE 'fc__:%' ESCAPE '\\' OR DestinationIp LIKE 'fd__:%' ESCAPE '\\' OR DestinationIp LIKE 'fe8_:%' ESCAPE '\\' OR DestinationIp LIKE 'fe9_:%' ESCAPE '\\' OR DestinationIp LIKE 'fea_:%' ESCAPE '\\' OR DestinationIp LIKE 'feb_:%' ESCAPE '\\')"
+    ],
+    "schema_version": 2,
+    "source": "wrg11",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.t1190",
+      "wrg.observed.cve.cve_2026_54018",
+      "wrg.observed.source.open_webui_ghsa_jrfp_m64g_pcwv",
+      "wrg.observed.vector.redirect_revalidation_gap",
+      "wrg.observed.vector.initial_url_only_ssrf_check",
       "wrg.severity.high",
       "wrg.observed",
-      "wrg.tactic.execution"
+      "wrg.tactic.initial_access",
+      "wrg.observed.cve.cve_2026_70479",
+      "wrg.observed.source.open_webui_ghsa_w2rx_84hp_gg95",
+      "wrg.observed.vector.subresource_validation_gap",
+      "wrg.observed.vector.rag_output_internal_data_leak"
     ],
-    "title": "stable-diffusion.cpp .ckpt loader -- T1059 GLOBAL opcode missing-newline yields -1 copy length"
+    "title": "Open WebUI Playwright web loader -- T1190 the loader's browser connects to an internal address"
   },
   {
     "author": "WinstonRedGuard -- sigma plugin observed rules (derived from breach corpus)",
@@ -485,7 +743,7 @@
     ],
     "result_type": "event",
     "rule": [
-      "SELECT * FROM logs WHERE CommandLine LIKE '%vllm%' ESCAPE '\\' AND (CommandLine LIKE '%-O%' ESCAPE '\\' OR CommandLine LIKE '%PYTHONOPTIMIZE=1%' ESCAPE '\\')"
+      "SELECT * FROM logs WHERE CommandLine LIKE '%vllm%' ESCAPE '\\' AND CommandLine REGEXP '(\\s-O{1,2}(\\s|$))|PYTHONOPTIMIZE=[12]'"
     ],
     "schema_version": 2,
     "source": "wrg11",
@@ -504,17 +762,51 @@
     "title": "vLLM activation function loading -- T1195.002 assert-based security check disabled by python -O"
   },
   {
-    "author": "WinstonRedGuard -- sigma plugin observed rules (derived from breach corpus)",
+    "author": "WinstonRedGuard -- sigma plugin observed rules",
     "channel": [],
-    "description": "Vendor-disclosed detection for CVE-2026-47749 (GHSA-2c29-5hxg-fv9g, CVSS 7.8 HIGH), affecting stable-diffusion.cpp prior to master-584-0a7ae07. The pickle `.ckpt` parser in `src/model.cpp` handles the `SHORT_BINUNICODE` opcode's length field with a SIGN CONFUSION bug: the length is read as if unsigned but the underlying storage permits a negative signed value, which a crafted `.ckpt` file can supply. That negative-interpreted-as-huge length is passed directly to `memcpy`, causing immediate heap corruption -- a process crash at minimum, with the advisory noting potential for code execution depending on heap layout. Any application loading untrusted `.ckpt` checkpoint files through affected stable-diffusion.cpp releases is exposed; the advisory's own workaround (pending upgrade) is to load only trusted `.safetensors` files instead of `.ckpt`, since `.safetensors` has no pickle-based parsing path to exploit. Detection logic flags a `.ckpt` model file whose SHORT_BINUNICODE opcode (byte value `0x8c` in the pickle protocol) is immediately followed by a length byte with its high bit set -- the specific bit pattern that a correctly-signed parser would reject as invalid but the vulnerable sign-confused one accepts and forwards to `memcpy`. Aggregated from 1 first-party vendor security advisory (leejet, via GHSA and NVD, citing the exact source file, opcode name, and root cause), fixed in master-584-0a7ae07.",
+    "description": "The same intrusions downloaded the GSocket install script and binaries from the project's hosts.",
     "eventid": [],
     "falsepositives": [
-      "A deployment already upgraded past master-584-0a7ae07, where the SHORT_BINUNICODE length field is correctly bounds-checked before use -- a matching `.ckpt` load on a fixed build parses safely or rejects the malformed length cleanly",
-      "A legitimate `.ckpt` file from a trusted source that happens to be loaded during normal operation -- this rule cannot distinguish a malicious crafted file from an ordinary one by filename/extension alone, since the malicious byte pattern lives inside the file content; the advisory's own recommended mitigation (prefer `.safetensors`, which this rule cannot detect the absence of) is the stronger control",
-      "Review for environment-specific tuning before deployment; this rule requires file-content inspection (the specific opcode+length byte pattern) for a precise signal, which most infrastructure log sources do not capture -- the file-event-only selection here is a coarse proxy for \"a .ckpt file was loaded at all\""
+      "Deliberate installation of GSocket."
     ],
-    "filename": "resources/examples/execution/observed_stable_diffusion_cpp_ckpt_sign_confusion_heap_overflow_t1059.yml",
-    "id": "c813ca55-d70f-4b96-877f-15ddce0deb34",
+    "filename": "resources/examples/execution/observed_gsocket_install_fetch_t1059_004.yml",
+    "id": "a124a3e4-fd0c-5b6f-9e3a-4d487c31032e",
+    "level": "high",
+    "license": "MIT",
+    "logsource": {
+      "category": "process_creation",
+      "product": "linux"
+    },
+    "required_fields": [
+      "CommandLine",
+      "Image"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE (Image LIKE '%/curl' ESCAPE '\\' OR Image LIKE '%/wget' ESCAPE '\\') AND (CommandLine LIKE '%gsocket.io/y%' ESCAPE '\\' OR CommandLine LIKE '%gsocket.io/install.sh%' ESCAPE '\\' OR CommandLine LIKE '%gsgg.b-cdn.net/bin/%' ESCAPE '\\')"
+    ],
+    "schema_version": 2,
+    "source": "wrg11",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.execution",
+      "attack.t1059.004",
+      "wrg.observed",
+      "wrg.severity.high"
+    ],
+    "title": "curl Or wget Fetches The GSocket Installer"
+  },
+  {
+    "author": "WinstonRedGuard -- sigma plugin observed rules",
+    "channel": [],
+    "description": "The Ollama process creates a file under /usr/lib/ollama. A layer digest with a path traversal in /api/pull lets an unauthenticated caller place a binary there, which the server loads on the next start.",
+    "eventid": [],
+    "falsepositives": [
+      "An Ollama build that unpacks its own libraries at run time; installers and package managers use another process."
+    ],
+    "filename": "resources/examples/initial_access/observed_ollama_write_under_library_dir_t1190.yml",
+    "id": "bfe92a02-69b0-5756-bd7b-ded80ea2f86a",
     "level": "high",
     "license": "MIT",
     "logsource": {
@@ -527,23 +819,91 @@
     ],
     "result_type": "event",
     "rule": [
-      "SELECT * FROM logs WHERE TargetFilename LIKE '%.ckpt' ESCAPE '\\' AND (Image LIKE '%sd%' ESCAPE '\\' OR Image LIKE '%stable-diffusion%' ESCAPE '\\')"
+      "SELECT * FROM logs WHERE Image LIKE '%/ollama' ESCAPE '\\' AND TargetFilename LIKE '/usr/lib/ollama/%' ESCAPE '\\'"
     ],
     "schema_version": 2,
     "source": "wrg11",
     "source_table": "logs",
     "status": "experimental",
     "tags": [
-      "attack.t1059",
-      "wrg.observed.cve.cve_2026_47749",
-      "wrg.observed.source.leejet_ghsa_2c29_5hxg_fv9g",
-      "wrg.observed.vector.pickle_opcode_sign_confusion",
-      "wrg.observed.vector.untrusted_ckpt_heap_corruption",
-      "wrg.severity.high",
+      "attack.initial-access",
+      "attack.t1190",
+      "cve.2026-103663",
       "wrg.observed",
-      "wrg.tactic.execution"
+      "wrg.severity.high"
     ],
-    "title": "stable-diffusion.cpp .ckpt loader -- T1059 SHORT_BINUNICODE sign confusion causes heap corruption"
+    "title": "Ollama Server Writes A File Into Its Own Library Directory"
+  },
+  {
+    "author": "WinstonRedGuard -- sigma plugin observed rules",
+    "channel": [],
+    "description": "After taking over an AI gateway the attacker staged a payload as /tmp/python3 and passed supervisord-style arguments so that it looked like a managed service.",
+    "eventid": [],
+    "falsepositives": [
+      "A test that copies the interpreter into /tmp under a process supervisor."
+    ],
+    "filename": "resources/examples/stealth/observed_ai_gateway_tmp_python3_supervisord_t1036.yml",
+    "id": "cbd6628e-0ece-5a5e-b1ed-24ab4781187f",
+    "level": "high",
+    "license": "MIT",
+    "logsource": {
+      "category": "process_creation",
+      "product": "linux"
+    },
+    "required_fields": [
+      "CommandLine",
+      "Image"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE Image='/tmp/python3' AND CommandLine LIKE '%supervisord%' ESCAPE '\\'"
+    ],
+    "schema_version": 2,
+    "source": "wrg11",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.stealth",
+      "attack.t1036",
+      "wrg.observed",
+      "wrg.severity.high"
+    ],
+    "title": "A /tmp/python3 Binary Runs With A supervisord Argument"
+  },
+  {
+    "author": "WinstonRedGuard -- sigma plugin observed rules",
+    "channel": [],
+    "description": "The same intrusions ran a payload from /dev/shm under the name of systemd-resolved.",
+    "eventid": [],
+    "falsepositives": [
+      "None known."
+    ],
+    "filename": "resources/examples/stealth/observed_zimbra_fake_systemd_resolved_in_shm_t1036.yml",
+    "id": "cd126c63-c85e-520d-864a-e31c2da2cc7c",
+    "level": "high",
+    "license": "MIT",
+    "logsource": {
+      "category": "process_creation",
+      "product": "linux"
+    },
+    "required_fields": [
+      "Image"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE Image='/dev/shm/systemd-resolved'"
+    ],
+    "schema_version": 2,
+    "source": "wrg11",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.stealth",
+      "attack.t1036.005",
+      "wrg.observed",
+      "wrg.severity.high"
+    ],
+    "title": "systemd-resolved Runs From Shared Memory"
   },
   {
     "author": "WinstonRedGuard -- sigma plugin observed rules (derived from breach corpus)",
@@ -569,7 +929,7 @@
     ],
     "result_type": "event",
     "rule": [
-      "SELECT * FROM logs WHERE (ParentCommandLine LIKE '%autogpt%' ESCAPE '\\' AND ParentImage LIKE '%/python3' ESCAPE '\\') AND (Image LIKE '%/sh' ESCAPE '\\' OR Image LIKE '%/bash' ESCAPE '\\')"
+      "SELECT * FROM logs WHERE (ParentCommandLine LIKE '%autogpt%' ESCAPE '\\' AND ParentImage LIKE '%/python3' ESCAPE '\\') AND (Image LIKE '%/sh' ESCAPE '\\' OR Image LIKE '%/dash' ESCAPE '\\' OR Image LIKE '%/bash' ESCAPE '\\')"
     ],
     "schema_version": 2,
     "source": "wrg11",
@@ -588,49 +948,79 @@
     "title": "AutoGPT Platform -- T1059 Redis cache pickle deserialization RCE"
   },
   {
-    "author": "WinstonRedGuard -- sigma plugin observed rules (derived from breach corpus)",
+    "author": "WinstonRedGuard -- sigma plugin observed rules",
     "channel": [],
-    "description": "Vendor-disclosed detection for CVE-2026-48168 (GHSA-xp85-6wwf-r67c, CVSS 10.0 CRITICAL), a self-reported advisory for PraisonAI, a multi-agent teams system. Prior to 4.6.40, the bundled `.github/workflows/claude.yml` (job `claude-response`) interpolated an attacker-controlled PR branch name directly into an unquoted Bash `run:` block -- `git fetch origin pull/${{ github.event.issue.number }}/head:${{ steps.check_fork.outputs.pr_branch }}` -- with no validation that the branch name is a plausible git ref. Additionally, the workflow triggered on any `@claude` comment without checking `github.event.comment.author_association`, so a fork contributor could open a PR whose branch name contained shell metacharacters and simply comment `@claude` to run it -- no trusted-collaborator gate. The advisory's own proof-of-concept branch name (`poc;mkdir${IFS}-p${IFS}/tmp/p0canary;cp${IFS}/bin/echo${IFS}/tmp/p0canary/gh;echo${IFS}/tmp/p0canary>>$GITHUB_PATH`) uses `${IFS}` to smuggle spaces past naive filtering and writes to `$GITHUB_PATH`, poisoning which binaries later privileged steps resolve -- the job held `contents: write`, `pull-requests: write`, `issues: write`, and `id-token: write`. Same root shape as this corpus's existing GitHub Actions PR-content rules (`observed_megalodon_github_actions_base64_payload_t1195_002`, `observed_tanstack_pwn_request_actions_cache_poisoning_t1195_002`, `observed_claude_code_action_mcp_json_pr_rce_t1195_002`) -- attacker PR content reaching a privileged CI execution context -- but the specific injection vector here is the branch NAME itself rather than a file the PR ships, which is why it is filed under `execution` (T1059.004, command interpreter abuse) rather than `initial_access`: the artifact under attack is the shell interpreting the ref string, not a config file being trusted. Aggregated from 1 first-party vendor security advisory (MervinPraison, via GHSA and NVD), fixed in 4.6.40.",
+    "description": "The compromised LiteLLM 1.107.0 wheel placed cook.pth in site-packages, so its collector ran at every Python start.",
     "eventid": [],
     "falsepositives": [
-      "A repository already upgraded to PraisonAI 4.6.40+, where the fix quotes the branch name and/or gates the trigger on `author_association` -- a hit on an up-to-date CI runner reflects a rejected/inert attempt, not successful exploitation",
-      "A legitimate branch name that happens to contain a semicolon or `$` sequence for unrelated reasons -- rare in practice given git ref naming conventions, but log sources that cannot distinguish a PR-sourced branch name from a maintainer-created one will see this as a coincidental match"
+      "A package that ships a file of this name."
     ],
-    "filename": "resources/examples/execution/observed_praisonai_claude_gha_branch_injection_t1059_004.yml",
-    "id": "3cd2c2df-3646-4703-acba-41204032dd94",
-    "level": "critical",
+    "filename": "resources/examples/persistence/observed_litellm_cook_pth_in_site_packages_t1546.yml",
+    "id": "f060a5bb-b311-52d2-bd7c-5de13ea35426",
+    "level": "high",
     "license": "MIT",
     "logsource": {
-      "category": "process_creation",
+      "category": "file_event",
       "product": "linux"
     },
     "required_fields": [
-      "CommandLine"
+      "TargetFilename"
     ],
     "result_type": "event",
     "rule": [
-      "SELECT * FROM logs WHERE CommandLine LIKE '%git fetch origin pull/%' ESCAPE '\\' AND (CommandLine LIKE '%;%' ESCAPE '\\' OR CommandLine LIKE '%${IFS}%' ESCAPE '\\' OR CommandLine LIKE '%$GITHUB\\_PATH%' ESCAPE '\\' OR CommandLine LIKE '%$(GITHUB\\_PATH)%' ESCAPE '\\')"
+      "SELECT * FROM logs WHERE TargetFilename LIKE '%-packages/%' ESCAPE '\\' AND TargetFilename LIKE '%/cook.pth' ESCAPE '\\'"
     ],
     "schema_version": 2,
     "source": "wrg11",
     "source_table": "logs",
     "status": "experimental",
     "tags": [
-      "attack.t1059.004",
-      "wrg.observed.cve.cve_2026_48168",
-      "wrg.observed.source.praisonai_ghsa_xp85_6wwf_r67c",
-      "wrg.observed.vector.pr_branch_name_command_injection",
-      "wrg.observed.cluster.github_actions_pr_content_supply_chain",
-      "wrg.severity.critical",
+      "attack.persistence",
+      "attack.t1546",
       "wrg.observed",
-      "wrg.tactic.execution"
+      "wrg.severity.high"
     ],
-    "title": "PraisonAI Claude GitHub Action -- T1059.004 unquoted PR branch name command injection"
+    "title": "cook.pth Written Into A Python Library Directory"
+  },
+  {
+    "author": "WinstonRedGuard -- sigma plugin observed rules",
+    "channel": [],
+    "description": "Intrusions on Linux web servers staged gs-netcat under /dev/shm/.gs-0 and ran it as systemd-remount-d.",
+    "eventid": [],
+    "falsepositives": [
+      "An administrator who uses GSocket from these places on purpose."
+    ],
+    "filename": "resources/examples/command_and_control/observed_gsocket_staging_in_shared_memory_t1105.yml",
+    "id": "f581c619-548d-53d1-a44c-49f183093e58",
+    "level": "high",
+    "license": "MIT",
+    "logsource": {
+      "category": "process_creation",
+      "product": "linux"
+    },
+    "required_fields": [
+      "Image"
+    ],
+    "result_type": "event",
+    "rule": [
+      "SELECT * FROM logs WHERE Image LIKE '/dev/shm/.gs-%' ESCAPE '\\' OR (Image='/tmp/systemd-remount-d' OR Image LIKE '/tmp/.gsn\\_ora' ESCAPE '\\')"
+    ],
+    "schema_version": 2,
+    "source": "wrg11",
+    "source_table": "logs",
+    "status": "experimental",
+    "tags": [
+      "attack.command-and-control",
+      "attack.t1105",
+      "wrg.observed",
+      "wrg.severity.high"
+    ],
+    "title": "GSocket Binary Staged In /dev/shm Or Disguised"
   },
   {
     "author": "WinstonRedGuard -- sigma plugin observed rules (derived from breach corpus)",
     "channel": [],
-    "description": "Detection for CVE-2026-63766 (CVSS 9.3 CRITICAL), affecting GPT-SoVITS through version 20250606v2pro. `webui.py`'s ASR, slice, denoise, and uvr5 handlers (the ASR path, approximately lines 376-395) build shell command strings by directly interpolating Gradio textbox values -- e.g. `cmd = '\"%s\" -s tools/asr/funasr/funasr_asr.py -i \"%s\" -o \"%s\" ...' % (python_exec, asr_inp_dir, asr_opt_dir)` -- and execute them with `Popen(cmd, shell=True)`. The project's own sanitization helper, `clean_path()` (`tools/my_utils.py`, near line 39), strips only whitespace and quote characters; it does not remove shell metacharacters (`;`, `` ` ``, `$()`), so an attacker who can reach the webui (no authentication by default) can supply a crafted path value such as `\"; touch /tmp/pwned; \"` to break out of the intended quoted argument and run an arbitrary trailing command as the server process user -- the same underlying flaw repeats across all four affected handlers. Detection logic flags the resulting host-level artifact: a `Popen`/ shell child process spawned as a descendant of the GPT-SoVITS webui process whose command line contains a shell metacharacter immediately following a quoted path-like argument -- the specific `\"<path>\" ... \"; <injected>\"` construction `clean_path()`'s incomplete filtering makes possible. Aggregated from 1 first-party GitHub issue with maintainer/community discussion (RVC-Boss/GPT-SoVITS, via VulnCheck's corroborating write-up), quoting the vulnerable code and confirming the injection behavior.",
+    "description": "Detection for CVE-2026-63766 (CVSS 9.3 CRITICAL), affecting GPT-SoVITS through version 20250606v2pro. `webui.py`'s ASR, slice, denoise, and uvr5 handlers (the ASR path, approximately lines 376-395) build shell command strings by directly interpolating Gradio textbox values -- e.g. `cmd = '\"%s\" -s tools/asr/funasr/funasr_asr.py -i \"%s\" -o \"%s\" ...' % (python_exec, asr_inp_dir, asr_opt_dir)` -- and execute them with `Popen(cmd, shell=True)`. The project's own sanitization helper, `clean_path()` (`tools/my_utils.py`, near line 39), strips only whitespace and quote characters; it does not remove shell metacharacters (`;`, `` ` ``, `$()`), so an attacker who can reach the webui (no authentication by default) can supply a crafted path value such as `\"; touch /tmp/pwned; \"` to break out of the intended quoted argument and run an arbitrary trailing command as the server process user -- the same underlying flaw repeats across all four affected handlers. Detection logic flags the resulting host-level artifact: a `Popen`/ shell child process spawned as a descendant of the GPT-SoVITS webui process whose command line contains a shell metacharacter immediately following a quoted path-like argument -- the specific `\"<path>\" ... \"; <injected>\"` construction `clean_path()`'s incomplete filtering makes possible. Aggregated from 1 first-party GitHub issue with maintainer/community discussion (RVC-Boss/GPT-SoVITS, via VulnCheck's corroborating write-up), quoting the vulnerable code and confirming the injection behavior. That issue has since been removed from GitHub; NVD and VulnCheck still describe it.",
     "eventid": [],
     "falsepositives": [
       "No patched version is confirmed at authoring time -- this rule cannot rely on a fixed-deployment negative case",
