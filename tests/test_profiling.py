@@ -131,14 +131,14 @@ class TestProfilingCore:
         core.ruleset = [rule]
         outfile = str(tmp_path / "detected_events_test.json")
         core.execute_ruleset(outfile, write_mode='w', last_ruleset=False)
-        first_ms = core._profiling_data.get("Accumulating Rule", 0.0)
-        core.execute_ruleset(outfile, write_mode='a', last_ruleset=True)
-        second_ms = core._profiling_data.get("Accumulating Rule", 0.0)
+        assert core._profiling_data["Accumulating Rule"] > 0
 
-        assert first_ms > 0
-        assert second_ms > 0
-        # A second identical run must not report roughly twice the time
-        assert second_ms < first_ms * 10
+        # Two real timings are too short to compare: a busy machine delays either.
+        leftover_ms = 1e9
+        core._profiling_data["Accumulating Rule"] = leftover_ms
+        core.execute_ruleset(outfile, write_mode='a', last_ruleset=True)
+
+        assert 0 < core._profiling_data["Accumulating Rule"] < leftover_ms
         core.close()
 
     def test_merge_profiling_data(self, field_mappings_file, tmp_path):
