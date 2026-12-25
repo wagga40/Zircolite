@@ -338,10 +338,7 @@ class TestToolBenchmarkCounting:
     def test_jsonl_skips_blank_lines_and_falls_back_to_the_title(self, tool_benchmark, tmp_path):
         output = tmp_path / "out.jsonl"
         output.write_text('{"id": "a", "name": "A"}\n\n{"name": "B"}\n{"id": "a", "name": "A"}\n')
-        assert tool_benchmark.count_jsonl([output], "id", "name") == (3, 2)
-        second = tmp_path / "second.jsonl"
-        second.write_text('{"id": "a", "name": "A"}\n')
-        assert tool_benchmark.count_jsonl([output, second], "id", "name") == (4, 2)
+        assert tool_benchmark.count_jsonl(output, "id", "name") == (3, 2)
 
     def test_rule_counts_ignore_colour_and_thousands_separators(self, tool_benchmark):
         text = "\x1b[0mTotal detection rules: 4,658\x1b[0m\nDetection rules enabled after channel filter: 2,293\n"
@@ -394,23 +391,6 @@ class TestToolBenchmarkCommands:
         assert command[1:3] == ["engine", "eval"]
         assert command[command.index("--pipeline") + 1] == str(tmp_path / "rsigma" / "pipeline.yml")
 
-    def test_a_released_rsigma_runs_once_per_evtx_file(self, tool_benchmark, tmp_path):
-        events = tmp_path / "events"
-        events.mkdir()
-        for name in ("b.evtx", "a.evtx", "notes.txt"):
-            (events / name).touch()
-        args = tool_benchmark.parse_arguments(["--events", str(events), "--rsigma-sigma", str(tmp_path / "sigma"),
-                                               "--rsigma-release", str(tmp_path / "release" / "rsigma")])
-        assert args.tools == ["zircolite", "rsigma-release"]
-        commands, cwd, outputs = tool_benchmark.tool_runs("rsigma-release", args, tmp_path)
-        assert [command[command.index("--event") + 1] for command in commands] == [
-            f"@{(events / name).resolve()}" for name in ("a.evtx", "b.evtx")]
-        assert [command[command.index("--output") + 1] for command in commands] == [str(path) for path in outputs]
-        assert len(set(outputs)) == 2 and cwd == (tmp_path / "release").resolve()
-        for command in commands:
-            assert command[command.index("--jq") + 1] == tool_benchmark.RSIGMA_EVTX_FILTER
-            assert "--evtx-shape" not in command
-
     def test_the_baseline_runs_its_own_checkout_with_the_same_rules(self, tool_benchmark, tmp_path):
         root = tmp_path / "old"
         root.mkdir()
@@ -421,10 +401,10 @@ class TestToolBenchmarkCommands:
         args = tool_benchmark.parse_arguments(["--events", str(tmp_path), "--zircolite-ruleset", str(ruleset),
                                                "--baseline-root", str(root), "--baseline-python", str(python)])
         assert args.tools == ["zircolite", "zircolite-baseline"]
-        [command], cwd, [output] = tool_benchmark.tool_runs("zircolite-baseline", args, tmp_path)
+        command, cwd, output = tool_benchmark.tool_command("zircolite-baseline", args, tmp_path)
         # A venv's interpreter must stay a link, or it loses the venv's packages.
         assert command[:2] == [str(python), str(root.resolve() / "zircolite.py")] and cwd == root.resolve()
-        [current], _, [current_output] = tool_benchmark.tool_runs("zircolite", args, tmp_path)
+        current, _, current_output = tool_benchmark.tool_command("zircolite", args, tmp_path)
         assert command[command.index("-r") + 1] == current[current.index("-r") + 1] == str(ruleset.resolve())
         assert output != current_output and command[-1] != current[-1]
 
@@ -437,8 +417,8 @@ class TestToolBenchmarkCommands:
             "--chainsaw-sigma", str(tmp_path / "sigma")])
         assert args.tools == ["zircolite", "hayabusa", "hayabusa-previous", "chainsaw", "chainsaw-previous"]
         for tool in ("hayabusa", "chainsaw"):
-            [command], cwd, [output] = tool_benchmark.tool_runs(tool, args, tmp_path)
-            [previous], previous_cwd, [previous_output] = tool_benchmark.tool_runs(f"{tool}-previous", args, tmp_path)
+            command, cwd, output = tool_benchmark.tool_command(tool, args, tmp_path)
+            previous, previous_cwd, previous_output = tool_benchmark.tool_command(f"{tool}-previous", args, tmp_path)
             assert (cwd, previous_cwd) == (new.resolve(), old.resolve())
             assert output != previous_output
             assert previous == [part.replace(str(cwd), str(previous_cwd)).replace(str(output), str(previous_output))
@@ -448,7 +428,7 @@ class TestToolBenchmarkCommands:
         args = tool_benchmark.parse_arguments([
             "--events", str(tmp_path), "--only", "chainsaw-previous", "--chainsaw-previous", str(tmp_path / "chainsaw"),
             "--chainsaw-mapping", str(tmp_path / "map.yml"), "--chainsaw-sigma", str(tmp_path / "sigma")])
-        [command], _, _ = tool_benchmark.tool_runs("chainsaw-previous", args, tmp_path)
+        command, _, _ = tool_benchmark.tool_command("chainsaw-previous", args, tmp_path)
         assert command[command.index("--mapping") + 1] == str((tmp_path / "map.yml").resolve())
 
     def test_rsigma_refuses_a_directory_without_evtx_files(self, tool_benchmark, tmp_path):
@@ -463,8 +443,6 @@ class TestToolBenchmarkCommands:
         ["--chainsaw", "chainsaw", "--chainsaw-mapping", "map.yml"],
         ["--rsigma", "rsigma"],
         ["--only", "rsigma"],
-        ["--rsigma-release", "rsigma"],
-        ["--only", "rsigma-release"],
         ["--only", "zircolite-baseline"],
         ["--only", "hayabusa-previous"],
         ["--chainsaw-previous", "chainsaw", "--chainsaw-sigma", "sigma"],
@@ -552,32 +530,6 @@ class TestToolBenchmarkRSigmaSetup:
         with pytest.raises(RuntimeError, match="RSigma EVTX summary"):
             tool_benchmark.main(["--only", "rsigma", "--rsigma", "rsigma", "--rsigma-sigma", str(tmp_path / "sigma"),
                                  "--events", str(FIXTURES / "sample_bitsadmin.evtx")])
-
-    def test_a_released_rsigma_adds_up_its_runs(self, tool_benchmark, tmp_path, monkeypatch):
-        """Seconds and records add up over the files; peak memory is that of the largest run."""
-        events = tmp_path / "events"
-        events.mkdir()
-        for name in ("a.evtx", "b.evtx"):
-            (events / name).touch()
-        runs = iter([(1.0, 300 * 1024**2, 5), (2.0, 100 * 1024**2, 7)])
-
-        def fake_run(command, console, **kwargs):
-            seconds, peak, records = next(runs)
-            Path(command[command.index("--output") + 1]).write_text('{"rule_id":"p"}\n')
-            console.write_text(f"Loaded 2 rules from x\nProcessed {records} EVTX records, 1 matches.")
-            return 0, seconds, peak, "process-tree", 0
-
-        monkeypatch.setattr(tool_benchmark, "load_run_sampled", lambda: fake_run)
-        monkeypatch.setattr(tool_benchmark, "tool_version", lambda *args: "0.31.0")
-        write_sigma_rule(tmp_path / "sigma" / "proc.yml")
-        report = tmp_path / "report.json"
-        assert tool_benchmark.main([
-            "--only", "rsigma-release", "--rsigma-release", "rsigma", "--rsigma-sigma", str(tmp_path / "sigma"),
-            "--events", str(events), "--report", str(report), "--runs", "1", "--warmup", "0"]) == 0
-        result = json.loads(report.read_text())["tools"]["rsigma-release"]
-        [run] = result["runs"]
-        assert (run["seconds"], run["peak_rss_mib"], run["records"]) == (3.0, 300.0, 12)
-        assert (result["detections"], result["rules_matched"], len(result["commands"])) == (2, 1, 2)
 
     @pytest.mark.skipif(sys.platform == "win32", reason="the fake tool is a shebang script")
     def test_only_rsigma_skips_other_tools_and_their_version_probes(self, tool_benchmark, tmp_path, monkeypatch):

@@ -4,8 +4,8 @@
 Each tool uses its own rules. The order rotates each pass unless --only
 selects one tool. Warm-up passes fill the page cache and are excluded from
 the results. Rule preparation and detection counting are outside the timer.
---baseline-root, --hayabusa-previous, --chainsaw-previous and --rsigma-release
-add a second version of a tool to the same session.
+--baseline-root, --hayabusa-previous and --chainsaw-previous add a second
+version of a tool to the rotation.
 """
 
 from __future__ import annotations
@@ -54,30 +54,10 @@ RULE_COUNT_PATTERNS = {
 OPTIONS = {"zircolite": None, "zircolite-baseline": "baseline_root",
            "hayabusa": "hayabusa", "hayabusa-previous": "hayabusa_previous",
            "chainsaw": "chainsaw", "chainsaw-previous": "chainsaw_previous",
-           "rsigma": "rsigma", "rsigma-release": "rsigma_release"}
+           "rsigma": "rsigma"}
 
 SYSMON_CHANNEL = "Microsoft-Windows-Sysmon/Operational"
 AUDIT_CATEGORY = "process_creation_4688"
-
-# Releases up to 0.31.0 yield each EVTX record in the nested shape of its XML
-# (Event.System.*, Event.EventData.*), which Sigma rules do not name. This lifts
-# the fields as `--evtx-shape flat` does on main. It runs on every event, so it
-# changes only what the rules read: rewriting every field doubles RSigma's time.
-RSIGMA_EVTX_FILTER = """
-def scalar: if type == "object" then (if has("#text") then .["#text"] else . end) else . end;
-def userdata:
-    reduce to_entries[] as $item ({};
-        . + (if ($item.value | type) == "object" then
-            if ($item.value | has("#text")) then {($item.key): ($item.value | scalar)}
-            else ($item.value | userdata) end
-        else {($item.key): $item.value} end));
-(.Event.System // {}) as $s
-| . + ($s | del(.Provider, .TimeCreated, .Correlation, .Execution, .Security))
-    + (.Event.UserData // {} | userdata)
-    + (.Event.EventData // {} | if type != "object" then {} else . end)
-| . + {EventID: ($s.EventID | scalar), Channel: $s.Channel, Computer: $s.Computer,
-       Provider_Name: $s.Provider["#attributes"].Name}
-"""
 
 
 def tool_of(name):
@@ -149,20 +129,6 @@ def rsigma_command(args, out):
     for event in args.rsigma_events:
         command.extend(["--event", f"@{event}"])
     return command, args.rsigma.parent, output
-
-
-def rsigma_release_commands(args, out):
-    """One run per EVTX file: `engine eval` read a single file up to 0.31.0."""
-    setup = out / "rsigma"
-    commands, outputs = [], []
-    for index, event in enumerate(args.rsigma_events):
-        output = out / f"rsigma-release-{index}.ndjson"
-        commands.append([str(args.rsigma_release), "engine", "eval", "--config", str(setup / "config.yml"),
-                         "--rules", str(setup / "rules"), "--pipeline", str(setup / "pipeline.yml"),
-                         "--jq", RSIGMA_EVTX_FILTER, "--event", f"@{event}",
-                         "--output-format", "ndjson", "--color", "never", "--output", str(output)])
-        outputs.append(output)
-    return commands, args.rsigma_release.parent, outputs
 
 
 def rsigma_routes():
@@ -291,36 +257,33 @@ def count_zircolite(path):
     return detections, len({result.get("id") or result.get("title") for result in results})
 
 
-def count_jsonl(paths, rule_key, fallback_key):
-    """(detections, distinct rules) from one-hit-per-line JSON outputs."""
+def count_jsonl(path, rule_key, fallback_key):
+    """(detections, distinct rules) from one-hit-per-line JSON output."""
     detections, rules = 0, set()
-    for path in paths:
-        with path.open("rb") as handle:
-            for line in handle:
-                if line.strip():
-                    record = msgspec.json.decode(line)
-                    detections += 1
-                    rules.add(record.get(rule_key) or record.get(fallback_key))
+    with path.open("rb") as handle:
+        for line in handle:
+            if line.strip():
+                record = msgspec.json.decode(line)
+                detections += 1
+                rules.add(record.get(rule_key) or record.get(fallback_key))
     return detections, len(rules)
 
 
 COUNTERS = {
-    "zircolite": lambda paths: count_zircolite(paths[0]),
-    "hayabusa": lambda paths: count_jsonl(paths, "RuleID", "RuleTitle"),
-    "chainsaw": lambda paths: count_jsonl(paths, "id", "name"),
-    "rsigma": lambda paths: count_jsonl(paths, "rule_id", "rule_title"),
+    "zircolite": count_zircolite,
+    "hayabusa": lambda path: count_jsonl(path, "RuleID", "RuleTitle"),
+    "chainsaw": lambda path: count_jsonl(path, "id", "name"),
+    "rsigma": lambda path: count_jsonl(path, "rule_id", "rule_title"),
 }
 
 COMMANDS = {"zircolite": zircolite_command, "hayabusa": hayabusa_command, "chainsaw": chainsaw_command}
 
 
-def tool_runs(name, args, out):
-    """The commands one pass of a tool runs in turn, their directory and their outputs."""
-    if name == "rsigma-release":
-        return rsigma_release_commands(args, out)
-    command, cwd, output = (rsigma_command(args, out) if name == "rsigma"
-                            else COMMANDS[tool_of(name)](args, out, name))
-    return [command], cwd, [output]
+def tool_command(name, args, out):
+    """The command that runs one pass of a tool, its directory and its output."""
+    if name == "rsigma":
+        return rsigma_command(args, out)
+    return COMMANDS[tool_of(name)](args, out, name)
 
 
 def rules_loaded(name, text):
@@ -443,8 +406,6 @@ def parse_arguments(argv=None):
                         help="Mapping file of --chainsaw-previous (default: that of --chainsaw-mapping)")
     parser.add_argument("--chainsaw-rules", type=Path, help="Chainsaw's own rules directory")
     parser.add_argument("--rsigma", type=Path, help="RSigma binary, built with its evtx feature")
-    parser.add_argument("--rsigma-release", type=Path,
-                        help="RSigma binary up to 0.31.0, run once per EVTX file with a jq filter that flattens it")
     parser.add_argument("--rsigma-sigma", type=Path, action="append", default=[],
                         help="Sigma rules directory whose Windows rules RSigma is given (repeatable)")
     parser.add_argument("--idle-cores", type=float,
@@ -468,13 +429,13 @@ def parse_arguments(argv=None):
     if args.chainsaw_previous_mapping and not args.chainsaw_previous:
         parser.error("--chainsaw-previous-mapping needs --chainsaw-previous")
     args.tools = [args.only] if args.only else enabled
-    chainsaw, rsigma = ([name for name in args.tools if tool_of(name) == tool] for tool in ("chainsaw", "rsigma"))
+    chainsaw = [name for name in args.tools if tool_of(name) == "chainsaw"]
     if chainsaw and (args.chainsaw_mapping is None or not (args.chainsaw_sigma or args.chainsaw_rules)):
         parser.error(f"--{chainsaw[0]} needs --chainsaw-mapping and --chainsaw-sigma or --chainsaw-rules")
-    if rsigma and not args.rsigma_sigma:
-        parser.error(f"--{rsigma[0]} needs --rsigma-sigma")
+    if "rsigma" in args.tools and not args.rsigma_sigma:
+        parser.error("--rsigma needs --rsigma-sigma")
     args.events = args.events.resolve()
-    if rsigma:
+    if "rsigma" in args.tools:
         paths = [args.events] if args.events.is_file() else args.events.rglob("*")
         args.rsigma_events = sorted(
             p for p in paths if p.is_file() and p.suffix.lower() == ".evtx"
@@ -482,8 +443,7 @@ def parse_arguments(argv=None):
         if not args.rsigma_events:
             parser.error(f"no EVTX files found under {args.events}")
     for name in ("zircolite", "zircolite_ruleset", "baseline_root", "hayabusa", "hayabusa_previous", "chainsaw",
-                 "chainsaw_previous", "chainsaw_mapping", "chainsaw_previous_mapping", "chainsaw_rules", "rsigma",
-                 "rsigma_release"):
+                 "chainsaw_previous", "chainsaw_mapping", "chainsaw_previous_mapping", "chainsaw_rules", "rsigma"):
         if getattr(args, name) is not None:
             setattr(args, name, getattr(args, name).resolve())
     args.chainsaw_sigma = [directory.resolve() for directory in args.chainsaw_sigma]
@@ -491,21 +451,13 @@ def parse_arguments(argv=None):
     return args
 
 
-def timed_pass(run_sampled, commands, cwd, console):
-    """Measure commands run in turn; return the exit code, resource usage and console output.
-
-    Times add up over the commands. Peak memory does not, as only one of them runs at a time.
-    """
+def timed_pass(run_sampled, command, cwd, console):
+    """Measure one command and return its exit code, resource usage and console output."""
     busy, children, own = busy_cpu_seconds(), children_cpu_seconds(), own_cpu_seconds()
-    seconds, peak, scope, transcript = 0.0, 0, "process-tree", ""
-    for command in commands:
-        code, elapsed, rss, command_scope, _ = run_sampled(command, console, cwd=cwd)
-        transcript += console.read_text(errors="replace")
-        if code:
-            return code, None, transcript
-        seconds, peak = seconds + elapsed, max(peak, rss)
-        if command_scope != "process-tree":
-            scope = command_scope
+    code, seconds, peak, scope, _ = run_sampled(command, console, cwd=cwd)
+    transcript = console.read_text(errors="replace")
+    if code:
+        return code, None, transcript
     cpu = foreign = None
     if children is not None:
         cpu = children_cpu_seconds() - children
@@ -525,29 +477,26 @@ def main(argv=None):
     expected = {}
     with tempfile.TemporaryDirectory(prefix="tool-benchmark-") as directory:
         out = Path(directory)
-        rsigma = [name for name in names if tool_of(name) == "rsigma"]
-        if rsigma:
-            given = prepare_rsigma(args, out)
-            for name in rsigma:
-                tools[name]["rules_given"] = given
+        if "rsigma" in tools:
+            tools["rsigma"]["rules_given"] = prepare_rsigma(args, out)
         for index in range(args.warmup + args.runs):
             offset = index % len(names)
             for name in names[offset:] + names[:offset]:
-                commands, cwd, outputs = tool_runs(name, args, out)
+                command, cwd, output = tool_command(name, args, out)
                 log = out / f"{name}.log"  # Only Zircolite writes one.
-                for stale in (*outputs, log):
+                for stale in (output, log):
                     stale.unlink(missing_ok=True)
                 waited = wait_until_idle(args.idle_cores) if args.idle_cores else 0.0
-                code, run, transcript = timed_pass(run_sampled, commands, cwd, out / f"{name}.console")
+                code, run, transcript = timed_pass(run_sampled, command, cwd, out / f"{name}.console")
                 if code:
                     raise RuntimeError(f"{name} exited {code}: {transcript[-4000:]}")
                 run["waited_seconds"] = waited
-                detections, rules = COUNTERS[tool_of(name)](outputs)
-                if name in rsigma:
-                    summaries = re.findall(r"Processed (\d+) EVTX records, (\d+) matches", ANSI.sub("", transcript))
-                    if len(summaries) != len(commands) or sum(int(found) for _, found in summaries) != detections:
+                detections, rules = COUNTERS[tool_of(name)](output)
+                if name == "rsigma":
+                    match = re.search(r"Processed (\d+) EVTX records, (\d+) matches", ANSI.sub("", transcript))
+                    if not match or int(match[2]) != detections:
                         raise RuntimeError(f"RSigma EVTX summary missing or inconsistent: {transcript[-2000:]}")
-                    run["records"] = sum(int(records) for records, _ in summaries)
+                    run["records"] = int(match[1])
                 counts = (detections, rules, run.get("records"))
                 if expected.setdefault(name, counts) != counts:
                     raise RuntimeError(f"{name} changed its result between passes: {counts} != {expected[name]}")
@@ -562,7 +511,7 @@ def main(argv=None):
                     transcript += log.read_text(errors="replace")
                 tools[name]["rules_loaded"] = rules_loaded(name, transcript)
                 tools[name]["runs"].append(run)
-                tools[name]["commands"] = commands
+                tools[name]["command"] = command
                 tools[name]["detections"], tools[name]["rules_matched"] = detections, rules
     for data in tools.values():
         data["median_seconds"] = statistics.median(run["seconds"] for run in data["runs"])
@@ -583,7 +532,7 @@ def main(argv=None):
                 sources[f"{name}_sigma:{directory.name}"] = git_head(directory)
     report = {"platform": platform.platform(), "machine": platform.machine(), "cpus": os.cpu_count(),
               "memory_gib": round(psutil.virtual_memory().total / 1024**3, 1),
-              "events": events_summary(args.events, args.rsigma_events if args.only in rsigma else None),
+              "events": events_summary(args.events, args.rsigma_events if args.only == "rsigma" else None),
               "runs": args.runs, "warmup": args.warmup,
               "idle_cores": args.idle_cores, "sources": sources, "tools": tools}
     report_path = args.report
